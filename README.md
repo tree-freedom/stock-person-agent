@@ -10,6 +10,8 @@
 
 仓库地址：<https://github.com/tree-freedom/stock-person-agent>。命令行入口为 `stock-agent` / `stock-agent-eval`。
 
+English overview: an evidence-first A-share and Hong Kong stock research workbench built with FastAPI, SQLite and React. It collects public disclosures, produces evidence-backed research with catalysts and bull/base/bear scenarios, and monitors watchlists with multi-channel alerts. For research and education only — not investment advice. See the sections below (Chinese) for setup and usage; MIT licensed.
+
 ## 目录
 
 - [界面](#界面)
@@ -195,6 +197,8 @@ python app.py
 docker build -t stock-person-agent .
 docker run --env-file .env -e APP_HOST=0.0.0.0 -p 8766:8766 -v stock-person-agent-data:/app/data stock-person-agent
 ```
+
+后续打 `v*` tag 时，`.github/workflows/release.yml` 会把镜像推到 GHCR（`ghcr.io/tree-freedom/stock-person-agent:<版本>` 与 `:latest`）。
 
 `.env.example` 的 `APP_HOST=127.0.0.1` 只监听容器内回环，端口映射到宿主机访问不到，所以容器运行时要加 `-e APP_HOST=0.0.0.0`（或改 `.env`、使用 `deploy/docker-compose.yml` 示例）。镜像以非 root 用户 `app`（uid 10001）运行，`/app/data` 归该用户所有；命名卷可直接用，改成绑定挂载宿主机目录时先 `chown -R 10001:10001 <目录>`。镜像内置 `HEALTHCHECK`，探测 `/healthz`。
 
