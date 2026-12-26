@@ -1,6 +1,6 @@
 # 部署到子路径（如 /stock-agent/）时用 --build-arg VITE_BASE=/stock-agent/ 传入
 # 国内网络构建可覆盖源：--build-arg NPM_REGISTRY=https://registry.npmmirror.com/ --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple/
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 
 ARG VITE_BASE=/
 ARG NPM_REGISTRY=https://registry.npmjs.org/
