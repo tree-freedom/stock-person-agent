@@ -2,7 +2,17 @@
 
 面向个人使用的 A 股、港股研究工作台。它自动收集公开披露材料，生成带证据的 1～3 年价值研究，维护催化剂与三种情景，并持续监控自选股，通过通知渠道推送重要变化。
 
-仓库地址：<https://github.com/tree-freedom/stock-person-agent>（原 stock-agent / AlphaDesk，主名已统一为 stock-person-agent；命令行入口保留 `stock-agent` / `stock-agent-eval`）。
+仓库地址：<https://github.com/tree-freedom/stock-person-agent>。命令行入口为 `stock-agent` / `stock-agent-eval`。
+
+## 界面
+
+以下截图由临时数据库与合成示例数据生成（行情为公开历史数据），不含任何真实持仓、交易或凭据。
+
+| 今天 | 个股 |
+| --- | --- |
+| ![今天页：今日推荐、待处理阻碍与当前计划](docs/screenshots/today.png) | ![个股页：K 线、行情数据与估值回报](docs/screenshots/security.png) |
+| **找股** | **我的 · 框架** |
+| ![找股页：口径命中候选卡片](docs/screenshots/discover.png) | ![我的框架：四层规则只读快照](docs/screenshots/framework.png) |
 
 ## 已实现
 
@@ -23,7 +33,7 @@
 - 找股页支持自定义筛选、口径命中与市场榜单（涨幅 / 跌幅 / 成交额 / 换手率 / 市值 / 股息）
 - 技术派 / 基本面派 / 风控三路并行判断 + 交叉对账
 - React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
-- Docker 云端迁移基础
+- Docker 容器化部署（非 root 运行、健康检查）
 - 可选的应用内单账号登录（默认关闭，本机直接使用；公网部署时开启账号密码保护）
 
 ## 本机启动
@@ -152,7 +162,7 @@ python app.py
 - 每个源有角色：`primary` 掉线才降级（正在用次等数据）；`backup` / `accelerate` 掉线出数不受影响，
   状态仍是 `ok`，只在卡片和说明里标出来
 - 组内全挂才算 `down`；只有 `down` 和 `stale`（体检数据 150 分钟没更新，说明体检调度本身停了）
-  返回 503，云端 Gatus 按这个状态发邮件；`?live=1` 可以当场体检一次，约 40 秒
+  返回 503，可接入监控系统据此告警；`?live=1` 可以当场体检一次，约 40 秒
 
 ## Docker
 
@@ -172,7 +182,7 @@ docker build \
   -t stock-person-agent .
 ```
 
-部署云端时将 `APP_HOST` 设置为 `0.0.0.0`，通过反向代理配置 HTTPS，并把 `APP_BASE_URL` 设为公网子路径地址。公网暴露必须开启 `AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`，账号密码放 `.env` 或 compose 的 `env_file`，不要写进镜像或仓库。
+部署到公网时将 `APP_HOST` 设置为 `0.0.0.0`，通过反向代理配置 HTTPS，并把 `APP_BASE_URL` 设为公网子路径地址。公网暴露必须开启 `AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`，账号密码放 `.env` 或 compose 的 `env_file`，不要写进镜像或仓库。
 
 通知链接要能被手机打开，还得把 `APP_BASE_URL` 设成公网地址（见「飞书机器人」一节）。
 
@@ -184,7 +194,7 @@ docker build \
 .venv/bin/python -m pytest tests/test_ranking.py tests/test_evidence.py   # 只跑改到的那块
 ```
 
-上线前才跑全量（ruff + 全量 pytest + 前端构建，一次就够）：
+提交前跑全量（ruff + 全量 pytest + 前端构建，一次就够）：
 
 ```bash
 export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json
