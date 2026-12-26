@@ -1,6 +1,10 @@
 # 自托管示例：把 stock-person-agent 跑在容器里。
-# 敏感配置放 ./data/stock-person-agent.env（不入库）；源码放在本目录同级的 ./src，或改成自己的构建路径。
-# 容器以非 root 用户 app（uid 10001）运行；首次绑定挂载 ./data/app 前请执行：chown -R 10001:10001 ./data/app
+# 注意：下面的相对路径都以本文件所在的 deploy/ 目录为基准：
+#   - build: ./src → 需要把源码放到 deploy/src；在克隆仓库里直接跑请改成 build: ..（仓库根目录）
+#   - env_file: ./data/stock-person-agent.env → 先在 deploy/data/ 里创建（不入库）
+#   - volumes: ./data/app → deploy/data/app
+# 容器以非 root 用户 app（uid 10001）运行；首次绑定挂载 deploy/data/app 前请执行：
+#   chown -R 10001:10001 deploy/data/app
 services:
   stock-person-agent:
     build: ./src
