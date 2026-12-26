@@ -148,7 +148,7 @@ def test_due_from_window_handles_common_phrases():
 
 
 def test_year_in_text_is_a_calendar_year_not_an_offset():
-    """线上踩过："2026年报收入增速"被算成 2026 年后 → 到期日 4052 年。"""
+    """实际遇到过："2026年报收入增速"被算成 2026 年后 → 到期日 4052 年。"""
     today = date(2026, 1, 1)
 
     due = thesis_module.due_from_window("2026年报收入同比增速处于低个位数区间", today)
@@ -811,7 +811,7 @@ def test_judgment_verdicts_tells_checked_from_never_asked(db, monkeypatch):
 
 
 def test_judge_prompt_states_the_output_shape():
-    """线上踩过：提示词不写输出结构，模型返回 {"verdicts": [...]}，整批校验失败被吞掉。"""
+    """实际遇到过：提示词不写输出结构，模型返回 {"verdicts": [...]}，整批校验失败被吞掉。"""
     from stock_agent.agent import ArkResearchClient
 
     client = ArkResearchClient(Settings(ark_api_key="test-key"))

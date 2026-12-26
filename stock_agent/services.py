@@ -515,8 +515,8 @@ def monitor_security(
     notifier = build_notifier(settings)
     alerts = 0
     # 待评估的文档 = 本轮新入库的 + 窗口内早已入库但从没评估过的。
-    # 只看 created 的话，深研抢先收进来的公告永远轮不到评估（线上 302 份
-    # 有正文的 material 公告只被评估过 1 份）。按 document_id 去重。
+    # 只看 created 的话，深研抢先收进来的公告永远轮不到评估（曾出现 302 份
+    # 有正文的 material 公告只被评估过 1 份的情况）。按 document_id 去重。
     # 评估窗口：上次报告之后。跟收集窗口不是一回事。
     assess_since = _assess_anchor(previous, item) or collect_since
     pending = documents_pending_assessment(session, security.id, assess_since.isoformat())

@@ -78,7 +78,7 @@ def test_hkex_list_refetches_when_record_count_exceeds_first_batch():
     """接口翻不了页，但 recordCnt 给了总数：不够就调大 rowRange 重取一遍。
 
     港股公告密度很高，腾讯半年就发 100 份，只取 100 份的窗口连年报都装不下——
-    线上 00700.HK 至今一份年报都没进过库。
+    公告多的 00700.HK 就曾一份年报都进不了库。
     """
     prefix = _Response('callback({"stockInfo":[{"stockId":7609,"code":"00700"}]});')
     first = _Response(

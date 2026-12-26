@@ -54,7 +54,7 @@ def _pick(raw: str, key: str) -> str:
 
 
 def _kb_token() -> str:
-    """线上那把「只能读单个密钥」的令牌。文件优先，其次环境变量。"""
+    """只允许读单个密钥的令牌。文件优先，其次环境变量。"""
     settings = get_settings()
     raw = ""
     path = settings.kb_mcp_token_file

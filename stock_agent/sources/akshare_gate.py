@@ -1,6 +1,6 @@
 """akshare 调用串行闸：同一进程里同一时刻只允许一个线程进 akshare。
 
-2026-12-24 线上踩过：交易页取新浪历史日线（akshare 里的 py_mini_racer 内嵌 V8）
+实际遇到过：交易页取新浪历史日线（akshare 里的 py_mini_racer 内嵌 V8）
 和后台另一路 akshare 抓取并发，V8 平台初始化不是线程安全的，整个进程直接退出：
 [FATAL:partition_address_space.cc(243)] Check failed: !IsConfigurablePoolInitialized()
 容器 ExitCode 0 自动重启，在途的日K请求跟着失败。

@@ -1,6 +1,6 @@
 """akshare 串行闸：同一进程里同一时刻只允许一个 akshare 调用。
 
-2026-12-24 线上：交易页取新浪日线时 py_mini_racer(V8) 撞上另一路 akshare 抓取，
+交易页取新浪日线时，py_mini_racer(V8) 可能撞上另一路 akshare 抓取，
 进程 FATAL 重启，在途的日K请求跟着失败。这里钉住两件事：闸本身互斥 / 可重入 /
 等不到会超时；market / screener / fundamentals / health 四条 akshare 入口都走这个闸。
 """

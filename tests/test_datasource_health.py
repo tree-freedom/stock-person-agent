@@ -173,7 +173,7 @@ def test_status_reads_latest_and_marks_degraded():
 
 
 def test_message_names_the_source_now_in_use():
-    """线上踩过：消息把"出错的源"当成"改用的源"，读起来正好相反。"""
+    """实际遇到过：消息把"出错的源"当成"改用的源"，读起来正好相反。"""
     session = _session()
     now = datetime.now(UTC)
     rows = [
@@ -229,7 +229,7 @@ def test_removed_source_is_not_shown():
     """已经下线的检查项不再展示。
 
     检查改名或删除后，旧记录还会留在表里（保留 7 天），面板上会出现一个
-    永远失败的幽灵项——线上 akshare_hist 就是这样，它在代码里已经不存在了。
+    永远失败的幽灵项——之前的 akshare_hist 就是这样，它在代码里已经不存在了。
     """
     session = _session()
     now = datetime.now(UTC)
