@@ -1,0 +1,690 @@
+"""自定义筛选的口径锁：条件真的生效、坏条件进不来、面板只拉一次。
+
+这里不联网：拉数那层用假数据源替掉，筛选那层直接喂构造好的面板。
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from stock_agent import screener
+
+_ZCFZ = [
+    "股票代码", "股票简称", "资产-货币资金", "资产-应收账款", "资产-存货",
+    "资产-总资产", "负债-总负债", "股东权益合计", "资产负债率",
+]
+_YJBB = [
+    "股票代码", "净利润-净利润", "营业总收入-营业总收入", "营业总收入-同比增长",
+    "净利润-同比增长", "每股收益", "每股净资产", "净资产收益率", "销售毛利率",
+    "每股经营现金流量", "所处行业",
+]
+_XJLL = [
+    "股票代码", "经营性现金流-现金流量净额", "投资性现金流-现金流量净额",
+    "融资性现金流-现金流量净额",
+]
+_FHPS = ["代码", "现金分红-现金分红比例", "总股本", "除权除息日", "预案公告日"]
+_REPURCHASE = ["股票代码", "已回购金额", "回购起始时间"]
+
+
+class _FakeAk:
+    """假 akshare：只实现 build_panel 会用到的那几个接口，按报告期给表。"""
+
+    def __init__(self, frames: dict[str, pd.DataFrame]) -> None:
+        self.frames = frames
+
+    def _get(self, key: str, columns: list[str]) -> pd.DataFrame:
+        return self.frames.get(key, pd.DataFrame(columns=columns))
+
+    def stock_zcfz_em(self, date: str) -> pd.DataFrame:  # noqa: A002 - 对齐上游参数名
+        return self._get(f"zcfz:{date}", _ZCFZ)
+
+    def stock_yjbb_em(self, date: str) -> pd.DataFrame:  # noqa: A002 - 对齐上游参数名
+        return self._get(f"yjbb:{date}", _YJBB)
+
+    def stock_xjll_em(self, date: str) -> pd.DataFrame:  # noqa: A002 - 对齐上游参数名
+        return self._get(f"xjll:{date}", _XJLL)
+
+    def stock_fhps_em(self, date: str) -> pd.DataFrame:  # noqa: A002 - 对齐上游参数名
+        return self._get(f"fhps:{date}", _FHPS)
+
+    def stock_repurchase_em(self) -> pd.DataFrame:
+        return self._get("repurchase", _REPURCHASE)
+
+
+def _row(columns: list[str], *values: object) -> list[object]:
+    assert len(values) == len(columns)
+    return list(values)
+
+
+# 三只票：000001 全中；000002 负债重、估值贵；000003 财务和 000001 一样但取不到行情
+_FAKE_FRAMES = {
+    "zcfz:20260930": pd.DataFrame(
+        [
+            _row(_ZCFZ, "000001", "全中", 200.0, 30.0, 20.0, 500.0, 100.0, 400.0, 20.0),
+            _row(_ZCFZ, "000002", "负债重", 100.0, 10.0, 40.0, 500.0, 300.0, 200.0, 60.0),
+            _row(_ZCFZ, "000003", "没行情", 200.0, 30.0, 20.0, 500.0, 100.0, 400.0, 20.0),
+        ],
+        columns=_ZCFZ,
+    ),
+    "yjbb:20260930": pd.DataFrame(
+        [
+            _row(_YJBB, "000001", 116.0, 1000.0, 10.0, 20.0, 1.16, 4.0, 15.0, 30.0, 1.5, "半导体"),
+            _row(_YJBB, "000002", 50.0, 800.0, 5.0, -10.0, 0.5, 2.0, 8.0, 20.0, 0.8, "银行"),
+            _row(_YJBB, "000003", 116.0, 1000.0, 10.0, 20.0, 1.16, 4.0, 15.0, 30.0, 1.5, "半导体"),
+        ],
+        columns=_YJBB,
+    ),
+    "yjbb:20251231": pd.DataFrame(
+        [_row(_YJBB, "000001", 60.0, 900.0, 0.0, 0.0, 0.6, 3.8, 12.0, 28.0, 1.2, "半导体")],
+        columns=_YJBB,
+    ),
+    "yjbb:20250930": pd.DataFrame(
+        [_row(_YJBB, "000001", 44.0, 700.0, 0.0, 0.0, 0.44, 3.7, 11.0, 27.0, 1.1, "半导体")],
+        columns=_YJBB,
+    ),
+    "xjll:20260930": pd.DataFrame(
+        [
+            _row(_XJLL, "000001", 200.0, -50.0, -20.0),
+            _row(_XJLL, "000002", 100.0, -30.0, -10.0),
+        ],
+        columns=_XJLL,
+    ),
+    "fhps:20260630": pd.DataFrame(
+        [
+            _row(_FHPS, "000001", 3.0, 200.0, "2026-06-10", "2026-03-28"),
+            _row(_FHPS, "000002", 1.0, 200.0, "2026-06-10", "2026-03-28"),
+        ],
+        columns=_FHPS,
+    ),
+    "repurchase": pd.DataFrame(
+        [_row(_REPURCHASE, "000002", 80.0, "2026-03-01")],
+        columns=_REPURCHASE,
+    ),
+}
+_FAKE_QUOTES = {
+    "000001": {
+        "code": "000001", "name": "全中", "last_price": 10.0, "prev_close": 9.5,
+        "pe_ttm": 5.0, "pb": 1.2,
+        "market_cap": 1000.0, "float_cap": 800.0, "turnover_pct": 1.5, "amount": 5e7,
+    },
+    "000002": {
+        "code": "000002", "name": "负债重", "last_price": 8.0, "prev_close": 10.0,
+        "pe_ttm": 20.0, "pb": 2.0,
+        "market_cap": 2000.0, "float_cap": 1500.0, "turnover_pct": 0.8, "amount": 3e7,
+    },
+}
+
+
+def _fake_panel(monkeypatch: pytest.MonkeyPatch) -> pd.DataFrame:
+    monkeypatch.setattr(screener, "MIN_PERIOD_ROWS", 1)
+    monkeypatch.setattr(screener, "_ak", lambda: _FakeAk(_FAKE_FRAMES))
+    monkeypatch.setattr(
+        screener, "_quotes", lambda codes: {c: _FAKE_QUOTES[c] for c in codes if c in _FAKE_QUOTES}
+    )
+    panel, meta = screener.build_panel(date(2026, 12, 10))
+    assert meta["period"] == "20260930"
+    assert meta["quoted"] == 2
+    return panel
+
+
+def test_recent_periods_are_newest_first_and_skip_the_future() -> None:
+    """报告期还没到的不能进列表：12-10 那天 2026 年报根本不存在。"""
+    assert screener.recent_periods(date(2026, 12, 10), 6) == [
+        "20260930",
+        "20260630",
+        "20260331",
+        "20251231",
+        "20250930",
+        "20250630",
+    ]
+
+
+def test_panel_has_every_metric_the_catalog_promises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """目录里列的指标必须真的在面板里，否则 AI 翻译出来的条件会落空。"""
+    panel = _fake_panel(monkeypatch)
+    assert [m.key for m in screener.METRICS if m.key not in panel.columns] == []
+    assert len(panel) == 3
+
+
+def test_panel_derives_the_ratio_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """派生指标按定义算：净现金、回报率、派息率、净利率。"""
+    panel = _fake_panel(monkeypatch).set_index("code")
+    row = panel.loc["000001"]
+    assert row["net_cash"] == 100.0
+    assert row["net_cash_to_cap_pct"] == pytest.approx(10.0)
+    assert row["dividend"] == pytest.approx(60.0)
+    assert row["dividend_yield_pct"] == pytest.approx(6.0)
+    assert row["total_yield_pct"] == pytest.approx(6.0)
+    assert row["net_profit_ttm"] == pytest.approx(132.0)  # 60 + 116 − 44
+    assert row["payout_ratio_pct"] == pytest.approx(60 / 132 * 100)
+    assert row["net_margin_pct"] == pytest.approx(11.6)
+    # 回购只算窗口内起始的方案：000002 的 80 元在窗口里
+    assert panel.loc["000002", "buyback"] == pytest.approx(80.0)
+    assert panel.loc["000002", "total_yield_pct"] == pytest.approx(5.0)
+    # 涨跌幅用现价和昨收算：正涨、负跌，没行情的票留空
+    assert row["change_pct"] == pytest.approx((10.0 - 9.5) / 9.5 * 100)
+    assert panel.loc["000002", "change_pct"] == pytest.approx(-20.0)
+    assert pd.isna(panel.loc["000003", "change_pct"])
+
+
+def test_change_pct_leaves_missing_or_nonpositive_prev_close_empty() -> None:
+    """昨收缺失或为 0 时不给涨跌幅，不能把空值当 0%。"""
+    result = screener._change_pct(
+        pd.Series([10.0, 8.0, 5.0, 7.0]),
+        pd.Series([9.5, 10.0, None, 0.0]),
+    )
+    assert result.iloc[0] == pytest.approx((10.0 - 9.5) / 9.5 * 100)
+    assert result.iloc[1] == pytest.approx(-20.0)
+    assert pd.isna(result.iloc[2])
+    assert pd.isna(result.iloc[3])
+
+
+def _mover_panel() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "code": ["000001", "000002", "000003", "000004"],
+            "name": ["甲", "乙", "丙", "丁"],
+            "industry": ["半导体", "银行", "白酒", "地产"],
+            "price": [10.0, 8.0, 6.0, 5.0],
+            "change_pct": [2.0, -3.0, None, 5.0],
+            "amount": [100.0, 500.0, 300.0, None],
+            "turnover_pct": [1.0, 3.0, 2.0, None],
+            "market_cap": [1000.0, 2000.0, 3000.0, None],
+            "pe_ttm": [10.0, 20.0, 30.0, None],
+            "dividend_yield_pct": [1.0, 4.0, 3.0, None],
+        }
+    )
+
+
+def test_rank_panel_maps_six_lists_and_puts_nulls_last() -> None:
+    """六个榜单按各自字段排序；涨跌榜单空值排最后。"""
+    panel = _mover_panel()
+    expected = {
+        "gainers": ["000004", "000001", "000002", "000003"],
+        "losers": ["000002", "000001", "000004", "000003"],
+        "turnover": ["000002", "000003", "000001", "000004"],
+        "turnover_rate": ["000002", "000003", "000001", "000004"],
+        "mega_cap": ["000003", "000002", "000001", "000004"],
+        "dividend": ["000002", "000003", "000001", "000004"],
+    }
+    for list_key, codes in expected.items():
+        result = screener.rank_panel(panel, list_key, market="A", limit=100)
+        assert result["list"] == list_key
+        assert [item["code"] for item in result["items"]] == codes
+        assert result["counts"] == {"universe": 4, "returned": 4}
+        assert all(item["market"] == "A" for item in result["items"])
+    # 跌幅榜也是空值排最后：000003 没涨跌幅不能排第一
+    losers = screener.rank_panel(panel, "losers", market="HK", limit=2)
+    assert [item["code"] for item in losers["items"]] == ["000002", "000001"]
+    assert losers["counts"] == {"universe": 4, "returned": 2}
+    assert all(item["market"] == "HK" for item in losers["items"])
+    assert "change_pct" in losers["items"][0]
+    with pytest.raises(ValueError, match="榜单"):
+        screener.rank_panel(panel, "unknown")
+    with pytest.raises(ValueError, match="市场"):
+        screener.rank_panel(panel, "gainers", market="US")
+
+
+def test_default_conditions_need_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认口径四条是「且」，少中一条都进不来，漏斗每一步的剩余只数要对得上。"""
+    panel = _fake_panel(monkeypatch)
+    result = screener.apply_filters(panel, screener.DEFAULT_CONDITIONS)
+
+    assert result["counts"] == {"universe": 3, "passed": 1, "returned": 1}
+    assert [step["remaining"] for step in result["steps"]] == [2, 1, 1, 1]
+    assert [item["code"] for item in result["items"]] == ["000001"]
+
+
+def test_a_stock_without_a_quote_never_passes_a_market_condition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """缺行情的票在 PE / 市值这类条件上必须落空，不能拿 NaN 当通过。"""
+    panel = _fake_panel(monkeypatch)
+    only_net_cash = screener.apply_filters(panel, [{"metric": "net_cash", "op": "gt", "value": 0}])
+    assert {item["code"] for item in only_net_cash["items"]} == {"000001", "000003"}
+
+    with_pe = screener.apply_filters(
+        panel,
+        [
+            {"metric": "net_cash", "op": "gt", "value": 0},
+            {"metric": "pe_ttm", "op": "gt", "value": 0},
+        ],
+    )
+    assert [item["code"] for item in with_pe["items"]] == ["000001"]
+
+
+def _mini(**columns: object) -> pd.DataFrame:
+    return pd.DataFrame(columns)
+
+
+def test_between_and_in_operators() -> None:
+    """区间和枚举都要真的生效，且边界是闭的。"""
+    panel = _mini(
+        code=["000001", "000002", "000003", "000004"],
+        name=["甲", "乙", "丙", "丁"],
+        pe_ttm=[5.0, 10.0, 15.0, 20.0],
+        industry=["半导体", "银行", "白酒", "半导体"],
+    )
+    between = screener.apply_filters(
+        panel,
+        [{"metric": "pe_ttm", "op": "between", "value": [10, 15]}],
+        sort="pe_ttm",
+        descending=False,
+    )
+    assert [item["code"] for item in between["items"]] == ["000002", "000003"]
+
+    within = screener.apply_filters(
+        panel, [{"metric": "industry", "op": "in", "value": ["半导体", "白酒"]}]
+    )
+    assert {item["code"] for item in within["items"]} == {"000001", "000003", "000004"}
+
+
+def test_or_logic_unions_the_conditions() -> None:
+    """「任一满足」是并集：漏斗第二段的剩余只会变多。"""
+    panel = _mini(
+        code=["000001", "000002", "000003"],
+        name=["甲", "乙", "丙"],
+        pe_ttm=[5.0, 20.0, 30.0],
+        industry=["半导体", "银行", "白酒"],
+    )
+    result = screener.apply_filters(
+        panel,
+        [
+            {"metric": "pe_ttm", "op": "lt", "value": 10},
+            {"metric": "industry", "op": "eq", "value": "银行"},
+        ],
+        logic="or",
+    )
+    assert [step["remaining"] for step in result["steps"]] == [1, 2]
+    assert {item["code"] for item in result["items"]} == {"000001", "000002"}
+
+
+def test_text_metric_rejects_numeric_operators() -> None:
+    """行业是文字，> < 这种比大小必须直接报错，不能悄悄转成 0。"""
+    panel = _mini(code=["000001"], name=["甲"], industry=["半导体"])
+    with pytest.raises(ValueError, match="文字"):
+        screener.apply_filters(panel, [{"metric": "industry", "op": "gt", "value": 1}])
+
+
+def test_unknown_metric_is_rejected_with_its_position() -> None:
+    """目录里没有的指标要报错并指出是第几条，不能拿近似指标顶替。"""
+    panel = _mini(code=["000001"], name=["甲"], pe_ttm=[5.0])
+    with pytest.raises(ValueError, match="第 2 条：没有「股息率连续三年」这个指标"):
+        screener.apply_filters(
+            panel,
+            [
+                {"metric": "pe_ttm", "op": "lt", "value": 10},
+                {"metric": "股息率连续三年", "op": "gt", "value": 3},
+            ],
+        )
+
+
+def test_between_needs_two_numbers_in_order() -> None:
+    panel = _mini(code=["000001"], name=["甲"], pe_ttm=[5.0])
+    with pytest.raises(ValueError, match="两个数"):
+        screener.apply_filters(panel, [{"metric": "pe_ttm", "op": "between", "value": [10]}])
+    with pytest.raises(ValueError, match="下限不能大于上限"):
+        screener.apply_filters(panel, [{"metric": "pe_ttm", "op": "between", "value": [10, 1]}])
+
+
+def test_sort_and_limit_keep_missing_values_last() -> None:
+    """排序缺值放最后，limit 只截返回行、不改命中总数；NaN 进 JSON 前要变 None。"""
+    panel = _mini(
+        code=["000001", "000002", "000003"],
+        name=["甲", "乙", "丙"],
+        industry=["半导体", "半导体", "半导体"],
+        total_yield_pct=[1.0, float("nan"), 3.0],
+    )
+    # 条件用文字指标，这样缺值那行也能进结果（数字比较遇到 NaN 一律不命中）
+    hit_all = [{"metric": "industry", "op": "eq", "value": "半导体"}]
+    result = screener.apply_filters(
+        panel, hit_all, sort="total_yield_pct", descending=True, limit=2
+    )
+    assert result["counts"] == {"universe": 3, "passed": 3, "returned": 2}
+    assert [item["code"] for item in result["items"]] == ["000003", "000001"]
+
+    everything = screener.apply_filters(panel, hit_all, sort="total_yield_pct")
+    assert everything["items"][-1]["code"] == "000002"
+    assert everything["items"][-1]["total_yield_pct"] is None
+
+
+def test_records_are_json_safe() -> None:
+    """整列恰好是整数时是 numpy int64，json 编不了；缺值要变 None。"""
+    import json
+
+    panel = _mini(
+        code=["000001", "000002"],
+        name=["甲", "乙"],
+        industry=["半导体", "半导体"],
+        market_cap=pd.Series([100, 200], dtype="int64"),
+        pe_ttm=[5.0, float("nan")],
+    )
+    result = screener.apply_filters(
+        panel, [{"metric": "industry", "op": "eq", "value": "半导体"}], sort="pe_ttm"
+    )
+
+    json.dumps(result["items"])
+    assert result["items"][0]["market_cap"] == 100
+    assert isinstance(result["items"][0]["market_cap"], int)
+    assert result["items"][1]["pe_ttm"] is None
+
+
+def test_sanitize_conditions_drops_bad_ones_and_explains() -> None:
+    """AI 翻译出来的坏条件要剔除并说明，不能让整次解析失败，也不能混进筛选。"""
+    cleaned, rejected = screener.sanitize_conditions(
+        [
+            {"metric": "pe_ttm", "op": "lt", "value": 10},
+            {"metric": "股息率连续三年", "op": "gt", "value": 3},
+            {"metric": "industry", "op": "gt", "value": 1},
+        ]
+    )
+    assert cleaned == [{"metric": "pe_ttm", "op": "lt", "value": 10.0}]
+    assert len(rejected) == 2
+    assert "没有「股息率连续三年」这个指标" in rejected[0]
+    assert "文字" in rejected[1]
+
+
+def test_ttm_profit_needs_all_three_legs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """缺一条腿就是 NaN，不拿 0 补：补出来的 TTM 会把亏损票算成盈利。"""
+    frames = {
+        "20251231": pd.DataFrame({"net_profit": [60.0, 60.0]}, index=["000001", "000002"]),
+        "20250930": pd.DataFrame({"net_profit": [44.0]}, index=["000001"]),
+    }
+    monkeypatch.setattr(screener, "_yjbb_frame", lambda period: frames[period])
+    current = pd.DataFrame({"net_profit": [116.0, 116.0]}, index=["000001", "000002"])
+
+    ttm = screener._ttm_profit("20260930", current)
+
+    assert ttm["000001"] == pytest.approx(132.0)
+    assert pd.isna(ttm["000002"])
+
+
+def test_dividend_frame_uses_per_10_shares_and_the_window() -> None:
+    """分红总额 = 每 10 股派息 ÷ 10 × 总股本；窗口外的不算，还没除权的按预案日算。"""
+    frames = {
+        "fhps:20251231": pd.DataFrame(
+            [
+                ["000001", 3.79, 1_000_000_000, "2026-06-10", "2026-03-28"],
+                ["000002", 1.00, 1_000_000_000, "2025-06-10", "2025-04-01"],
+                ["000003", 2.00, 1_000_000_000, None, "2026-03-01"],
+            ],
+            columns=_FHPS,
+        ),
+        "fhps:20260630": pd.DataFrame(
+            [["000001", 8.87, 1_000_000_000, "2026-10-30", "2026-08-28"]],
+            columns=_FHPS,
+        ),
+    }
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(screener, "_ak", lambda: _FakeAk(frames))
+    try:
+        totals = screener._dividend_frame(
+            date(2026, 12, 10), date(2025, 12, 10), date(2026, 12, 10)
+        )
+    finally:
+        monkeypatch.undo()
+
+    assert totals["000001"] == pytest.approx(1_266_000_000.0)
+    assert totals["000003"] == pytest.approx(200_000_000.0)
+    assert "000002" not in totals
+
+
+def test_get_panel_reuses_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """半小时内重复筛选不该重拉全市场：一次要打一百多个上游请求。"""
+    calls: list[int] = []
+    panel = _mini(code=["000001"], name=["甲"])
+    meta = {"period": "20260930", "window_start": "2025-12-10", "window_end": "2026-12-10"}
+
+    def fake_build() -> tuple[pd.DataFrame, dict[str, str]]:
+        calls.append(1)
+        return panel, meta
+
+    monkeypatch.setattr(screener, "build_panel", fake_build)
+    monkeypatch.setattr(screener, "_PANEL_CACHE", {})
+
+    first = screener.get_panel()
+    second = screener.get_panel()
+    screener.get_panel(refresh=True)
+
+    assert len(calls) == 2
+    assert second is first
+
+
+def _wait_for(status: str, timeout: float = 5.0) -> dict[str, object]:
+    deadline = time.monotonic() + timeout
+    state = screener.panel_state()
+    while state["status"] != status and time.monotonic() < deadline:
+        time.sleep(0.02)
+        state = screener.panel_state()
+    return state
+
+
+def _reset_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(screener, "_PANEL_CACHE", {})
+    monkeypatch.setattr(
+        screener,
+        "_BUILD",
+        {
+            market: {"status": "idle", "error": "", "started_at": 0.0}
+            for market in screener.MARKETS
+        },
+    )
+
+
+def test_start_panel_build_runs_once_and_reports_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """拉数在后台跑：重复点不重复起线程，拉完状态变 ready 且带上报告期。"""
+    _reset_state(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def slow_build() -> tuple[pd.DataFrame, dict[str, str]]:
+        calls.append(1)
+        entered.set()
+        release.wait(5)
+        return _mini(code=["000001"], name=["甲"]), {"period": "20260930"}
+
+    monkeypatch.setattr(screener, "build_panel", slow_build)
+
+    assert screener.start_panel_build()["status"] == "building"
+    assert screener.start_panel_build()["status"] == "building"
+    assert entered.wait(5)
+    assert screener.current_panel() is None
+    release.set()
+
+    state = _wait_for("ready")
+    assert state["status"] == "ready"
+    assert state["period"] == "20260930"
+    assert len(calls) == 1
+    assert screener.current_panel() is not None
+
+
+def test_refresh_rebuilds_even_when_the_cache_is_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """「重新拉数」要真的重拉：缓存没过期也照样起线程，否则按钮等于没反应。"""
+    _reset_state(monkeypatch)
+    panel = _mini(code=["000001"], name=["甲"])
+    meta = {"period": "20260930"}
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+
+    def slow_build() -> tuple[pd.DataFrame, dict[str, str]]:
+        calls.append(1)
+        entered.set()
+        release.wait(5)
+        return panel, meta
+
+    monkeypatch.setattr(screener, "build_panel", slow_build)
+    monkeypatch.setattr(screener, "_PANEL_CACHE", {"A": (time.monotonic(), (panel, meta))})
+
+    assert screener.start_panel_build()["status"] == "ready"
+    assert calls == []
+    assert screener.start_panel_build(refresh=True)["status"] == "building"
+    assert entered.wait(5)
+    release.set()
+
+    assert _wait_for("ready")["status"] == "ready"
+    assert len(calls) == 1
+
+
+def test_panel_build_failure_is_reported_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """上游挂了要留在状态里给用户看，不能让页面一直转圈。"""
+    _reset_state(monkeypatch)
+
+    def boom() -> tuple[pd.DataFrame, dict[str, str]]:
+        raise RuntimeError("东财限流了")
+
+    monkeypatch.setattr(screener, "build_panel", boom)
+    screener.start_panel_build()
+
+    state = _wait_for("failed")
+    assert state["status"] == "failed"
+    assert "东财限流了" in str(state["error"])
+    assert screener.current_panel() is None
+
+
+def test_stale_panel_is_still_usable_but_marked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """超过半小时的面板还能筛，但要标成 stale，不能假装是新的。"""
+    _reset_state(monkeypatch)
+    panel = _mini(code=["000001"], name=["甲"])
+    monkeypatch.setattr(
+        screener,
+        "_PANEL_CACHE",
+        {"A": (time.monotonic() - screener.CACHE_TTL_SECONDS - 1, (panel, {}))},
+    )
+
+    state = screener.panel_state()
+    assert state["status"] == "stale"
+    assert screener.current_panel() is not None
+
+
+# ---------- 港股面板 ----------
+
+def _fake_hk_universe() -> pd.DataFrame:
+    """新浪港股全市场表的行情部分：现价、涨跌幅、成交量、成交额。"""
+    return pd.DataFrame(
+        {
+            "code": ["00700", "00883", "09988"],
+            "name": ["腾讯控股", "中国海洋石油", "阿里巴巴-W"],
+            "price": [349.4, 22.5, 72.85],
+            "change_pct": [0.52, -1.2, 1.1],
+            "volume": [1.4e7, 2.0e8, 3.0e7],
+            "amount": [5.2e10, 4.5e9, 2.2e9],
+        }
+    )
+
+
+def _fake_hk_fundamentals() -> dict[str, dict[str, object]]:
+    """东财逐只取的财务指标。09988 这只没取到，面板里要留着，只是那几列空着。"""
+    return {
+        "00700": {
+            "pe_ttm": 11.61, "pb": 2.25, "roe": 15.03, "roa": 6.4,
+            "market_cap": 3.17e12, "float_cap": 3.17e12, "dividend_yield_pct": 1.52,
+            "payout_ratio_pct": 20.1, "revenue": 751.8e9, "net_profit": 224.8e9,
+            "net_margin_pct": 29.9, "eps": 24.15, "bps": 120.0,
+            "ocf_per_share": 30.5, "dividend_per_share": 5.3,
+        },
+        "00883": {
+            "pe_ttm": 6.29, "pb": 1.1, "roe": 14.44, "roa": 8.2,
+            "market_cap": 1.02e12, "float_cap": 1.02e12, "dividend_yield_pct": 4.2,
+            "payout_ratio_pct": 45.0, "revenue": 380.0e9, "net_profit": 65.0e9,
+            "net_margin_pct": 17.1, "eps": 1.4, "bps": 9.7,
+            "ocf_per_share": 2.1, "dividend_per_share": 0.9,
+        },
+    }
+
+
+def test_hk_catalog_is_exactly_what_the_sources_give() -> None:
+    """港股目录：估值六项 + 盈利八项 + 回报三项 + 现金流一项 + 行情四项。
+
+    三个分位指标不是港股行情源给的，是估值分位模块算出来后并进来的，
+    口径见 stock_agent/valuation.py。
+    """
+    assert [metric.key for metric in screener.HK_METRICS] == [
+        "pe_ttm", "pb", "pe_percentile_3y", "pb_percentile_3y", "roe_trend_3y",
+        "market_cap", "float_cap",
+        "roe", "roa", "net_margin_pct", "revenue", "net_profit", "eps", "bps",
+        "dividend_yield_pct", "payout_ratio_pct", "dividend_per_share",
+        "ocf_per_share",
+        "price", "change_pct", "amount", "turnover_pct",
+    ]
+    assert screener.default_sort("HK") == "dividend_yield_pct"
+
+
+def test_hk_panel_merges_percentile_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """估值分位三列要真的合进港股面板。
+
+    面板会先把目录里每个指标补成空列，列名和分位表撞上时
+    pandas 会把合并结果改名成 xxx_x / xxx_y，原名就一直是空的。
+    """
+    from stock_agent import valuation
+
+    monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    frame = pd.DataFrame(
+        {
+            "pe_percentile_3y": [12.5, 30.0, 5.0],
+            "pb_percentile_3y": [8.0, 20.0, 1.0],
+            "roe_trend_3y": [1.5, -2.0, 0.5],
+        },
+        index=pd.Index(["00700", "00883", "09988"], name="code"),
+    )
+    monkeypatch.setattr(valuation, "metric_frame", lambda market: frame)
+
+    panel, _ = screener.build_hk_panel()
+
+    assert [c for c in panel.columns if c.endswith("_x") or c.endswith("_y")] == []
+    row = panel.set_index("code").loc["00700"]
+    assert row["pe_percentile_3y"] == 12.5
+    assert row["pb_percentile_3y"] == 8.0
+    assert row["roe_trend_3y"] == 1.5
+
+
+def test_hk_panel_merges_quotes_with_fundamentals(monkeypatch: pytest.MonkeyPatch) -> None:
+    """行情来自新浪、财务指标来自逐只拉的两边要合成一张表；换手率自己算。"""
+    monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+
+    panel, meta = screener.build_hk_panel()
+
+    assert list(panel["code"]) == ["00700", "00883", "09988"]
+    assert [m.key for m in screener.HK_METRICS if m.key not in panel.columns] == []
+    row = panel.set_index("code").loc["00700"]
+    assert row["price"] == pytest.approx(349.4)
+    assert row["roe"] == pytest.approx(15.03)
+    assert row["dividend_yield_pct"] == pytest.approx(1.52)
+    # 换手率 = 成交额 ÷ 港股市值
+    assert row["turnover_pct"] == pytest.approx(5.2e10 / 3.17e12 * 100)
+    # 没取到财务指标的票留在面板里，只是那几列空着
+    assert pd.isna(panel.set_index("code").loc["09988", "roe"])
+    assert meta["market"] == "HK"
+    assert meta["period"] == ""
+    assert meta["fundamentals"] == 2
+
+
+def test_hk_default_conditions_run_on_the_hk_panel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """港股默认口径 = PE 在 0 到 10 之间、ROE > 10、股息率 > 3；A 股指标进不来。"""
+    monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    panel, _ = screener.build_hk_panel()
+
+    result = screener.apply_filters(
+        panel, screener.HK_DEFAULT_CONDITIONS, market="HK", sort="dividend_yield_pct"
+    )
+
+    assert [item["code"] for item in result["items"]] == ["00883"]
+    assert [step["remaining"] for step in result["steps"]] == [2, 1, 1, 1]
+
+    with pytest.raises(ValueError, match="港股没有「net_cash」这个指标"):
+        screener.apply_filters(
+            panel, [{"metric": "net_cash", "op": "gt", "value": 0}], market="HK"
+        )
+    with pytest.raises(ValueError, match="没有「股息率连续三年」这个指标"):
+        screener.apply_filters(
+            panel, [{"metric": "股息率连续三年", "op": "gt", "value": 3}], market="HK"
+        )

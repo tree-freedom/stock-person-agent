@@ -1,0 +1,1515 @@
+"""AI 投资助理的工具：只读查询 + 到价提醒建议 + 需用户授权的写操作。
+
+默认只读、不下单：
+- 复用常驻内核的 7 个只读工具（kernel_tools，list_signals 额外带 alert id）；
+- 新增行情快照 / 估值 / 研报速览（security_brief）、财务摘要（security_financials）、
+  当前到价提醒与待处理到价事件（list_triggers）、判断点清单（list_checkpoints）；
+- propose_price_trigger 只校验参数并生成「待确认的建议卡」，真正创建由用户在前端
+  点确认后走既有 POST /api/triggers（create_manual_trigger）。
+- 写操作都需要站长在权限申请卡上点「允许，长期有效」（存 app_settings，按权限种类
+  长期有效）：auto_archive_security（自动补建档）、add_watchlist（加入自选）、
+  manage_watchlist（移出自选 / 改理由）、start_research（发起研究）、
+  manage_research（停止研究）、manage_triggers（到价提醒暂停 / 恢复 / 删除 / 事件处理）、
+  manage_signals（估值信号已处理）、manage_today（今日推荐 / 阻碍表态）、
+  manage_checkpoints（判断点判定）、manage_memory（记进记忆）。没权限时返回
+  permission_required，由模型调用 request_permission 生成权限申请卡；助理自己不能写授权。
+  下单、记交易、改设置等红线动作不在这里开放。
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from stock_agent import (
+    assistant_permissions,
+    framework_events,
+    kernel_tools,
+    memory_document,
+    repository,
+    todo_feedback,
+)
+from stock_agent.database import (
+    CHECKPOINT_ALERT_PREFIX,
+    AgentBlocker,
+    Alert,
+    AlertAck,
+    Checkpoint,
+    Document,
+    PriceTrigger,
+    ResearchCancel,
+    ResearchStatus,
+    Security,
+    SecurityUniverse,
+    TodayItem,
+    TriggerEvent,
+    TriggerEventAck,
+    Watchlist,
+)
+from stock_agent.progress import ResearchProgress, read_status
+from stock_agent.repository import list_trigger_events, list_triggers
+from stock_agent.security_profile import security_financials
+from stock_agent.services import run_research_job
+from stock_agent.thesis import list_checkpoints as thesis_checkpoints
+from stock_agent.thesis import resolve_checkpoint as thesis_resolve_checkpoint
+from stock_agent.thesis import security_brief
+
+logger = logging.getLogger(__name__)
+
+MAX_TARGET_PRICE = 1_000_000.0
+MAX_NOTE_CHARS = 80
+MAX_TRIGGER_ITEMS = 30
+MAX_REASON_CHARS = 120
+MAX_WATCHLIST_NOTE_CHARS = 200
+MAX_CHECKPOINT_ITEMS = 30
+MAX_DOCUMENT_CHARS = 6000
+MAX_RECENT_DOCUMENTS = 8
+DIRECTION_LABELS = {"at_or_below": "跌到或低于", "at_or_above": "涨到或高于"}
+
+TOOL_LABELS: dict[str, str] = {
+    "list_holdings": "当前持仓",
+    "list_watchlist": "自选清单",
+    "list_signals": "待处理信号",
+    "list_plans": "当前计划",
+    "search_securities": "搜索标的",
+    "get_valuation": "估值分位",
+    "scan_industries": "行业扫描",
+    "get_security_brief": "行情快照 / 估值 / 研报",
+    "get_security_financials": "财务摘要",
+    "list_triggers": "到价提醒",
+    "list_checkpoints": "判断点清单",
+    "read_document": "读取公告正文",
+    "propose_price_trigger": "生成到价提醒建议",
+    "request_permission": "申请权限",
+    "add_watchlist": "加入自选",
+    "remove_watchlist": "移出自选",
+    "update_watchlist_note": "改自选理由",
+    "start_research": "发起研究",
+    "cancel_research": "停止研究",
+    "delete_price_trigger": "删除到价提醒",
+    "set_price_trigger_status": "暂停 / 恢复到价提醒",
+    "mark_trigger_event_handled": "处理到价事件",
+    "mark_alert_handled": "处理估值信号",
+    "resolve_blocker": "处理阻碍",
+    "update_today_item": "处理今日推荐",
+    "resolve_checkpoint": "判定判断点",
+    "add_memory_note": "记进记忆",
+}
+
+BRIEF_FIELDS = (
+    "as_of",
+    "last_price",
+    "market_cap",
+    "pe_ttm",
+    "pb",
+    "return_1y_pct",
+    "distance_from_52w_high_pct",
+    "pe_percentile_3y",
+    "pb_percentile_3y",
+    "roe_now",
+    "roe_trend_3y",
+    "documents",
+    "latest_document",
+    "warning",
+)
+
+FINANCIAL_FIELDS = (
+    "report_date",
+    "period",
+    "revenue",
+    "revenue_yoy_pct",
+    "net_profit_parent",
+    "net_profit_parent_yoy_pct",
+    "gross_margin_pct",
+    "net_margin_pct",
+    "eps",
+    "roe_pct",
+    "debt_asset_ratio_pct",
+)
+
+TOOL_SPECS: list[dict[str, Any]] = [
+    *kernel_tools.TOOL_SPECS,
+    {
+        "type": "function",
+        "function": {
+            "name": "get_security_brief",
+            "description": (
+                "查一只已建档股票的行情快照、估值分位与研报速览：现价、市值、PE(TTM)、PB、"
+                "近一年涨跌、距 52 周高点、PE/PB 三年分位、ROE 与三年趋势、研报/公告数量、"
+                "最近文档列表 recent_documents（含 document_id、标题、日期、parsed 是否有正文、"
+                "source_url，可用 read_document 读正文）、数据截至时间 as_of。传 security_id，"
+                "或 market + code。未建档的股票会返回 permission_required = "
+                "auto_archive_security，需要先用 request_permission 申请。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_security_financials",
+            "description": (
+                "查一只已建档股票的财务摘要：近几个年度与最新报告期的营收、净利润、毛利率、"
+                "净利率、EPS、ROE、资产负债率。传 security_id，或 market + code。"
+                "未建档的股票会返回 permission_required = auto_archive_security，"
+                "需要先用 request_permission 申请。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_triggers",
+            "description": (
+                "查看当前已设的到价提醒（含 id、标的、方向、目标价、备注、状态）和还没处理的"
+                "到价事件（含 event_id）。删提醒、暂停 / 恢复提醒或标记事件已处理前先用它核对 id。"
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_checkpoints",
+            "description": (
+                "查一只已建档股票的研究判断点清单（含 id、类型、状态、文本、截止日、判定备注）。"
+                "改判断点状态前先用它拿 id。传 security_id，或 market + code。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_document",
+            "description": (
+                "读一份已入库公告 / 文档的正文（只读，不需要授权，可直接调用）。document_id "
+                "来自 get_security_brief 的 recent_documents 或今日推荐 payload.document_id。"
+                "用户问公告内容、分红 / 股息金额等细节时，先读原文再回答；parsed=false "
+                "表示工作台里还没抓到正文，此时如实说没有正文并给出 source_url，不能编造。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"document_id": {"type": "integer"}},
+                "required": ["document_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_price_trigger",
+            "description": (
+                "用户要求设到价提醒时调用：只生成一张「待用户确认」的提醒建议卡，不写库、不创建。"
+                "只能对已建档股票使用；direction 只能是 at_or_below（现价跌到目标价或以下）或 "
+                "at_or_above（现价涨到目标价或以上）。调用后必须告诉用户点卡片上的确认才会创建，"
+                "不能声称已经设好。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "direction": {"type": "string", "enum": ["at_or_below", "at_or_above"]},
+                    "target_price": {"type": "number"},
+                    "note": {"type": "string"},
+                },
+                "required": ["direction", "target_price"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "request_permission",
+            "description": (
+                "工具返回 permission_required、或用户明确要求做需要权限的写操作但还没权限时调用："
+                "只生成一张「权限申请卡」问用户要不要长期允许，不写库、不执行操作。"
+                "可选权限：auto_archive_security（自动补建档）/ add_watchlist（加入自选）/ "
+                "manage_watchlist（管理自选）/ start_research（发起研究）/ "
+                "manage_research（停止研究）/ manage_triggers（管理到价提醒）/ "
+                "manage_signals（处理估值信号）/ manage_today（处理今日待办）/ "
+                "manage_checkpoints（判定判断点）/ manage_memory（记进记忆）。"
+                "必须传 permission 和一句 reason；调用后告诉用户点卡片上的「允许，长期有效」，"
+                "不能说已经获得权限或已经完成操作。已经允许的权限不用重复申请。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "permission": {
+                        "type": "string",
+                        "enum": [
+                            "auto_archive_security",
+                            "add_watchlist",
+                            "manage_watchlist",
+                            "start_research",
+                            "manage_research",
+                            "manage_triggers",
+                            "manage_signals",
+                            "manage_today",
+                            "manage_checkpoints",
+                            "manage_memory",
+                        ],
+                    },
+                    "reason": {"type": "string"},
+                },
+                "required": ["permission", "reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_watchlist",
+            "description": (
+                "按用户明确要求把一只股票加入自选（需要用户已允许「加入自选」权限；没有权限时"
+                "返回 permission_required = add_watchlist，先调用 request_permission）。"
+                "传 security_id，或 market + code；未建档但标的池里有的会先从标的池补建。"
+                "不能主动替用户决定加自选。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "remove_watchlist",
+            "description": (
+                "按用户明确要求把一只已建档股票移出自选（需要用户已允许「管理自选」权限 "
+                "manage_watchlist；没权限返回 permission_required，先调用 request_permission）。"
+                "不会自动补建档；移出的同时会暂停该标的全部 active 到价提醒（与页面一致），"
+                "要如实告诉用户暂停了几条。不在自选里返回 already_removed。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_watchlist_note",
+            "description": (
+                "按用户明确要求修改一只自选股的关注理由（需要「管理自选」权限 manage_watchlist；"
+                "没权限返回 permission_required）。传 security_id，或 market + code，以及 note"
+                "（传空字符串表示清空理由）；不在自选里会报错，先加自选再说。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+                "required": ["note"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "start_research",
+            "description": (
+                "按用户明确要求对一只股票发起深度研究（需要用户已允许「发起研究」权限；没有权限时"
+                "返回 permission_required = start_research，先调用 request_permission）。"
+                "会在后台启动研究任务并消耗模型额度，不能在回答里声称研报已经生成。"
+                "传 security_id，或 market + code。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_research",
+            "description": (
+                "按用户明确要求停止一只股票正在进行的深度研究（需要「停止研究」权限 "
+                "manage_research；没权限返回 permission_required）。只是请求停止，"
+                "当前步骤结束后才退出，不能对用户说已经立刻停掉。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_price_trigger",
+            "description": (
+                "按用户明确要求删除一条到价提醒（需要「管理到价提醒」权限 manage_triggers；"
+                "没权限返回 permission_required）。只收 trigger_id，先用 list_triggers 核对 id；"
+                "一次只删一条，不接受按股票名或批量删；同一只票有多条时先问用户删哪条。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"trigger_id": {"type": "integer"}},
+                "required": ["trigger_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_price_trigger_status",
+            "description": (
+                "按用户明确要求暂停或恢复一条到价提醒（需要 manage_triggers；没权限返回 "
+                "permission_required）。trigger_id 先用 list_triggers 核对；"
+                "status 只能是 paused（暂停）或 active（恢复）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "trigger_id": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["active", "paused"]},
+                },
+                "required": ["trigger_id", "status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mark_trigger_event_handled",
+            "description": (
+                "按用户明确要求把一条到价事件标为已处理或恢复未处理（需要 manage_triggers；"
+                "没权限返回 permission_required）。event_id 来自 list_triggers 的待处理到价事件；"
+                "handled 默认 true（标为已处理），传 false 恢复未处理。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "integer"},
+                    "handled": {"type": "boolean"},
+                },
+                "required": ["event_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "mark_alert_handled",
+            "description": (
+                "按用户明确要求把一条估值信号标为已处理或恢复未处理"
+                "（需要「处理估值信号」权限 manage_signals；没权限返回 permission_required）。"
+                "alert_id 来自 list_signals 的 id；只接受估值信号，"
+                "公告或判断点提醒不能在这里处理。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "alert_id": {"type": "integer"},
+                    "handled": {"type": "boolean"},
+                },
+                "required": ["alert_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_blocker",
+            "description": (
+                "按用户明确要求处理一条阻碍（需要「处理今日待办」权限 manage_today；没权限返回 "
+                "permission_required）。blocker_id 来自工作台数据或 list_plans；"
+                "status 只能是 done（知道了）或 dismissed（不用了）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "blocker_id": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["done", "dismissed"]},
+                },
+                "required": ["blocker_id", "status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_today_item",
+            "description": (
+                "按用户明确要求对一条今日推荐表态（需要 manage_today；没权限返回 "
+                "permission_required）。item_id 来自工作台数据 today_items；"
+                "status 只能是 handled（知道了）或 dismissed（不用了）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_id": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["handled", "dismissed"]},
+                },
+                "required": ["item_id", "status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "resolve_checkpoint",
+            "description": (
+                "按用户明确要求判定一条研报判断点（需要「判定判断点」权限 manage_checkpoints；"
+                "没权限返回 permission_required）。checkpoint_id 先用 list_checkpoints 核对；"
+                "status 只能是 confirmed（已成立）/ broken（已推翻）/ dropped（已放弃）/ "
+                "open（重新打开）；note 写一句备注（可选）。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "checkpoint_id": {"type": "integer"},
+                    "status": {
+                        "type": "string",
+                        "enum": ["confirmed", "broken", "dropped", "open"],
+                    },
+                    "note": {"type": "string"},
+                },
+                "required": ["checkpoint_id", "status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_memory_note",
+            "description": (
+                "按用户明确要求把一句话追加进「我的记忆」文档（需要「记进记忆」权限 "
+                "manage_memory；没权限返回 permission_required）。只在用户明确说「记住……」时调用；"
+                "一次一句，不改已有内容，重复内容不会重复追加。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+        },
+    },
+]
+
+
+def label(name: str) -> str:
+    return TOOL_LABELS.get(name, name)
+
+
+def _market_code(args: dict[str, Any]) -> tuple[str, str]:
+    market = str(args.get("market") or "").strip().upper()
+    code = str(args.get("code") or "").strip()
+    return market, code
+
+
+def _int_arg(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _flag(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() not in {"false", "0", "no", "否"}
+    return bool(value)
+
+
+def _iso(value: Any) -> str:
+    return value.isoformat() if value is not None and hasattr(value, "isoformat") else ""
+
+
+def _direction_label(direction: str) -> str:
+    return DIRECTION_LABELS.get(direction, direction or "到价")
+
+
+def _lookup_security(db: Session, args: dict[str, Any]) -> Security | None:
+    security_id = args.get("security_id")
+    if security_id not in (None, ""):
+        try:
+            security = db.get(Security, int(security_id))
+        except (TypeError, ValueError):
+            security = None
+        if security is not None:
+            return security
+    market, code = _market_code(args)
+    if not code:
+        return None
+    query = select(Security).where(Security.code == code)
+    if market:
+        query = query.where(Security.market == market)
+    return db.scalars(query.order_by(Security.id)).first()
+
+
+def _universe_entry(db: Session, market: str, code: str) -> SecurityUniverse | None:
+    if not market or not code:
+        return None
+    return db.scalar(
+        select(SecurityUniverse).where(
+            SecurityUniverse.market == market,
+            SecurityUniverse.code == code,
+            SecurityUniverse.is_active.is_(True),
+        )
+    )
+
+
+def _missing_error(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """未建档时的统一报错：标的池里有就提示去申请「自动补建档」，没有就直说。"""
+    market, code = _market_code(args)
+    if not market or not code:
+        return {"error": "没找到这只已建档的股票；可先用 search_securities 查清楚 market + code"}
+    entry = _universe_entry(db, market, code)
+    if entry is None:
+        return {"error": "没找到这只已建档的股票；标的池里也没有这只股票，不能凭空建档"}
+    if not assistant_permissions.has_permission(db, "auto_archive_security"):
+        return {
+            "error": (
+                "没找到这只已建档的股票；标的池里有它，但还没建档。先调用 "
+                'request_permission(permission="auto_archive_security", reason="…") '
+                "向用户申请「自动补建档」权限，用户点允许（长期有效）后再重新调用本工具。"
+            ),
+            "permission_required": "auto_archive_security",
+            "market": market,
+            "code": code,
+            "name": entry.name,
+        }
+    return {"error": "没找到这只已建档的股票；从标的池补建档失败"}
+
+
+def _resolve_security(db: Session, args: dict[str, Any]) -> Security | None:
+    """先查已建档；未建档且已有「自动补建档」权限时从标的池补建。"""
+    security = _lookup_security(db, args)
+    if security is not None:
+        return security
+    market, code = _market_code(args)
+    if not market or not code:
+        return None
+    if not assistant_permissions.has_permission(db, "auto_archive_security"):
+        return None
+    return repository.ensure_security(db, market=market, code=code)
+
+
+def _missing_permission(permission: str, tool: str) -> dict[str, Any]:
+    info = assistant_permissions.describe(permission) or {"label": permission}
+    return {
+        "error": (
+            f"「{info['label']}」权限还没被用户允许，不能执行 {tool}。先调用 "
+            f'request_permission(permission="{permission}", reason="…") 生成权限申请卡，'
+            "用户点「允许，长期有效」后再重试。"
+        ),
+        "permission_required": permission,
+    }
+
+
+def _get_security_brief(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    security = _resolve_security(db, args)
+    if security is None:
+        return _missing_error(db, args)
+    try:
+        brief = security_brief(db, security)
+    except Exception as exc:  # noqa: BLE001 - 取数失败交回模型
+        logger.warning("助理工具取行情失败 %s：%s", security.symbol, exc)
+        return {"error": f"行情快照取不到：{type(exc).__name__}: {exc}"[:200]}
+    data: dict[str, Any] = {key: brief.get(key) for key in BRIEF_FIELDS}
+    data.update(
+        {
+            "security_id": security.id,
+            "name": security.name,
+            "market": security.market,
+            "code": security.code,
+        }
+    )
+    try:
+        data["recent_documents"] = _recent_documents(db, security.id)
+    except Exception as exc:  # noqa: BLE001 - 最近文档取不到不挡行情快照
+        logger.warning("助理工具取最近文档失败 %s：%s", security.symbol, exc)
+        data["recent_documents"] = []
+    return data
+
+
+def _recent_documents(db: Session, security_id: int) -> list[dict[str, Any]]:
+    rows = db.scalars(
+        select(Document)
+        .where(Document.security_id == security_id)
+        .order_by(Document.published_at.desc(), Document.id.desc())
+        .limit(MAX_RECENT_DOCUMENTS)
+    ).all()
+    return [
+        {
+            "document_id": doc.id,
+            "title": (doc.title or "")[:200],
+            "published_at": doc.published_at,
+            "doc_type": doc.doc_type,
+            "source_name": doc.source_name,
+            "parsed": bool((doc.text_content or "").strip()),
+            "source_url": doc.source_url,
+        }
+        for doc in rows
+    ]
+
+
+def _read_document(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """读一份已入库公告 / 文档的正文；只读，不写库也不联网。"""
+    document_id = _int_arg(args.get("document_id"))
+    if document_id is None or document_id <= 0:
+        return {
+            "error": (
+                "document_id 要给正整数；先从 get_security_brief 的 recent_documents "
+                "或今日推荐 payload.document_id 取"
+            )
+        }
+    doc = db.get(Document, document_id)
+    if doc is None:
+        return {
+            "error": (
+                f"没找到文档 {document_id}；请用 get_security_brief 返回的 "
+                "recent_documents 里的 document_id"
+            )
+        }
+    security = db.get(Security, doc.security_id)
+    text = (doc.text_content or "").strip()
+    result: dict[str, Any] = {
+        "ok": True,
+        "document_id": doc.id,
+        "security_id": doc.security_id,
+        "name": security.name if security else "",
+        "title": doc.title,
+        "published_at": doc.published_at,
+        "doc_type": doc.doc_type,
+        "source_name": doc.source_name,
+        "source_url": doc.source_url,
+        "parsed": bool(text),
+        "chars": len(text),
+        "truncated": len(text) > MAX_DOCUMENT_CHARS,
+        "text": text[:MAX_DOCUMENT_CHARS],
+    }
+    if not text:
+        result["message"] = (
+            "工作台里这份文档还没有正文（未下载或解析不出文本），不能编造内容；"
+            "可把 source_url 给用户自行查看原文。"
+        )
+    return result
+
+
+def _get_security_financials(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    security = _resolve_security(db, args)
+    if security is None:
+        return _missing_error(db, args)
+    try:
+        raw = security_financials(security)
+    except Exception as exc:  # noqa: BLE001 - 取数失败交回模型
+        logger.warning("助理工具取财务失败 %s：%s", security.symbol, exc)
+        return {"error": f"财务摘要取不到：{type(exc).__name__}: {exc}"[:200]}
+    annual = [
+        {key: row.get(key) for key in FINANCIAL_FIELDS}
+        for row in (raw.get("annual") or [])[-4:]
+        if isinstance(row, dict)
+    ]
+    latest = raw.get("latest")
+    return {
+        "security_id": security.id,
+        "name": security.name,
+        "market": security.market,
+        "code": security.code,
+        "source": raw.get("source", ""),
+        "currency": raw.get("currency", ""),
+        "report_date": raw.get("report_date", ""),
+        "report_period": raw.get("report_period", ""),
+        "annual": annual,
+        "latest": (
+            {key: latest.get(key) for key in FINANCIAL_FIELDS}
+            if isinstance(latest, dict)
+            else None
+        ),
+        "warning": raw.get("warning", ""),
+    }
+
+
+def _get_valuation(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """覆盖内核的同名只读工具：未建档时同样走「标的池 + 补建档权限」。"""
+    security = _resolve_security(db, args)
+    if security is None:
+        return _missing_error(db, args)
+    return kernel_tools.call(db, "get_valuation", {"security_id": security.id})
+
+
+def _list_triggers(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    items: list[dict[str, Any]] = []
+    for row in list_triggers(db)[:MAX_TRIGGER_ITEMS]:
+        security = db.get(Security, row.security_id)
+        items.append(
+            {
+                "id": row.id,
+                "security_id": row.security_id,
+                "name": security.name if security else "",
+                "market": security.market if security else "",
+                "code": security.code if security else "",
+                "direction": row.direction,
+                "target_price": row.target_price,
+                "note": (row.note or "")[:MAX_NOTE_CHARS],
+                "status": row.status,
+            }
+        )
+    events: list[dict[str, Any]] = []
+    for event in list_trigger_events(db, limit=20, pending_only=True):
+        security = db.get(Security, event.security_id)
+        events.append(
+            {
+                "id": event.id,
+                "trigger_id": event.trigger_id,
+                "security_id": event.security_id,
+                "name": security.name if security else "",
+                "market": security.market if security else "",
+                "code": security.code if security else "",
+                "direction": event.direction,
+                "observed_price": event.observed_price,
+                "target_price": event.target_price,
+                "title": event.title,
+                "created_at": _iso(event.created_at),
+            }
+        )
+    return {
+        "count": len(items),
+        "items": items,
+        "pending_events": events,
+        "pending_event_count": len(events),
+    }
+
+
+def _list_checkpoints(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    security = _lookup_security(db, args)
+    if security is None:
+        return _missing_error(db, args)
+    rows = thesis_checkpoints(db, security.id)[:MAX_CHECKPOINT_ITEMS]
+    items = [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "status": row.status,
+            "status_label": framework_events.CHECKPOINT_STATUS_LABELS.get(
+                row.status, row.status
+            ),
+            "text": (row.text or "")[:300],
+            "due_at": _iso(row.due_at),
+            "needs_review": bool(row.needs_review),
+            "resolve_note": (row.resolve_note or "")[:200],
+            "resolved_at": _iso(row.resolved_at),
+        }
+        for row in rows
+    ]
+    return {
+        "security_id": security.id,
+        "name": security.name,
+        "market": security.market,
+        "code": security.code,
+        "count": len(items),
+        "items": items,
+    }
+
+
+def _propose_price_trigger(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    security = _resolve_security(db, args)
+    if security is None:
+        return _missing_error(db, args)
+    direction = str(args.get("direction") or "").strip()
+    if direction not in ("at_or_below", "at_or_above"):
+        return {"error": "direction 只能是 at_or_below 或 at_or_above"}
+    try:
+        price = float(args.get("target_price"))
+    except (TypeError, ValueError):
+        return {"error": "target_price 要给一个正数"}
+    if not math.isfinite(price) or price <= 0 or price > MAX_TARGET_PRICE:
+        return {"error": "target_price 要给一个正数"}
+    note = " ".join(str(args.get("note") or "").split())[:MAX_NOTE_CHARS]
+    proposal = {
+        "action": "create_trigger",
+        "security_id": security.id,
+        "security_name": security.name,
+        "security_symbol": security.symbol,
+        "market": security.market,
+        "code": security.code,
+        "direction": direction,
+        "target_price": round(price, 3),
+        "note": note,
+    }
+    return {
+        "ok": True,
+        "proposal": proposal,
+        "message": "已生成到价提醒建议卡，等用户在界面上点确认后才会创建；不要对用户说已经设好。",
+    }
+
+
+def _request_permission(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """只生成权限申请卡（交前端渲染），绝不写授权。"""
+    name = str(args.get("permission") or "").strip()
+    info = assistant_permissions.describe(name)
+    if info is None:
+        options = " / ".join(
+            f"{key}（{item['label']}）" for key, item in assistant_permissions.PERMISSIONS.items()
+        )
+        return {"error": f"未知权限名；可选：{options}"}
+    if assistant_permissions.has_permission(db, name):
+        return {
+            "ok": True,
+            "already_granted": True,
+            "permission": name,
+            "label": info["label"],
+            "message": (
+                f"用户已经允许「{info['label']}」权限（长期有效），"
+                "直接重新调用需要的工具即可，不用再申请。"
+            ),
+        }
+    reason = " ".join(str(args.get("reason") or "").split())[:MAX_REASON_CHARS]
+    request = {
+        "permission": name,
+        "label": info["label"],
+        "description": info["description"],
+        "reason": reason,
+    }
+    return {
+        "ok": True,
+        "permission_request": request,
+        "message": (
+            f"已生成「{info['label']}」权限申请卡，等用户在卡片上点「允许，长期有效」才会生效；"
+            "不要对用户说已经获得权限，也不能现在自己去执行需要该权限的操作。"
+        ),
+    }
+
+
+def _add_watchlist(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "add_watchlist"):
+        return _missing_permission("add_watchlist", "add_watchlist")
+    security = _lookup_security(db, args)
+    if security is None:
+        market, code = _market_code(args)
+        if market and code and _universe_entry(db, market, code) is not None:
+            # 「加入自选」本身就包含把标的池里的票补建档，不再额外要求自动补建档权限
+            security = repository.ensure_security(db, market=market, code=code)
+            if security is None:
+                return {"error": "没找到这只已建档的股票；从标的池补建档失败"}
+        if security is None:
+            return _missing_error(db, args)
+    was_active = bool(
+        db.scalar(select(Watchlist.active).where(Watchlist.security_id == security.id))
+    )
+    note = " ".join(str(args.get("note") or "").split())[:MAX_WATCHLIST_NOTE_CHARS]
+    item = repository.add_to_watchlist(db, security, thesis_note=note)
+    return {
+        "ok": True,
+        "already_in_watchlist": was_active,
+        "security_id": security.id,
+        "name": security.name,
+        "market": security.market,
+        "code": security.code,
+        "note": item.thesis_note or "",
+        "message": (
+            f"{security.name} 原本就在自选里。"
+            if was_active
+            else f"已将 {security.name} 加入自选（理由：{item.thesis_note or '未填'}）。"
+        ),
+    }
+
+
+def _remove_watchlist(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_watchlist"):
+        return _missing_permission("manage_watchlist", "remove_watchlist")
+    security = _lookup_security(db, args)
+    if security is None:
+        return {"error": "没找到这只已建档的股票；可先用 search_securities 查清楚 market + code"}
+    security_id, name = security.id, security.name
+    market, code = security.market, security.code
+    row = db.scalar(select(Watchlist).where(Watchlist.security_id == security_id))
+    if row is None or not row.active:
+        return {
+            "ok": True,
+            "already_removed": True,
+            "security_id": security_id,
+            "name": name,
+            "market": market,
+            "code": code,
+            "paused_triggers": 0,
+            "message": f"{name} 本来就不在自选里。",
+        }
+    row.active = False
+    paused = repository.pause_triggers_for_security(db, security_id)
+    message = f"已将 {name} 移出自选。"
+    if paused:
+        message += f"同时暂停了该标的 {paused} 条到价提醒。"
+    return {
+        "ok": True,
+        "already_removed": False,
+        "security_id": security_id,
+        "name": name,
+        "market": market,
+        "code": code,
+        "paused_triggers": paused,
+        "message": message,
+    }
+
+
+def _update_watchlist_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_watchlist"):
+        return _missing_permission("manage_watchlist", "update_watchlist_note")
+    if "note" not in args:
+        return {"error": "note 要给新的关注理由（传空字符串表示清空）"}
+    security = _lookup_security(db, args)
+    if security is None:
+        return {"error": "没找到这只已建档的股票；可先用 search_securities 查清楚 market + code"}
+    row = db.scalar(
+        select(Watchlist).where(
+            Watchlist.security_id == security.id, Watchlist.active.is_(True)
+        )
+    )
+    if row is None:
+        return {"error": f"{security.name} 不在自选里，不能改关注理由；要加自选先用 add_watchlist"}
+    note = " ".join(str(args.get("note") or "").split())[:MAX_WATCHLIST_NOTE_CHARS]
+    row.thesis_note = note
+    db.commit()
+    message = (
+        f"已更新 {security.name} 的关注理由。"
+        if note
+        else f"已清空 {security.name} 的关注理由。"
+    )
+    return {
+        "ok": True,
+        "security_id": security.id,
+        "name": security.name,
+        "market": security.market,
+        "code": security.code,
+        "note": note,
+        "message": message,
+    }
+
+
+def _start_research_background(security_id: int, settings: Any) -> None:
+    """先把 running 落库再起后台线程：SSE 立刻返回，研究进度可在个股页看到。"""
+    ResearchProgress(security_id).start()
+    threading.Thread(
+        target=run_research_job,
+        args=(settings, security_id),
+        daemon=True,
+        name=f"assistant-research-{security_id}",
+    ).start()
+
+
+def _start_research(db: Session, args: dict[str, Any], settings: Any) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "start_research"):
+        return _missing_permission("start_research", "start_research")
+    security = _lookup_security(db, args)
+    if security is None:
+        market, code = _market_code(args)
+        if market and code and _universe_entry(db, market, code) is not None:
+            security = repository.ensure_security(db, market=market, code=code)
+            if security is None:
+                return {"error": "没找到这只已建档的股票；从标的池补建档失败"}
+        if security is None:
+            return _missing_error(db, args)
+    if settings is None or not getattr(settings, "ark_api_key", ""):
+        return {"error": "还没配置研究模型（ARK_API_KEY），先去设置页配好再发起研究"}
+    current = read_status(db, security.id)
+    if current.get("running"):
+        return {
+            "error": f"该标的研究正在进行（{current.get('stage') or '进行中'}），完成后再发起",
+            "security_id": security.id,
+        }
+    try:
+        _start_research_background(security.id, settings)
+    except Exception as exc:  # noqa: BLE001 - 启动失败交回模型，别让工具循环挂掉
+        logger.warning("助理发起研究失败 %s：%s", security.symbol, exc)
+        return {"error": f"发起研究失败：{type(exc).__name__}: {exc}"[:200]}
+    try:
+        framework_events.record_event(
+            db,
+            "research_start",
+            title=f"发起研究：{security.name or security.code}",
+            security_id=security.id,
+            ref_type="security",
+            ref_id=security.id,
+            detail={"market": security.market, "code": security.code, "via": "assistant"},
+        )
+    except Exception:  # noqa: BLE001 - 事件是附加记录，写不上不影响已启动的研究
+        db.rollback()
+        logger.warning("助理发起研究：框架事件没写上", exc_info=True)
+    return {
+        "ok": True,
+        "security_id": security.id,
+        "name": security.name,
+        "market": security.market,
+        "code": security.code,
+        "message": "研究任务已在后台开始，可在个股页查看进度；不要对用户说研报已经生成。",
+    }
+
+
+def _cancel_research(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_research"):
+        return _missing_permission("manage_research", "cancel_research")
+    security = _lookup_security(db, args)
+    if security is None:
+        return {"error": "没找到这只已建档的股票；可先用 search_securities 查清楚 market + code"}
+    row = db.scalar(select(ResearchStatus).where(ResearchStatus.security_id == security.id))
+    if row is None or row.status not in ("running", "cancelling"):
+        return {"error": f"{security.name} 当前没有进行中的研究"}
+    if row.status == "cancelling":
+        return {
+            "ok": True,
+            "already_cancelling": True,
+            "security_id": security.id,
+            "name": security.name,
+            "message": "已经在停止中：当前步骤结束后退出，不能说已经立刻停掉。",
+        }
+    db.merge(ResearchCancel(security_id=security.id))
+    row.status = "cancelling"
+    row.detail = "正在停止：当前步骤结束后退出"
+    row.updated_at = datetime.now(UTC)
+    db.commit()
+    return {
+        "ok": True,
+        "already_cancelling": False,
+        "security_id": security.id,
+        "name": security.name,
+        "message": "已请求停止：当前步骤结束后退出；不要对用户说已经立刻停掉。",
+    }
+
+
+def _delete_price_trigger(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_triggers"):
+        return _missing_permission("manage_triggers", "delete_price_trigger")
+    trigger_id = _int_arg(args.get("trigger_id"))
+    if trigger_id is None:
+        return {"error": "trigger_id 要给 list_triggers 返回的数字 id"}
+    trigger = db.get(PriceTrigger, trigger_id)
+    if trigger is None:
+        return {"error": "没找到这条到价提醒（先用 list_triggers 核对 id）"}
+    security = db.get(Security, trigger.security_id)
+    name = security.name if security else ""
+    market = security.market if security else ""
+    code = security.code if security else ""
+    security_id = trigger.security_id
+    direction = trigger.direction
+    target_price = trigger.target_price
+    db.delete(trigger)
+    db.commit()
+    return {
+        "ok": True,
+        "trigger_id": trigger_id,
+        "security_id": security_id,
+        "name": name,
+        "market": market,
+        "code": code,
+        "direction": direction,
+        "target_price": target_price,
+        "message": (
+            f"已删除 {name} 的到价提醒（{_direction_label(direction)} {target_price}）。"
+        ),
+    }
+
+
+def _set_price_trigger_status(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_triggers"):
+        return _missing_permission("manage_triggers", "set_price_trigger_status")
+    trigger_id = _int_arg(args.get("trigger_id"))
+    if trigger_id is None:
+        return {"error": "trigger_id 要给 list_triggers 返回的数字 id"}
+    status = str(args.get("status") or "").strip()
+    if status not in ("active", "paused"):
+        return {"error": "status 只能是 active（恢复）或 paused（暂停）"}
+    trigger = db.get(PriceTrigger, trigger_id)
+    if trigger is None:
+        return {"error": "没找到这条到价提醒（先用 list_triggers 核对 id）"}
+    security = db.get(Security, trigger.security_id)
+    name = security.name if security else ""
+    direction = trigger.direction
+    target_price = trigger.target_price
+    previous = trigger.status
+    changed = previous != status
+    if changed:
+        repository.set_trigger_status(db, trigger, status)
+    if not changed:
+        message = f"{name} 的这条到价提醒本来就是这个状态（{previous}）。"
+    else:
+        label = "已暂停" if status == "paused" else "已恢复"
+        message = f"{label} {name} 的到价提醒（{_direction_label(direction)} {target_price}）。"
+    return {
+        "ok": True,
+        "trigger_id": trigger_id,
+        "security_id": trigger.security_id,
+        "name": name,
+        "status": status,
+        "previous_status": previous,
+        "changed": changed,
+        "message": message,
+    }
+
+
+def _mark_trigger_event_handled(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_triggers"):
+        return _missing_permission("manage_triggers", "mark_trigger_event_handled")
+    event_id = _int_arg(args.get("event_id"))
+    if event_id is None:
+        return {"error": "event_id 要给 list_triggers 里待处理到价事件的数字 id"}
+    event = db.get(TriggerEvent, event_id)
+    if event is None:
+        return {"error": "没找到这条到价事件（先用 list_triggers 核对 id）"}
+    handled = _flag(args.get("handled"), True)
+    title = event.title or ""
+    ack = db.get(TriggerEventAck, event_id)
+    if handled:
+        if ack is not None:
+            return {
+                "ok": True,
+                "event_id": event_id,
+                "handled": True,
+                "already": True,
+                "title": title,
+                "message": "这条到价事件已经标记过已处理。",
+            }
+        try:
+            feedback = todo_feedback.record_feedback(
+                db, target_type="trigger_event", target_id=event_id, action="handled"
+            )
+        except (LookupError, todo_feedback.TodoFeedbackError) as exc:
+            return {"error": str(exc)}
+        return {
+            "ok": True,
+            "event_id": event_id,
+            "handled": True,
+            "already": False,
+            "title": title,
+            "feedback_id": feedback.get("id"),
+            "message": "已把到价事件标为已处理。",
+        }
+    if ack is None:
+        return {
+            "ok": True,
+            "event_id": event_id,
+            "handled": False,
+            "already": True,
+            "title": title,
+            "message": "这条到价事件本来就没处理。",
+        }
+    db.delete(ack)
+    db.commit()
+    return {
+        "ok": True,
+        "event_id": event_id,
+        "handled": False,
+        "already": False,
+        "title": title,
+        "message": "已把到价事件恢复为未处理。",
+    }
+
+
+def _mark_alert_handled(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_signals"):
+        return _missing_permission("manage_signals", "mark_alert_handled")
+    alert_id = _int_arg(args.get("alert_id"))
+    if alert_id is None:
+        return {"error": "alert_id 要给 list_signals 返回的数字 id"}
+    alert = db.get(Alert, alert_id)
+    if alert is None:
+        return {"error": "没找到这条估值信号（先用 list_signals 核对 id）"}
+    fingerprint = alert.fingerprint or ""
+    if alert.document_id is not None or fingerprint.startswith(CHECKPOINT_ALERT_PREFIX):
+        return {"error": "只能处理估值信号；公告或判断点提醒请去对应页面处理"}
+    handled = _flag(args.get("handled"), True)
+    title = alert.title or ""
+    ack = db.get(AlertAck, alert_id)
+    if handled:
+        if ack is not None:
+            return {
+                "ok": True,
+                "alert_id": alert_id,
+                "handled": True,
+                "already": True,
+                "title": title,
+                "message": "这条估值信号已经标记过已处理。",
+            }
+        try:
+            feedback = todo_feedback.record_feedback(
+                db, target_type="alert", target_id=alert_id, action="handled"
+            )
+        except (LookupError, todo_feedback.TodoFeedbackError) as exc:
+            return {"error": str(exc)}
+        return {
+            "ok": True,
+            "alert_id": alert_id,
+            "handled": True,
+            "already": False,
+            "title": title,
+            "feedback_id": feedback.get("id"),
+            "message": "已把估值信号标为已处理。",
+        }
+    if ack is None:
+        return {
+            "ok": True,
+            "alert_id": alert_id,
+            "handled": False,
+            "already": True,
+            "title": title,
+            "message": "这条估值信号本来就没处理。",
+        }
+    db.delete(ack)
+    db.commit()
+    return {
+        "ok": True,
+        "alert_id": alert_id,
+        "handled": False,
+        "already": False,
+        "title": title,
+        "message": "已把估值信号恢复为未处理。",
+    }
+
+
+def _resolve_blocker(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_today"):
+        return _missing_permission("manage_today", "resolve_blocker")
+    blocker_id = _int_arg(args.get("blocker_id"))
+    if blocker_id is None:
+        return {"error": "blocker_id 要给工作台数据或 list_plans 里的数字 id"}
+    status = str(args.get("status") or "").strip()
+    if status not in ("done", "dismissed"):
+        return {"error": "status 只能是 done（知道了）或 dismissed（不用了）"}
+    row = db.get(AgentBlocker, blocker_id)
+    if row is None:
+        return {"error": "这条阻碍不存在"}
+    title = row.title or ""
+    if row.status == status:
+        return {
+            "ok": True,
+            "already": True,
+            "blocker_id": blocker_id,
+            "status": status,
+            "title": title,
+            "message": "这条阻碍本来就是这个状态。",
+        }
+    action = "handled" if status == "done" else "dismissed"
+    try:
+        feedback = todo_feedback.record_feedback(
+            db, target_type="blocker", target_id=blocker_id, action=action
+        )
+    except (LookupError, todo_feedback.TodoFeedbackError) as exc:
+        return {"error": str(exc)}
+    label = "知道了" if status == "done" else "不用了"
+    return {
+        "ok": True,
+        "already": False,
+        "blocker_id": blocker_id,
+        "status": status,
+        "title": title,
+        "feedback_id": feedback.get("id"),
+        "message": f"已把阻碍「{title}」标为{label}。",
+    }
+
+
+def _update_today_item(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_today"):
+        return _missing_permission("manage_today", "update_today_item")
+    item_id = _int_arg(args.get("item_id"))
+    if item_id is None:
+        return {"error": "item_id 要给工作台数据 today_items 里的数字 id"}
+    status = str(args.get("status") or "").strip()
+    if status not in ("handled", "dismissed"):
+        return {"error": "status 只能是 handled（知道了）或 dismissed（不用了）"}
+    row = db.get(TodayItem, item_id)
+    if row is None:
+        return {"error": "这条今日推荐不存在"}
+    title = row.title or ""
+    if row.status == status:
+        return {
+            "ok": True,
+            "already": True,
+            "item_id": item_id,
+            "status": status,
+            "title": title,
+            "message": "这条今日推荐本来就是这个状态。",
+        }
+    try:
+        feedback = todo_feedback.record_feedback(
+            db, target_type="today_item", target_id=item_id, action=status
+        )
+    except (LookupError, todo_feedback.TodoFeedbackError) as exc:
+        return {"error": str(exc)}
+    label = "知道了" if status == "handled" else "不用了"
+    return {
+        "ok": True,
+        "already": False,
+        "item_id": item_id,
+        "status": status,
+        "title": title,
+        "feedback_id": feedback.get("id"),
+        "message": f"已把今日推荐「{title}」标为{label}。",
+    }
+
+
+def _resolve_checkpoint(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_checkpoints"):
+        return _missing_permission("manage_checkpoints", "resolve_checkpoint")
+    checkpoint_id = _int_arg(args.get("checkpoint_id"))
+    if checkpoint_id is None:
+        return {"error": "checkpoint_id 要给 list_checkpoints 返回的数字 id"}
+    status = str(args.get("status") or "").strip()
+    if status not in ("open", "confirmed", "broken", "dropped"):
+        return {"error": "status 只能是 open / confirmed / broken / dropped"}
+    note = " ".join(str(args.get("note") or "").split())[:500]
+    row = db.get(Checkpoint, checkpoint_id)
+    if row is None:
+        return {"error": "没找到这条判断点（先用 list_checkpoints 核对 id）"}
+    security = db.get(Security, row.security_id)
+    name = security.name if security else ""
+    try:
+        resolved = thesis_resolve_checkpoint(db, row, status, note)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    label = framework_events.CHECKPOINT_STATUS_LABELS.get(status, status)
+    try:
+        framework_events.record_event(
+            db,
+            "checkpoint_judge",
+            title=f"判断点{label}：{(resolved.text or '').strip()}",
+            security_id=resolved.security_id,
+            ref_type="checkpoint",
+            ref_id=resolved.id,
+            detail={
+                "status": status,
+                "kind": resolved.kind,
+                "note": note[:200],
+                "via": "assistant",
+            },
+        )
+    except Exception:  # noqa: BLE001 - 事件是附加记录，写不上不影响判定结果
+        db.rollback()
+        logger.warning("助理判定判断点：框架事件没写上", exc_info=True)
+    return {
+        "ok": True,
+        "checkpoint_id": resolved.id,
+        "security_id": resolved.security_id,
+        "name": name,
+        "status": resolved.status,
+        "status_label": label,
+        "note": resolved.resolve_note or "",
+        "message": f"已把判断点标为「{label}」。",
+    }
+
+
+def _add_memory_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_memory"):
+        return _missing_permission("manage_memory", "add_memory_note")
+    text = " ".join(str(args.get("text") or "").split())
+    if not text:
+        return {"error": "text 不能为空"}
+    try:
+        payload = memory_document.add_assistant_note(db, text)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    added = bool(payload.get("added"))
+    return {
+        "ok": True,
+        "added": added,
+        "text": text,
+        "message": "已记进记忆。" if added else "记忆里已经有这一条，没有重复添加。",
+    }
+
+
+_HANDLERS = {
+    "get_security_brief": _get_security_brief,
+    "get_security_financials": _get_security_financials,
+    "list_triggers": _list_triggers,
+    "list_checkpoints": _list_checkpoints,
+    "read_document": _read_document,
+    "propose_price_trigger": _propose_price_trigger,
+    "get_valuation": _get_valuation,
+    "request_permission": _request_permission,
+    "add_watchlist": _add_watchlist,
+    "remove_watchlist": _remove_watchlist,
+    "update_watchlist_note": _update_watchlist_note,
+    "cancel_research": _cancel_research,
+    "delete_price_trigger": _delete_price_trigger,
+    "set_price_trigger_status": _set_price_trigger_status,
+    "mark_trigger_event_handled": _mark_trigger_event_handled,
+    "mark_alert_handled": _mark_alert_handled,
+    "resolve_blocker": _resolve_blocker,
+    "update_today_item": _update_today_item,
+    "resolve_checkpoint": _resolve_checkpoint,
+    "add_memory_note": _add_memory_note,
+}
+
+
+def call(
+    db: Session,
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    settings: Any = None,
+) -> dict[str, Any]:
+    """执行一个助理工具；任何异常都变成 {"error": ...} 交回模型。"""
+    args = arguments or {}
+    try:
+        if name == "start_research":
+            return _start_research(db, args, settings)
+        handler = _HANDLERS.get(name)
+        if handler is not None:
+            return handler(db, args)
+        if name in kernel_tools.HANDLERS:
+            return kernel_tools.call(db, name, args)
+        return {"error": f"未知工具：{name}"}
+    except Exception as exc:  # noqa: BLE001 - 工具异常不能让工具循环挂掉
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}

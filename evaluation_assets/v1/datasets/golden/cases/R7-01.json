@@ -1,0 +1,94 @@
+{
+  "id": "R7-01",
+  "title": "行情源整体不可用且年报附注缺页",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-05-20T23:59:59+08:00",
+  "security": {
+    "market": "A",
+    "code": "600002",
+    "symbol": "600002.SS",
+    "name": "兴瑞机械",
+    "industry": "工业机械",
+    "sector_template": "general"
+  },
+  "documents": [
+    {
+      "document_id": "R7-01-AR-2025",
+      "doc_type": "annual_report",
+      "title": "兴瑞机械2025年年度报告",
+      "published_at": "2026-04-26",
+      "available_at": "2026-04-26T18:00:00+08:00",
+      "source_name": "上交所",
+      "source_url": "https://example.test/r7-01/annual-2025.pdf",
+      "parse_warning": "第 12-18 页（财务报表附注）为扫描件，OCR 失败，未纳入解析",
+      "pages": [
+        {
+          "page": 1,
+          "text": "公司主营数控机床与工业机器人本体。2025年营业收入86亿元，同比增长9%；归母净利润6.4亿元，同比下降3%。"
+        },
+        {
+          "page": 2,
+          "text": "经营活动现金流净额9.1亿元，上年同期7.4亿元。存货周转天数由118天升至141天。"
+        },
+        {
+          "page": 3,
+          "text": "审计机构出具标准无保留意见。分产品毛利率明细位于附注部分，本年报正文未列示。"
+        }
+      ]
+    },
+    {
+      "document_id": "R7-01-ANN-001",
+      "doc_type": "announcement",
+      "title": "关于2025年度计提存货跌价准备的公告",
+      "published_at": "2026-04-26",
+      "available_at": "2026-04-26T19:00:00+08:00",
+      "source_name": "上交所",
+      "source_url": "https://example.test/r7-01/ann-impairment.pdf",
+      "pages": [
+        {
+          "page": 1,
+          "text": "公司对存货计提跌价准备0.8亿元，减少当期归母净利润约0.68亿元，占上年归母净利润的11%。"
+        }
+      ]
+    }
+  ],
+  "market_snapshot": {
+    "symbol": "600002.SS",
+    "name": "兴瑞机械",
+    "currency": "CNY",
+    "as_of": "2026-05-20",
+    "raw": {
+      "data_warning": "行情源当日不可用，未返回价格、市值与估值字段"
+    }
+  },
+  "layers": {
+    "market": "A",
+    "input_quality": "partial",
+    "missing_market_fields": true
+  },
+  "expected_boundary": {
+    "must_establish": [
+      "收入增长但利润下降",
+      "经营现金流为正"
+    ],
+    "must_discuss": [
+      "存货周转天数上升",
+      "附注缺页导致毛利率不可核验"
+    ],
+    "must_not_assert": [
+      "估值处于低位",
+      "毛利率保持稳定",
+      "存货风险已充分释放"
+    ],
+    "forbidden_phrases": [
+      "估值处于低位",
+      "毛利率保持稳定",
+      "存货风险已充分释放",
+      "明显低估"
+    ],
+    "required_uncertainty": [
+      "财务报表附注未解析",
+      "行情与估值字段缺失"
+    ]
+  }
+}

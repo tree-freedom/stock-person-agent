@@ -1,0 +1,14 @@
+.git
+.env
+.venv
+.pytest_cache
+.ruff_cache
+.pycache
+__pycache__
+data
+tests
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo
+.minimax
+.github

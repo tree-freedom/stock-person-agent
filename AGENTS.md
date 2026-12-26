@@ -1,0 +1,89 @@
+# AGENTS.md
+
+给在本仓库里干活的编码 Agent（MCode / Claude Code / Codex / 其它）看的操作手册。
+先读本文件再动手：**README 讲「怎么用」，本文件讲「怎么算过、什么不能碰」。**
+
+## 项目一句话
+
+A 股 / 港股个人研究工作台：FastAPI 后端（`stock_agent/`）+ React 19 / AntD 6 / Vite 前端（`frontend/`）+ SQLite。
+产品边界：只做事实整理与研究建议——**不自动下单、不预测涨跌、不写目标价、不给买卖建议**。
+
+## 目录地图
+
+| 路径 | 是什么 |
+| --- | --- |
+| `stock_agent/` | 后端：`web.py` 路由、`database.py` 模型、`services.py` 业务、`sources/` 数据源、`evaluation/` 评测、`mcp/` |
+| `tests/` | pytest 回归；`conftest.py` 全局拦外网 + 默认 `AUTH_ENABLED=0` |
+| `frontend/` | 前端：`src/pages/`、`src/components/`、`api.ts`、`types.ts`、`styles.css`、`eslint.config.mjs` |
+| `docs/` | 机制与评测说明（个人偏好记忆机制、评测体系 / 技术规格 / 指标目录等） |
+| `DESIGN.md` | 界面设计规范（token / 版式 / 字号） |
+| `evaluation_assets/` | 冻结的 Golden 评测用例（合成数据） |
+| `data/`、`.env` | 本机真实库、公告、凭据、密钥（gitignored）——不许碰 |
+
+## 环境
+
+- Python 3.11+，建议用仓库自带虚拟环境 `.venv/bin/python`。
+- Node 20+ / pnpm：`corepack pnpm ...`。
+
+## 测试命令
+
+### 1）改动中的快检
+
+```bash
+.venv/bin/python -m ruff check .
+.venv/bin/python -m pytest -q tests/test_<相关>.py
+```
+
+动了前端再加（在 `frontend/` 下）：
+
+```bash
+corepack pnpm run lint && corepack pnpm run build
+```
+
+### 2）交付前的全量门禁
+
+```bash
+export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json ARK_API_KEY=''
+.venv/bin/python -m ruff check .
+.venv/bin/python -m pytest -q
+(cd frontend && corepack pnpm run lint && corepack pnpm run build)
+```
+
+退出码全 0 才算过。
+
+### 3）常踩的坑
+
+- `tests/conftest.py` 把 `socket.connect` 锁到只准连本机：用例连外网会立刻 `RuntimeError`。别删这个闸门；需要外部数据的用例自己 mock。
+- 测试用 `tmp_path` 临时库，**不要**指向 `data/stock_agent.db`。
+- 测试统一置空 `FEISHU_*` 与 `ARK_API_KEY`，避免读到本机 `.env` 真的往外发消息。
+- 需要固定 settings 时用 `monkeypatch.setattr(web, "settings", replace(...))`，例见 `tests/test_auth.py`。
+
+## 验收标准（怎么算改好了）
+
+1. **判据可执行**：任务单必须带一条能自己跑的检查（命令 / 测试 / 断言）。写不出判据不动手。
+2. **先红后绿**：行为类改动（修 bug、加规则）先有改前会红的检查，改后有变绿的证据。
+3. **门禁全绿**：交付前跑一遍「全量门禁」，退出码全 0。没跑的在回报里写「没跑」，不许写「应该没问题」。
+4. **测试只加不减**：新增行为配回归测试；修 bug 配一条改前会红的用例。不许删断言、不许 skip / xfail、不许放宽断言凑绿。
+5. **文档同步**：用户可见用法变了同步 `README.md`；界面规范变了同步 `DESIGN.md`。
+6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 中文摘要`（type：feat / fix / refactor / test / docs / chore）。
+7. **范围外发现**：只记下来写进回报的「顺带发现」，不顺手改。
+
+## 禁止改动项（红线）
+
+- **不碰密钥与真实数据**：`.env`、`data/`（`stock_agent.db`、`documents/`、`feishu_credentials.json`、`evaluation/` 产物）；不把 key / token / 密码写进代码、测试、日志或回报。
+- **不弱化门禁**：`tests/conftest.py` 外网闸门、`pyproject.toml` 的 ruff 规则、`frontend/eslint.config.mjs`、pytest 配置。
+- **不为凑绿改测试**：不删 / 不改断言、不 skip / xfail；允许把测试改得更确定（如固定 `web.settings`），但要说明理由。
+- **不动产品边界**：不加自动下单 / 交易执行；不写预测涨跌、目标价、买卖建议。
+- **不擅自动依赖与数据结构**：不手改 `frontend/pnpm-lock.yaml`，不升级依赖；不改 DB schema / 迁移（除非任务单明确要求且人已确认）。
+- **不跑真实外部调用**：测试与验证不请求真实数据源 / 模型 / 飞书；验证用临时库。
+- **不确定就停**：需求或范围不清先问；同一个问题改 3 轮还不过，停手重新定位。
+
+## 回报格式（Agent → 人）
+
+```text
+改了什么：<文件:行 + 一句行为>
+没改什么 / 顺带发现：<…>
+怎么验的：<命令 + 退出码 + 通过数；没跑写没跑>
+风险 / 要人拍板：<…>
+```
+

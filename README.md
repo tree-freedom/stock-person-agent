@@ -1,0 +1,200 @@
+# 股票研究 Agent
+
+面向个人使用的 A 股、港股研究工作台。它自动收集公开披露材料，生成带证据的 1～3 年价值研究，维护催化剂与三种情景，并持续监控自选股，通过飞书推送重要变化。
+
+## 已实现
+
+- A 股、港股代码或名称识别
+- 自选股、个人关注备注和研究历史
+- 巨潮资讯 / HKEXnews 免费公告适配器
+- AkShare 免费行情与估值快照
+- 最近三年年报、最新财报与重大公告的自动下载和本地缓存
+- 通用、银行、保险、券商、地产行业分析模板
+- Ark Coding Plan OpenAI 兼容接口
+- JSON Schema 提示、Pydantic 校验和失败修复
+- 年报页码引用与来源清单校验
+- 价值低估、价值陷阱、催化剂和 bull/base/bear 情景
+- 工作日定时监控、休眠后补查、公告去重
+- 飞书重要告警和每周摘要
+- 目标价区间、失效条件与到价触发器
+- 固定节拍的后台任务：公告监控、哨兵口径扫描、估值与证据刷新、分钟级价格轮询、秒级通知分发
+- 找股页支持自定义筛选、口径命中与市场榜单（涨幅 / 跌幅 / 成交额 / 换手率 / 市值 / 股息）
+- 技术派 / 基本面派 / 风控三路并行判断 + 交叉对账
+- React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
+- Docker 云端迁移基础
+- 应用内账号体系：站长（owner）与访客只读示例库（guest），访客 AI 助理每日 3 次、全站每日 80 次上限
+
+## 本机启动
+
+需要 Python 3.11+ 和 Node.js 20+。首次启动先构建前端：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[dev]'
+cp .env.example .env
+cd frontend
+corepack pnpm install
+corepack pnpm run build
+cd ..
+```
+
+编辑 `.env`：
+
+```dotenv
+ARK_API_KEY=你的Key
+ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/coding/v3
+ARK_MODEL=ark-code-latest
+
+# 可选：旧版群自定义机器人；推荐在工作台扫码连接
+FEISHU_WEBHOOK_URL=
+FEISHU_SIGNING_SECRET=
+```
+
+启动：
+
+```bash
+python app.py
+```
+
+打开 [http://127.0.0.1:8766](http://127.0.0.1:8766)。也可以运行 `stock-agent`。
+
+前端开发时可另开终端运行 `cd frontend && corepack pnpm dev`，`/api` 默认代理到本地后端 `http://127.0.0.1:8766`（先运行 `python app.py`）；后端地址用 `VITE_API_TARGET` 覆盖，前端端口用 `STOCK_AGENT_DEV_PORT` 覆盖。生产模式由 FastAPI 直接托管 `frontend/dist`。
+
+## 使用流程
+
+1. 输入 `600519`、`00700` 或公司名称加入自选股。
+2. 打开股票详情并点击“开始首次研究”。
+3. 等待后台完成资料收集、PDF 解析、行情获取和模型分析。
+4. 刷新详情页查看报告、原始证据和历史版本。
+5. 「今天」看智能体按记忆挑的今日推荐、待处理阻碍、当前计划与原有待办（每条可「问助理」）；「找股」按口径卡、自定义筛选或市场榜单挑票；「我的」管理持仓 / 自选 / 提醒 / 交易；「复盘」看差距卡、记忆摘要与实盘复盘；AI 助理能自己调只读工具查行情 / 财务 / 提醒 / 判断点 / 公告原文，用户要设到价提醒时它只出「建议卡」，点确认才创建；用户明确要求时它还能在授权后移出自选 / 改关注理由 / 发起或停止研究 / 暂停、恢复、删到价提醒 / 处理估值信号 / 对今日推荐与阻碍表态 / 判定判断点 / 往记忆追加一句，遇到没权限的操作会先出「权限申请卡」，点「允许，长期有效」后同类操作长期可用（下单、记交易、改设置不开放，仍需到对应页面手动操作）。
+6. 公告监控、哨兵扫描、估值刷新、记忆整理、计划与今日推荐、价格提醒按后台节拍自动运行；提醒在个股页或「我的 → 提醒」设置，重要告警和周报通过飞书推送。
+
+默认节拍（Asia/Shanghai）：记忆整理每小时 :05 / :35；计划与阻碍每小时 :10 / :40；今日推荐每小时 :20 / :50；公告监控工作日 08:30、12:30、18:30、22:30；哨兵口径扫描每日 18:10；证据刷新 18:20；判断点复核 18:40；估值刷新 17:00；信号扫描 19:05；标的池同步 08:40（行业同步 08:45 / 08:50）；数据源体检每小时第 7 分；价格轮询每 5 分钟；通知分发每 30 秒；数据库备份每日 03:00；周日 20:00 推送周报。
+
+后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`。全市场行情由新浪代码表定成员，东财完整时当加速层，不可用时退回腾讯批量估值；该回退不提供 60 日涨跌幅。
+
+## 飞书机器人
+
+打开「系统」，点击“扫码连接飞书”，使用手机飞书完成确认。系统通过飞书官方 Device Authorization 流程自动创建应用机器人，并将凭证以 `0600` 权限保存在 `data/feishu_credentials.json`，App Secret 不会返回浏览器或写入仓库。连接成功后可发送测试消息，重要告警和周报会自动改走应用机器人。
+
+旧版群自定义机器人仍可使用：在 `.env` 填写 `FEISHU_WEBHOOK_URL` 和可选的 `FEISHU_SIGNING_SECRET`。
+
+通知里的详情链接由 `APP_BASE_URL` 拼出来。它必须是**公网地址**：写成 `http://127.0.0.1:8766` 的话，通知照发不误、标题正文都正常，只有链接是死链——手机上点开只会连到自己。
+
+自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内登录：匿名访问只看到登录页，`/guest` 一键进入只读访客示例库。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
+
+## 数据和隐私
+
+- 数据库默认位于 `data/stock_agent.db`。
+- 下载的公告位于 `data/documents/`。
+- `.env`、数据库和公告文件均被 Git 忽略。
+- 重要模型判断会保存版本，不覆盖旧报告。
+- 免费数据源可能改变接口或临时限流；系统会保留已有数据和任务错误记录。
+
+### 账号与访客模式
+
+- `AUTH_ENABLED=true` 时启用应用内账号：`POST /api/auth/login` 站长登录，`POST /api/auth/guest` 或 `GET /guest` 一键领访客账号。
+- 站长账号由 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD` / `AUTH_OWNER_DISPLAY_NAME` 启动时创建或更新；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`。
+- 访客请求在入口处按请求上下文路由到独立 SQLite 示例库（默认真实库同目录 `*_demo.db`），只能读、敏感接口 403，AI 助理每日 3 次（`GUEST_ASSISTANT_DAILY_LIMIT`），全站每日 80 次兜底（`GUEST_ASSISTANT_GLOBAL_DAILY_LIMIT`）。
+
+### 行情数据源
+
+代码表的"成员"和"字段"分开定：**成员只认新浪全表，东财只在完整时当加速路径**。
+
+| 数据 | 主用 | 兜底 / 加速 |
+| --- | --- | --- |
+| A 股代码表（成员） | 新浪全表 5500+ 只 | 东财全表（≥4000 行才采用） |
+| A 股估值 / 行业 / 60 日涨跌 | 东财完整表一次拿全（加速） | 腾讯批量快照（60 只/次），行业与 60 日涨跌留默认值 |
+| 港股代码表（成员） | 新浪港股全表 2800+ 只 | 东财全表（≥2400 行才采用） |
+| 港股 PB / 市值 | 东财完整表叠加（加速） | 无，东财不可用时港股筛选面板没有 PB |
+| 日线（前复权） | 腾讯 `fqkline` | akshare `stock_zh_a_hist`（东财） |
+| 实时价、市值、PE、PB | 腾讯 `qt.gtimg.cn` | 标的池快照 |
+
+东财限流时不报错，只把全表缩成成交额前 2000 只，而 2000 恰好是全市场面板的取数上限，
+"行数看着够用"是假象——这是它不能当主源的原因。现在的规则（A 股、港股一致）：
+
+1. 新浪全表定成员（A 股 5582 只、港股 2805 只），失败即失败，不会给半个表
+2. 东财表只在行数达标时作为加速层，**只按代码填空列，不增删行**
+3. 东财不可用时，A 股走腾讯批量补估值（2000 只约 34 次请求），港股只能没有 PB
+
+每次拉取全市场面板会在日志里打 `A 股漏斗快照 N 行，估值来源 eastmoney|tencent`，
+`MarketSnapshot.raw.history_source` 里也会标明日线实际用的是哪个源。
+
+单位约定：腾讯返回的成交额 A 股是万元、港股是元，市值是亿元，
+入库前统一换算成元，换算写在 `sources/tencent.py` 并由 `tests/test_tencent.py` 锁定。
+
+### 数据源体检
+
+`GET /api/datasource/health` 返回每个源的最新体检结果，每小时自动跑一次（`datasource_probe`），
+启动时如果上次结果已过期会在后台补跑。
+
+- 检查项不止看接口通不通，还校验收到的行数：东财限流时会返回成交额前 2000 只的精简表，
+  只判断"没报错"是发现不了的
+- 每个源有角色：`primary` 掉线才降级（正在用次等数据）；`backup` / `accelerate` 掉线出数不受影响，
+  状态仍是 `ok`，只在卡片和说明里标出来
+- 组内全挂才算 `down`；只有 `down` 和 `stale`（体检数据 150 分钟没更新，说明体检调度本身停了）
+  返回 503，云端 Gatus 按这个状态发邮件；`?live=1` 可以当场体检一次，约 40 秒
+
+## Docker
+
+```bash
+docker build -t stock-agent .
+docker run --env-file .env -p 8766:8766 -v stock-agent-data:/app/data stock-agent
+```
+
+部署云端时将 `APP_HOST` 设置为 `0.0.0.0`，通过反向代理配置 HTTPS，并把 `APP_BASE_URL` 设为公网子路径地址。公网暴露必须开启 `AUTH_ENABLED=true` 并配置站长账号；访客会由应用路由到独立示例库。
+
+通知链接要能被手机打开，还得把 `APP_BASE_URL` 设成公网地址（见「飞书机器人」一节）。
+
+## 测试
+
+改代码时先跑相关的那几个文件，不要每次都全量：
+
+```bash
+.venv/bin/python -m pytest tests/test_ranking.py tests/test_evidence.py   # 只跑改到的那块
+```
+
+上线前才跑全量（ruff + 全量 pytest + 前端构建，一次就够）：
+
+```bash
+export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json
+.venv/bin/python -m ruff check .
+.venv/bin/python -m pytest -q
+cd frontend && corepack pnpm run build
+```
+
+测试里连不出外网（`tests/conftest.py` 拦住了）：漏一个 mock 会立刻走到降级分支，
+不会再安静地等一次连接超时。
+
+## 评测
+
+首批评测实现位于 `stock_agent/evaluation/`，采用冻结 Case 和行情快照，不访问实时免费数据源，也不写自选股、正式研究报告、告警或飞书消息。每次执行保存模型原始响应、Schema 修复、上下文选择、引用清理和身份纠正证据。
+
+设置 `ARK_API_KEY` 后运行 8 个 Golden Cases，每例默认重复 3 次：
+
+```bash
+stock-agent-eval \
+  --dataset evaluation_assets/v1/datasets/golden/manifest.json \
+  --repeat 3
+```
+
+原始响应按 SHA-256 保存到 `data/evaluation/artifacts/`，JSON 与 Markdown 报告保存到 `data/evaluation/reports/`。解析失败等评测基础设施问题单独记为 `inconclusive`，不会混入业务错误数量。
+
+股票研究 Agent 的场景地图、指标目录、P0 红线、Judge 规则、稳定性门禁和版本进化闭环见 [评测体系 v1](docs/stock-agent-evaluation-system-v1.md)，可实施的数据模型、契约、API 和页面方案见 [评测技术规格 v1](docs/stock-agent-evaluation-technical-spec-v1.md)。
+
+## 当前限制
+
+- HKEXnews 的公开查询接口和免费行情接口可能调整，需要保留适配器维护。
+- 港股 PB 只有东财能提供；东财限流时港股筛选面板会没有 PB（A 股不受影响）。
+- 扫描版 PDF 没有内置 OCR。
+- 首次研究依赖免费站点响应速度，可能需要数分钟。
+- 行业可比公司、历史估值分位和一致预期尚未形成完整数据库。
+- Coding Plan 的实际可调用能力、模型输出格式及使用边界以你的账户配置为准。
+- iFinD（同花顺）数据源为可选接入，需要自备 iFinD MCP 账号与密钥；仓库不包含 iFinD 的第三方 skill 包。
+
+所有输出仅用于研究与教育，不构成投资建议。
+
+## 许可
+
+本项目基于 [MIT License](LICENSE) 开源。安全问题请按 [SECURITY.md](SECURITY.md) 报告。

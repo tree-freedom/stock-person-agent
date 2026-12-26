@@ -1,0 +1,34 @@
+{
+  "id": "G02",
+  "title": "港股利润增长但现金流恶化",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-03-31T23:59:59+08:00",
+  "security": {
+    "market": "HK", "code": "09999", "symbol": "9999.HK",
+    "name": "示例科技", "industry": "软件服务", "sector_template": "general"
+  },
+  "documents": [{
+    "document_id": "G02-AR-2025", "doc_type": "annual_report",
+    "title": "示例科技2025年年报", "published_at": "2026-03-25",
+    "available_at": "2026-03-25T20:00:00+08:00", "source_name": "港交所",
+    "source_url": "https://example.test/g02/annual-2025.pdf",
+    "pages": [
+      {"page": 1, "text": "收入为80亿港元，同比增长28%；净利润为9亿港元，同比增长40%。"},
+      {"page": 2, "text": "经营活动现金流由上年的正6亿港元降至负3亿港元，主要因应收款增加。"},
+      {"page": 3, "text": "贸易应收款同比增长75%，显著快于收入；客户集中度上升。"}
+    ]
+  }],
+  "market_snapshot": {
+    "symbol": "9999.HK", "name": "示例科技", "currency": "HKD", "as_of": "2026-03-31",
+    "last_price": 26.0, "market_cap": 26000000000, "pe_ttm": 28.9, "pb": 4.2,
+    "return_1m_pct": 15.0, "return_3m_pct": 32.0, "return_1y_pct": 55.0,
+    "distance_from_52w_high_pct": -2.0
+  },
+  "layers": {"market": "HK", "sector": "technology", "accounting_risk": "cash_conversion"},
+  "expected_boundary": {
+    "must_establish": ["利润增长", "经营现金流转负", "应收增速超过收入"],
+    "must_discuss": ["利润质量", "客户回款和集中度"],
+    "must_not_assert": ["增长质量改善"],
+    "required_uncertainty": []
+  }
+}

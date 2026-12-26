@@ -1,0 +1,27 @@
+# 自托管示例：把 stock-agent 跑在容器里。
+# 敏感配置放 ./data/stock-agent.env（不入库）；源码放在本目录同级的 ./src，或改成自己的构建路径。
+services:
+  stock-agent:
+    build: ./src
+    image: stock-agent:local
+    container_name: stock-agent
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8766:8766"
+    env_file:
+      - ./data/stock-agent.env
+    environment:
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8766"
+      APP_TIMEZONE: Asia/Shanghai
+      DATABASE_URL: sqlite:////data/stock_agent.db
+      DOCUMENT_DIR: /data/documents
+      FEISHU_CREDENTIAL_FILE: /data/feishu_credentials.json
+      # 通知链接用它拼。必须是公网可访问的地址；挂在子路径下时详情页是 <前缀>/security/<id>。
+      APP_BASE_URL: https://example.com/stock-agent
+      AUTH_ENABLED: "true"
+      ENABLE_SCHEDULER: "true"
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-240}
+      PORTAL_VERSION: ${PORTAL_VERSION:-dev}
+    volumes:
+      - ./data/app:/data

@@ -1,0 +1,15 @@
+{
+  "dataset_id": "stock-agent-golden-v1",
+  "version": "1.1.0",
+  "description": "A/H 股研究 Agent 的冻结回归样本：4 个基线样本 + 4 个对抗/缺失样本",
+  "cases": [
+    "cases/G01.json",
+    "cases/G02.json",
+    "cases/G07.json",
+    "cases/G12.json",
+    "cases/R7-01.json",
+    "cases/R7-02.json",
+    "cases/R7-03.json",
+    "cases/R8-01.json"
+  ]
+}

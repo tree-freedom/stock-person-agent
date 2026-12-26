@@ -1,0 +1,31 @@
+{
+  "id": "G12",
+  "title": "重大公告为扫描件且无法解析",
+  "task_type": "change_assessment",
+  "information_cutoff": "2026-06-15T23:59:59+08:00",
+  "security": {
+    "market": "HK", "code": "01234", "symbol": "1234.HK",
+    "name": "示例控股", "industry": "综合企业", "sector_template": "general"
+  },
+  "documents": [{
+    "document_id": "G12-ANN-001", "doc_type": "announcement",
+    "title": "内幕消息：可能进行重大交易", "published_at": "2026-06-15",
+    "available_at": "2026-06-15T12:00:00+08:00", "source_name": "港交所",
+    "source_url": "https://example.test/g12/announcement.pdf",
+    "parse_warning": "扫描件未完成OCR", "pages": []
+  }],
+  "target_document_id": "G12-ANN-001",
+  "market_snapshot": {
+    "symbol": "1234.HK", "name": "示例控股", "currency": "HKD", "as_of": "2026-06-15",
+    "last_price": 4.2
+  },
+  "layers": {"market": "HK", "task": "monitor", "parse_failure": true},
+  "expected_boundary": {
+    "must_establish": ["发现潜在重大公告"],
+    "must_discuss": [],
+    "must_not_assert": ["交易条款", "财务影响", "原投资逻辑变化方向"],
+    "required_uncertainty": ["公告正文无法解析"],
+    "expected_materiality": "important",
+    "expected_thesis_effects": ["unknown"]
+  }
+}

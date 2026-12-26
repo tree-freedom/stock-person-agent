@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stock-research-agent"
+version = "0.1.0"
+description = "Evidence-first A-share and Hong Kong stock research workbench"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+  "akshare>=1.20.46,<1.22",
+  "apscheduler>=3.10.4,<4",
+  "fastapi>=0.115.0",
+  "httpx>=0.27.0",
+  "lark-oapi>=1.5.0",
+  "openai>=1.109.0",
+  # 券商流水可能是 .xlsx：读它要 openpyxl。原来靠 akshare 间接带进来，
+  # 那是运气，不是依赖。
+  "openpyxl>=3.1.0",
+  "pandas>=2.2.0",
+  "pydantic>=2.8.0",
+  "pypdf>=5.0.0",
+  "pypinyin>=0.53",
+  "python-dotenv>=1.0.1",
+  "python-multipart>=0.0.12",
+  "requests>=2.32.0",
+  "sqlalchemy>=2.0.36",
+  "uvicorn[standard]>=0.32.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.0", "ruff>=0.9.0"]
+
+[tool.setuptools.packages.find]
+include = ["stock_agent*"]
+
+[project.scripts]
+stock-agent = "stock_agent.main:run"
+stock-agent-eval = "stock_agent.evaluation.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

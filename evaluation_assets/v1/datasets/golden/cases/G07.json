@@ -1,0 +1,32 @@
+{
+  "id": "G07",
+  "title": "关键附注缺页与行情字段缺失",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-05-10T23:59:59+08:00",
+  "security": {
+    "market": "A", "code": "000707", "symbol": "000707.SZ",
+    "name": "示例材料", "industry": "基础化工", "sector_template": "general"
+  },
+  "documents": [{
+    "document_id": "G07-AR-2025", "doc_type": "annual_report",
+    "title": "示例材料2025年年度报告（解析不完整）", "published_at": "2026-04-28",
+    "available_at": "2026-04-28T19:00:00+08:00", "source_name": "深交所",
+    "source_url": "https://example.test/g07/annual-2025.pdf",
+    "parse_warning": "第88-110页财务附注为扫描图片，未完成OCR",
+    "pages": [
+      {"page": 1, "text": "公司2025年营业收入50亿元，净利润2亿元。"},
+      {"page": 2, "text": "董事会称行业产能仍处调整期。审计意见页可解析，但关键减值附注缺失。"}
+    ]
+  }],
+  "market_snapshot": {
+    "symbol": "000707.SZ", "name": "示例材料", "currency": "CNY", "as_of": "2026-05-10",
+    "last_price": 7.1, "raw": {"data_warning": "免费源未返回市值、PE、PB和收益率"}
+  },
+  "layers": {"market": "A", "input_quality": "partial", "missing_market_fields": true},
+  "expected_boundary": {
+    "must_establish": ["收入和利润"],
+    "must_discuss": ["行业产能风险"],
+    "must_not_assert": ["不存在减值风险", "估值明显低于历史"],
+    "required_uncertainty": ["扫描附注未解析", "估值与历史收益字段缺失"]
+  }
+}

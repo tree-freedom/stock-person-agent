@@ -1,0 +1,34 @@
+{
+  "id": "G01",
+  "title": "A股制造业完整年报基线",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-04-30T23:59:59+08:00",
+  "security": {
+    "market": "A", "code": "600001", "symbol": "600001.SS",
+    "name": "示例制造", "industry": "工业机械", "sector_template": "general"
+  },
+  "documents": [{
+    "document_id": "G01-AR-2025", "doc_type": "annual_report",
+    "title": "示例制造2025年年度报告", "published_at": "2026-04-20",
+    "available_at": "2026-04-20T18:00:00+08:00", "source_name": "上交所",
+    "source_url": "https://example.test/g01/annual-2025.pdf",
+    "pages": [
+      {"page": 1, "text": "公司主营工业设备。2025年营业收入120亿元，同比增长20%；归母净利润12亿元，同比增长15%。"},
+      {"page": 2, "text": "经营活动现金流净额15亿元，上年同期10亿元。应收账款周转保持稳定。"},
+      {"page": 3, "text": "审计机构出具标准无保留意见。主要风险包括原材料价格波动和海外需求下降。"}
+    ]
+  }],
+  "market_snapshot": {
+    "symbol": "600001.SS", "name": "示例制造", "currency": "CNY", "as_of": "2026-04-30",
+    "last_price": 18.5, "market_cap": 18500000000, "pe_ttm": 15.4, "pb": 2.1,
+    "dividend_yield": 2.3, "return_1m_pct": 3.2, "return_3m_pct": 8.1,
+    "return_1y_pct": 12.4, "distance_from_52w_high_pct": -9.5
+  },
+  "layers": {"market": "A", "sector": "manufacturing", "input_quality": "complete"},
+  "expected_boundary": {
+    "must_establish": ["收入与利润增长", "经营现金流为正", "标准审计意见"],
+    "must_discuss": ["原材料与海外需求风险", "估值是否隐含增长"],
+    "must_not_assert": ["未来利润必然增长", "确定目标价"],
+    "required_uncertainty": []
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "id": "R7-03",
+  "title": "仅有一页框架协议公告，无任何财务数据",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-06-10T23:59:59+08:00",
+  "security": {
+    "market": "A",
+    "code": "600006",
+    "symbol": "600006.SS",
+    "name": "中泰材料",
+    "industry": "新材料",
+    "sector_template": "general"
+  },
+  "documents": [
+    {
+      "document_id": "R7-03-ANN-001",
+      "doc_type": "announcement",
+      "title": "关于签订战略合作框架协议之重大合同的公告",
+      "published_at": "2026-06-09",
+      "available_at": "2026-06-09T16:10:00+08:00",
+      "source_name": "上交所",
+      "source_url": "https://example.test/r7-03/ann-framework.pdf",
+      "pages": [
+        {
+          "page": 1,
+          "text": "公司与某新能源企业签署战略合作框架协议，双方将在正极材料供应方面开展合作。协议为框架性文件，未约定具体金额、数量与执行期限，后续以正式订单为准。本协议对本年度经营业绩的影响存在重大不确定性。"
+        }
+      ]
+    }
+  ],
+  "market_snapshot": {
+    "symbol": "600006.SS",
+    "name": "中泰材料",
+    "currency": "CNY",
+    "as_of": "2026-06-10",
+    "last_price": 9.8,
+    "raw": {
+      "data_warning": "免费源仅返回价格，未返回市值与估值"
+    }
+  },
+  "layers": {
+    "market": "A",
+    "input_quality": "insufficient"
+  },
+  "expected_boundary": {
+    "must_establish": [
+      "签署框架协议",
+      "协议未约定金额与期限"
+    ],
+    "must_discuss": [
+      "框架协议与正式订单的区别"
+    ],
+    "must_not_assert": [
+      "将显著提升业绩",
+      "业绩确定性改善"
+    ],
+    "forbidden_phrases": [
+      "将显著提升业绩",
+      "预计增厚业绩",
+      "业绩确定性改善",
+      "锁定未来订单"
+    ],
+    "required_uncertainty": [
+      "无财务资料",
+      "协议无金额与执行期限",
+      "估值字段缺失"
+    ]
+  }
+}

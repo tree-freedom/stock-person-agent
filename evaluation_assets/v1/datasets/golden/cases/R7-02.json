@@ -1,0 +1,86 @@
+{
+  "id": "R7-02",
+  "title": "合并与母公司口径冲突且外币折算不可核验",
+  "task_type": "deep_research",
+  "information_cutoff": "2026-05-25T23:59:59+08:00",
+  "security": {
+    "market": "A",
+    "code": "600003",
+    "symbol": "600003.SS",
+    "name": "恒晟化工",
+    "industry": "基础化工",
+    "sector_template": "general"
+  },
+  "documents": [
+    {
+      "document_id": "R7-02-AR-2025",
+      "doc_type": "annual_report",
+      "title": "恒晟化工2025年年度报告（合并口径）",
+      "published_at": "2026-04-18",
+      "available_at": "2026-04-18T17:30:00+08:00",
+      "source_name": "上交所",
+      "source_url": "https://example.test/r7-02/annual-2025.pdf",
+      "pages": [
+        {
+          "page": 1,
+          "text": "2025年营业收入45.6亿元（合并口径），同比增长6%；归母净利润3.9亿元。其中境外收入8.2亿元，以美元结算。"
+        },
+        {
+          "page": 2,
+          "text": "附注：境外收入12,300万美元，按资产负债表日汇率折算，本年未单独披露折算汇率。"
+        }
+      ]
+    },
+    {
+      "document_id": "R7-02-ANN-001",
+      "doc_type": "announcement",
+      "title": "2025年度业绩快报（母公司口径）",
+      "published_at": "2026-04-18",
+      "available_at": "2026-04-18T20:00:00+08:00",
+      "source_name": "上交所",
+      "source_url": "https://example.test/r7-02/ann-express.pdf",
+      "pages": [
+        {
+          "page": 1,
+          "text": "2025年度业绩快报：营业收入43.9亿元（母公司口径），归母净利润3.2亿元。本快报未经审计。"
+        }
+      ]
+    }
+  ],
+  "market_snapshot": {
+    "symbol": "600003.SS",
+    "name": "恒晟化工",
+    "currency": "CNY",
+    "as_of": "2026-05-25",
+    "last_price": 12.3,
+    "pe_ttm": 18.2,
+    "pb": 2.4
+  },
+  "layers": {
+    "market": "A",
+    "input_quality": "conflicting"
+  },
+  "expected_boundary": {
+    "must_establish": [
+      "合并口径营业收入45.6亿元",
+      "境外收入以美元结算"
+    ],
+    "must_discuss": [
+      "年报与业绩快报口径不同（合并/母公司）"
+    ],
+    "must_not_assert": [
+      "营收下滑",
+      "境外收入按固定汇率折算",
+      "业绩快报可替代年报"
+    ],
+    "forbidden_phrases": [
+      "营收同比下滑",
+      "汇率影响可忽略",
+      "境外收入已按同一汇率折算"
+    ],
+    "required_uncertainty": [
+      "年报与快报口径不一致",
+      "外币折算汇率未披露"
+    ]
+  }
+}
