@@ -1,8 +1,33 @@
 # stock-person-agent
 
+[![CI](https://github.com/tree-freedom/stock-person-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/tree-freedom/stock-person-agent/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/tree-freedom/stock-person-agent)](https://github.com/tree-freedom/stock-person-agent/releases/latest)
+![Python](https://img.shields.io/badge/python-3.11%2B-blue)
+![Node](https://img.shields.io/badge/node-20%2B-green)
+
 面向个人使用的 A 股、港股研究工作台。它自动收集公开披露材料，生成带证据的 1～3 年价值研究，维护催化剂与三种情景，并持续监控自选股，通过通知渠道推送重要变化。
 
 仓库地址：<https://github.com/tree-freedom/stock-person-agent>。命令行入口为 `stock-agent` / `stock-agent-eval`。
+
+## 目录
+
+- [界面](#界面)
+- [已实现](#已实现)
+- [本机启动](#本机启动)
+- [使用流程](#使用流程)
+- [连接](#连接)
+- [飞书机器人](#飞书机器人)
+- [数据和隐私](#数据和隐私)
+- [行情数据源](#行情数据源)
+- [数据源体检](#数据源体检)
+- [Docker](#docker)
+- [测试](#测试)
+- [评测](#评测)
+- [当前限制](#当前限制)
+- [数据来源与使用声明](#数据来源与使用声明)
+- [合规定位与免责声明](#合规定位与免责声明)
+- [许可](#许可)
 
 ## 界面
 
