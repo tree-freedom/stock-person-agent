@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { Input, Skeleton, Switch, message } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { date, dateTime } from '../format'
 import { StateTag } from '../components/StateTag'
 import type { Tone } from '../components/StateTag'
@@ -61,10 +60,7 @@ function clockText(value: string): string {
   return text.length >= 16 ? text.slice(11, 16) : text
 }
 
-/** 访客不显示活动：直接跳回今天。 */
 export default function ActivityPage() {
-  const { isGuest } = useAuth()
-  if (isGuest) return <Navigate to="/" replace />
   return <ActivityView />
 }
 

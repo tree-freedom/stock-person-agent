@@ -76,7 +76,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(services, "backfill_material_text", lambda *a, **k: (0, []))
     monkeypatch.setattr(services, "research_model", lambda session, settings: "test-model")
     monkeypatch.setattr(
-        services, "FeishuNotifier", lambda settings: type("N", (), {"configured": False})()
+        services, "build_notifier", lambda settings: type("N", (), {"configured": False})()
     )
     monkeypatch.setattr(services, "latest_report", lambda session, sid: None)
     yield session, item, client

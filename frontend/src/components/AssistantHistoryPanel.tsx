@@ -20,19 +20,17 @@ interface AssistantHistoryPanelProps {
   items: AssistantConversation[]
   loading: boolean
   activeId: number | null
-  isGuest: boolean
   onRefresh: () => void
   onOpen: (id: number) => void
   onDelete: (id: number) => void
   onRename: (id: number, title: string) => Promise<boolean>
 }
 
-/** 历史对话面板：按标题搜索、按最近时间分组、内联改名；访客只读不显示改名/删除。 */
+/** 历史对话面板：按标题搜索、按最近时间分组、内联改名。 */
 export default function AssistantHistoryPanel({
   items,
   loading,
   activeId,
-  isGuest,
   onRefresh,
   onOpen,
   onDelete,
@@ -159,16 +157,14 @@ export default function AssistantHistoryPanel({
                             {item.message_count} 条 · {dayjs(item.updated_at).format('MM-DD HH:mm')}
                           </span>
                         </button>
-                        {!isGuest ? (
-                          <span className="assistant-history-actions">
-                            <Button type="text" size="small" onClick={() => startRename(item)}>
-                              改名
-                            </Button>
-                            <Button type="text" size="small" danger onClick={() => onDelete(item.id)}>
-                              删除
-                            </Button>
-                          </span>
-                        ) : null}
+                        <span className="assistant-history-actions">
+                          <Button type="text" size="small" onClick={() => startRename(item)}>
+                            改名
+                          </Button>
+                          <Button type="text" size="small" danger onClick={() => onDelete(item.id)}>
+                            删除
+                          </Button>
+                        </span>
                       </>
                     )}
                   </li>

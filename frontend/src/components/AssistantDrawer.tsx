@@ -3,7 +3,6 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { App, Button, Drawer, Input, Popover } from 'antd'
 import dayjs from 'dayjs'
 import { api, ApiError } from '../api'
-import { useAuth } from '../auth'
 import type {
   AssistantConversation,
   AssistantMessageItem,
@@ -156,7 +155,7 @@ function NoteForm({
 }
 
 /** 助理给出的到价提醒建议卡：只有用户点「确认创建」才会真正写库。 */
-function TriggerProposalCard({ proposal, guest }: { proposal: TriggerProposal; guest: boolean }) {
+function TriggerProposalCard({ proposal }: { proposal: TriggerProposal }) {
   const { message } = App.useApp()
   const [saving, setSaving] = useState(false)
   const [createdId, setCreatedId] = useState<number | null>(null)
@@ -204,8 +203,7 @@ function TriggerProposalCard({ proposal, guest }: { proposal: TriggerProposal; g
             <button
               type="button"
               className="assistant-proposal-confirm"
-              disabled={saving || guest}
-              title={guest ? '访客为只读示例，仅站长可操作' : undefined}
+              disabled={saving}
               onClick={() => void confirm()}
             >
               {saving ? '创建中…' : '确认创建提醒'}
@@ -227,11 +225,9 @@ function TriggerProposalCard({ proposal, guest }: { proposal: TriggerProposal; g
 /** 助理的权限申请卡：只有用户点「允许，长期有效」才写入授权，之后同类操作不再申请。 */
 function PermissionRequestCard({
   request,
-  guest,
   onGranted,
 }: {
   request: PermissionRequest
-  guest: boolean
   onGranted?: () => void
 }) {
   const { message } = App.useApp()
@@ -270,8 +266,7 @@ function PermissionRequestCard({
             <button
               type="button"
               className="assistant-proposal-confirm"
-              disabled={saving || guest}
-              title={guest ? '访客为只读示例，仅站长可操作' : undefined}
+              disabled={saving}
               onClick={() => void grant()}
             >
               {saving ? '授权中…' : '允许，长期有效'}
@@ -297,10 +292,7 @@ function PermissionRequestCard({
 export default function AssistantDrawer() {
   const location = useLocation()
   const navigate = useNavigate()
-  const { me, isGuest, refresh } = useAuth()
   const { message } = App.useApp()
-  const guestQuota = me?.guest ?? null
-  const guestExhausted = isGuest && (guestQuota?.remaining ?? 0) <= 0
   const securityId = useMemo(() => {
     const matched = location.pathname.match(SECURITY_PATH)
     return matched ? Number(matched[1]) : null
@@ -456,11 +448,6 @@ export default function AssistantDrawer() {
   const runSend = useCallback(
     async (question: string, options?: { appendUser?: boolean }) => {
       if (!question || streaming) return
-      if (guestExhausted) {
-        setError('今日 AI 助理次数已用完，明天再来')
-        setRetryable(false)
-        return
-      }
       const appendUser = options?.appendUser !== false
       setError('')
       setRetryable(false)
@@ -597,36 +584,25 @@ export default function AssistantDrawer() {
         )
         setStreaming(false)
         abortRef.current = null
-        if (isGuest) void refresh()
       }
     },
-    [conversationId, focus, guestExhausted, isGuest, refresh, securityId, streaming],
+    [conversationId, focus, securityId, streaming],
   )
 
   const send = useCallback(
     (raw?: string) => {
       const question = (raw ?? input).trim()
       if (!question || streaming) return
-      if (guestExhausted) {
-        setError('今日 AI 助理次数已用完，明天再来')
-        setRetryable(false)
-        return
-      }
       setInput('')
       void runSend(question, { appendUser: true })
     },
-    [guestExhausted, input, runSend, streaming],
+    [input, runSend, streaming],
   )
 
   const regenerate = useCallback(async () => {
     if (streaming) return
     const last = messages[messages.length - 1]
     if (!last || last.role !== 'assistant' || last.id <= 0 || last.pending) return
-    if (guestExhausted) {
-      setError('今日 AI 助理次数已用完，明天再来')
-      setRetryable(false)
-      return
-    }
     setError('')
     setRetryable(false)
     setCopiedId(null)
@@ -747,9 +723,8 @@ export default function AssistantDrawer() {
       }
       setStreaming(false)
       abortRef.current = null
-      if (isGuest) void refresh()
     }
-  }, [guestExhausted, isGuest, messages, refresh, streaming])
+  }, [messages, streaming])
 
   const retry = useCallback(() => {
     if (streaming) return
@@ -905,7 +880,7 @@ export default function AssistantDrawer() {
   const lastMessage = messages.length ? messages[messages.length - 1] : null
   const followups = useMemo(() => {
     if (!lastMessage || lastMessage.role !== 'assistant' || lastMessage.pending) return []
-    if (!lastMessage.content.trim() || streaming || error || guestExhausted) return []
+    if (!lastMessage.content.trim() || streaming || error) return []
     let pool: string[]
     if (securityId !== null) pool = QUICK_SECURITY
     else if (focus?.type === 'today_item') pool = FOLLOWUP_TODAY
@@ -915,7 +890,7 @@ export default function AssistantDrawer() {
     const lastQuestion =
       [...messages].reverse().find((item) => item.role === 'user')?.content ?? ''
     return pool.filter((question) => question !== lastQuestion).slice(0, 3)
-  }, [error, focus, guestExhausted, lastMessage, messages, securityId, streaming])
+  }, [error, focus, lastMessage, messages, securityId, streaming])
 
   if (!available) return null
   const quick = securityId !== null ? QUICK_SECURITY : QUICK_GLOBAL
@@ -925,7 +900,6 @@ export default function AssistantDrawer() {
       items={historyItems}
       loading={historyLoading}
       activeId={conversationId}
-      isGuest={isGuest}
       onRefresh={() => void refreshHistory()}
       onOpen={(id) => void openConversation(id)}
       onDelete={(id) => void removeConversation(id)}
@@ -1007,7 +981,6 @@ export default function AssistantDrawer() {
                         key={question}
                         type="button"
                         className="assistant-quick-item"
-                        disabled={guestExhausted}
                         onClick={() => send(question)}
                       >
                         {question}
@@ -1046,7 +1019,6 @@ export default function AssistantDrawer() {
                             <TriggerProposalCard
                               key={`${item.id}-${proposalIndex}`}
                               proposal={proposal}
-                              guest={isGuest}
                             />
                           ))}
                         </div>
@@ -1057,7 +1029,6 @@ export default function AssistantDrawer() {
                             <PermissionRequestCard
                               key={`${item.id}-${request.permission}`}
                               request={request}
-                              guest={isGuest}
                               onGranted={
                                 isLast && item.id > 0 ? () => void regenerate() : undefined
                               }
@@ -1089,18 +1060,14 @@ export default function AssistantDrawer() {
                             <button
                               type="button"
                               className="assistant-msg-action"
-                              disabled={streaming || guestExhausted}
-                              title={
-                                guestExhausted
-                                  ? '今日次数已用完，明天再来'
-                                  : '重新回答这一条，覆盖原回答'
-                              }
+                              disabled={streaming}
+                              title="重新回答这一条，覆盖原回答"
                               onClick={() => void regenerate()}
                             >
                               重新生成
                             </button>
                           ) : null}
-                          {!isGuest && item.id > 0 && (
+                          {item.id > 0 && (
                             <>
                               {candidateIds[item.id] ? (
                                 <span className="assistant-msg-action done">
@@ -1185,7 +1152,7 @@ export default function AssistantDrawer() {
                       key={question}
                       type="button"
                       className="assistant-followup"
-                      disabled={streaming || guestExhausted}
+                      disabled={streaming}
                       onClick={() => send(question)}
                     >
                       {question}
@@ -1226,7 +1193,7 @@ export default function AssistantDrawer() {
             <Input.TextArea
               value={input}
               onChange={(event) => setInput(event.target.value)}
-              placeholder={guestExhausted ? '今日次数已用完，明天再来' : '问工作台里的数据…'}
+              placeholder="问工作台里的数据…"
               autoSize={{ minRows: 1, maxRows: 4 }}
               maxLength={2000}
               onKeyDown={(event) => {
@@ -1237,19 +1204,11 @@ export default function AssistantDrawer() {
               }}
             />
             <div className="assistant-composer-foot">
-              {isGuest ? (
-                <span className="assistant-note">
-                  {guestExhausted
-                    ? '今日次数已用完 · 明天再来'
-                    : `只读示例 · 今日剩余 ${guestQuota?.remaining ?? 0} 次`}
-                </span>
-              ) : (
-                <span className="assistant-note">默认只读 · 操作需授权 · 不构成投资建议</span>
-              )}
+              <span className="assistant-note">默认只读 · 操作需授权 · 不构成投资建议</span>
               {streaming ? (
                 <Button onClick={stop}>停止</Button>
               ) : (
-                <Button type="primary" onClick={() => send()} disabled={!input.trim() || guestExhausted}>
+                <Button type="primary" onClick={() => send()} disabled={!input.trim()}>
                   发送
                 </Button>
               )}

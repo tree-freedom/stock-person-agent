@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Empty, Popover, Skeleton, message } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { dateTime } from '../format'
 import type {
   FrameworkCandidate,
@@ -171,7 +170,6 @@ function LookbackList({ items }: { items: FrameworkLookbackItem[] }) {
 
 /** 我的 · 框架：当前生效标准的只读快照 + 待确认建议的确认闭环。 */
 export default function FrameworkPanel() {
-  const { isGuest } = useAuth()
   const [data, setData] = useState<FrameworkData | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
@@ -228,7 +226,7 @@ export default function FrameworkPanel() {
               近 {data.lookback?.window_days ?? 90} 天回看
             </button>
           </Popover>
-          {!isGuest && data.suggestions.length > 0 && (
+          {data.suggestions.length > 0 && (
             <Popover
               trigger="click"
               placement="bottomRight"

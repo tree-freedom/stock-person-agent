@@ -1,15 +1,16 @@
-# 自托管示例：把 stock-agent 跑在容器里。
-# 敏感配置放 ./data/stock-agent.env（不入库）；源码放在本目录同级的 ./src，或改成自己的构建路径。
+# 自托管示例：把 stock-person-agent 跑在容器里。
+# 敏感配置放 ./data/stock-person-agent.env（不入库）；源码放在本目录同级的 ./src，或改成自己的构建路径。
+# 容器以非 root 用户 app（uid 10001）运行；首次绑定挂载 ./data/app 前请执行：chown -R 10001:10001 ./data/app
 services:
-  stock-agent:
+  stock-person-agent:
     build: ./src
-    image: stock-agent:local
-    container_name: stock-agent
+    image: stock-person-agent:local
+    container_name: stock-person-agent
     restart: unless-stopped
     ports:
       - "127.0.0.1:8766:8766"
     env_file:
-      - ./data/stock-agent.env
+      - ./data/stock-person-agent.env
     environment:
       APP_HOST: 0.0.0.0
       APP_PORT: "8766"
@@ -19,6 +20,7 @@ services:
       FEISHU_CREDENTIAL_FILE: /data/feishu_credentials.json
       # 通知链接用它拼。必须是公网可访问的地址；挂在子路径下时详情页是 <前缀>/security/<id>。
       APP_BASE_URL: https://example.com/stock-agent
+      # 单账号登录：账号密码放 ./data/stock-person-agent.env 的 AUTH_USERNAME / AUTH_PASSWORD
       AUTH_ENABLED: "true"
       ENABLE_SCHEDULER: "true"
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-240}

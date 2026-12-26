@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Pagination, Skeleton, message } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { alertHeadline, dateTime, normalizePct, pct } from '../format'
 import type {
   AlertItem,
@@ -113,7 +112,6 @@ function groupNotices(alerts: AlertItem[]): NoticeGroup[] {
 interface ActionGroupCardProps {
   group: ActionGroup
   busy: string
-  isGuest: boolean
   onOpen: (securityId: number) => void
 }
 
@@ -158,7 +156,7 @@ function TaskDetail({ task }: { task: TaskRow }) {
   )
 }
 
-function ActionGroupCard({ group, busy, isGuest, onOpen }: ActionGroupCardProps) {
+function ActionGroupCard({ group, busy, onOpen }: ActionGroupCardProps) {
   if (group.tasks.length === 1) {
     const task = group.tasks[0]
     return (
@@ -172,7 +170,7 @@ function ActionGroupCard({ group, busy, isGuest, onOpen }: ActionGroupCardProps)
           <TaskDetail task={task} />
         </div>
         <div className="todo-acts">
-          {!isGuest && task.ack ? (
+          {task.ack ? (
             <button
               type="button"
               className="todo-act ghost"
@@ -182,7 +180,7 @@ function ActionGroupCard({ group, busy, isGuest, onOpen }: ActionGroupCardProps)
               {task.ackLabel}
             </button>
           ) : null}
-          {!isGuest && task.reject ? (
+          {task.reject ? (
             <button
               type="button"
               className="todo-act ghost"
@@ -226,7 +224,7 @@ function ActionGroupCard({ group, busy, isGuest, onOpen }: ActionGroupCardProps)
               <div className="todo-fact">{task.fact}</div>
               <TaskDetail task={task} />
             </div>
-            {!isGuest && (task.ack || task.reject) ? (
+            {(task.ack || task.reject) ? (
               <div className="todo-acts todo-event-acts">
                 {task.ack ? (
                   <button
@@ -261,7 +259,6 @@ interface NoticeGroupCardProps {
   group: NoticeGroup
   expanded: boolean
   busy: string
-  isGuest: boolean
   onToggle: (securityId: number) => void
   onAck: (ids: number[], key: string, securityId: number, all: boolean) => Promise<void>
   onOpen: (securityId: number) => void
@@ -296,7 +293,6 @@ function NoticeGroupCard({
   group,
   expanded,
   busy,
-  isGuest,
   onToggle,
   onAck,
   onOpen,
@@ -330,16 +326,14 @@ function NoticeGroupCard({
           ) : null}
         </div>
         <div className="todo-acts">
-          {!isGuest ? (
-            <button
-              type="button"
-              className="todo-act ghost"
-              disabled={busy === groupKey || group.rows.some((row) => busy === 'na:' + row.alert.id)}
-              onClick={() => void onAck(group.rows.map((row) => row.alert.id), groupKey, group.security_id, true)}
-            >
-              {group.rows.length > 1 ? '全部标已处理' : '标已处理'}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="todo-act ghost"
+            disabled={busy === groupKey || group.rows.some((row) => busy === 'na:' + row.alert.id)}
+            onClick={() => void onAck(group.rows.map((row) => row.alert.id), groupKey, group.security_id, true)}
+          >
+            {group.rows.length > 1 ? '全部标已处理' : '标已处理'}
+          </button>
           <button
             type="button"
             className="todo-act primary"
@@ -358,16 +352,14 @@ function NoticeGroupCard({
                 <AlertTag value={row.alert.level} />
                 <NoticeTitle alert={row.alert} fact={row.fact} className="todo-alert-item-title" />
                 <span className="todo-alert-item-date">{dateTime(row.alert.created_at)}</span>
-                {!isGuest ? (
-                  <button
-                    type="button"
-                    className="todo-act ghost todo-alert-item-act"
-                    disabled={busy === itemKey || busy === groupKey}
-                    onClick={() => void onAck([row.alert.id], itemKey, group.security_id, false)}
-                  >
-                    标已处理
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  className="todo-act ghost todo-alert-item-act"
+                  disabled={busy === itemKey || busy === groupKey}
+                  onClick={() => void onAck([row.alert.id], itemKey, group.security_id, false)}
+                >
+                  标已处理
+                </button>
               </div>
             )
           })}
@@ -471,7 +463,6 @@ interface RejectTarget {
 interface BlockerCardProps {
   blocker: BlockerItem
   busy: string
-  isGuest: boolean
   arkReady: boolean
   onAsk: (blocker: BlockerItem) => void
   onAck: (blocker: BlockerItem) => void
@@ -483,7 +474,6 @@ interface BlockerCardProps {
 function BlockerCard({
   blocker,
   busy,
-  isGuest,
   arkReady,
   onAsk,
   onAck,
@@ -505,7 +495,7 @@ function BlockerCard({
         {blocker.action_hint ? <div className="today-hint">{blocker.action_hint}</div> : null}
       </div>
       <div className="todo-acts">
-        {blocker.kind === 'authorization' && !isGuest ? (
+        {blocker.kind === 'authorization' ? (
           <button type="button" className="todo-act primary" onClick={onConfig}>
             去设置
           </button>
@@ -515,26 +505,22 @@ function BlockerCard({
             问助理
           </button>
         ) : null}
-        {!isGuest ? (
-          <>
-            <button
-              type="button"
-              className="todo-act ghost"
-              disabled={working}
-              onClick={() => onAck(blocker)}
-            >
-              知道了
-            </button>
-            <button
-              type="button"
-              className="todo-act ghost"
-              disabled={working}
-              onClick={() => onReject(blocker)}
-            >
-              不用了
-            </button>
-          </>
-        ) : null}
+        <button
+          type="button"
+          className="todo-act ghost"
+          disabled={working}
+          onClick={() => onAck(blocker)}
+        >
+          知道了
+        </button>
+        <button
+          type="button"
+          className="todo-act ghost"
+          disabled={working}
+          onClick={() => onReject(blocker)}
+        >
+          不用了
+        </button>
         {blocker.security_id ? (
           <button
             type="button"
@@ -552,7 +538,6 @@ function BlockerCard({
 interface TodayFeedCardProps {
   item: TodayFeedItem
   busy: string
-  isGuest: boolean
   arkReady: boolean
   onAsk: (item: TodayFeedItem) => void
   onAck: (item: TodayFeedItem) => void
@@ -563,7 +548,6 @@ interface TodayFeedCardProps {
 function TodayFeedCard({
   item,
   busy,
-  isGuest,
   arkReady,
   onAsk,
   onAck,
@@ -606,27 +590,23 @@ function TodayFeedCard({
             看个股
           </button>
         ) : null}
-        {!isGuest ? (
-          <>
-            <button
-              type="button"
-              className="todo-act ghost"
-              disabled={working}
-              onClick={() => onAck(item)}
-            >
-              知道了
-            </button>
-            {item.kind !== 'notice' ? (
-              <button
-                type="button"
-                className="todo-act ghost"
-                disabled={working}
-                onClick={() => onReject(item)}
-              >
-                不用了
-              </button>
-            ) : null}
-          </>
+        <button
+          type="button"
+          className="todo-act ghost"
+          disabled={working}
+          onClick={() => onAck(item)}
+        >
+          知道了
+        </button>
+        {item.kind !== 'notice' ? (
+          <button
+            type="button"
+            className="todo-act ghost"
+            disabled={working}
+            onClick={() => onReject(item)}
+          >
+            不用了
+          </button>
         ) : null}
       </div>
     </div>
@@ -642,7 +622,6 @@ function TodayFeedCard({
  */
 export default function TodoPage() {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const [signals, setSignals] = useState<PendingSignal[]>([])
   const [checkpoints, setCheckpoints] = useState<AlertItem[]>([])
   const [alerts, setAlerts] = useState<AlertItem[]>([])
@@ -1088,13 +1067,9 @@ export default function TodoPage() {
         </div>
         <div className="today-acts">
           <button type="button" className="todo-act ghost" onClick={() => navigate('/discover')}>搜一只</button>
-          {!isGuest ? (
-            <>
-              <button type="button" className="todo-act ghost" onClick={() => setRecording(true)}>记录交易</button>
-              <button type="button" className="todo-act ghost" onClick={() => setTriggerOpen(true)}>设提醒</button>
-              <button type="button" className="todo-act ghost" onClick={() => navigate('/discover?mode=filter')}>去筛股</button>
-            </>
-          ) : null}
+          <button type="button" className="todo-act ghost" onClick={() => setRecording(true)}>记录交易</button>
+          <button type="button" className="todo-act ghost" onClick={() => setTriggerOpen(true)}>设提醒</button>
+          <button type="button" className="todo-act ghost" onClick={() => navigate('/discover?mode=filter')}>去筛股</button>
         </div>
       </div>
 
@@ -1120,23 +1095,20 @@ export default function TodoPage() {
           <div className="today-feed-group">
             <div className="todo-group-head">
               <span>今日推荐 <b>{todayItems.length}</b> 条{todayDate ? ' · ' + todayDate : ''}</span>
-              {!isGuest ? (
-                <button
-                  type="button"
-                  className="todo-head-act"
-                  disabled={busy === 'feed-refresh'}
-                  onClick={() => void refreshFeed()}
-                >
-                  {busy === 'feed-refresh' ? '整理中…' : '刷新推荐'}
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="todo-head-act"
+                disabled={busy === 'feed-refresh'}
+                onClick={() => void refreshFeed()}
+              >
+                {busy === 'feed-refresh' ? '整理中…' : '刷新推荐'}
+              </button>
             </div>
             {todayItems.map((item) => (
               <TodayFeedCard
                 key={item.id}
                 item={item}
                 busy={busy}
-                isGuest={isGuest}
                 arkReady={arkReady}
                 onAsk={askTodayItem}
                 onAck={ackTodayItem}
@@ -1156,7 +1128,6 @@ export default function TodoPage() {
                   key={item.id}
                   blocker={item}
                   busy={busy}
-                  isGuest={isGuest}
                   arkReady={arkReady}
                   onAsk={askBlocker}
                   onAck={(row) => void ackBlocker(row)}
@@ -1175,7 +1146,6 @@ export default function TodoPage() {
                   key={'g:' + group.security_id}
                   group={group}
                   busy={busy}
-                  isGuest={isGuest}
                   onOpen={openSecurity}
                 />
               ))}
@@ -1201,7 +1171,6 @@ export default function TodoPage() {
                       group={group}
                       expanded={expandedAlerts.includes(group.security_id)}
                       busy={busy}
-                      isGuest={isGuest}
                       onToggle={toggleNoticeGroup}
                       onAck={ackAlerts}
                       onOpen={openSecurity}
@@ -1237,16 +1206,14 @@ export default function TodoPage() {
           <div className="today-plan-card">
             <div className="today-plan-head">
               <span className="today-block-label">当前计划 <b>{plans.length}</b></span>
-              {!isGuest ? (
-                <button
-                  type="button"
-                  className="todo-head-act"
-                  disabled={busy === 'plan-refresh'}
-                  onClick={() => void refreshPlans()}
-                >
-                  {busy === 'plan-refresh' ? '整理中…' : '刷新计划'}
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="todo-head-act"
+                disabled={busy === 'plan-refresh'}
+                onClick={() => void refreshPlans()}
+              >
+                {busy === 'plan-refresh' ? '整理中…' : '刷新计划'}
+              </button>
             </div>
             {plans.length ? (
               <ul className="today-plan-list">

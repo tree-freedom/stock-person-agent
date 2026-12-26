@@ -30,7 +30,6 @@ from stock_agent.database import (
     SecurityIndustry,
     SecurityUniverse,
     ValuationMetric,
-    database_scope,
 )
 from stock_agent.models import SecurityCandidate
 from stock_agent.screener import current_panel
@@ -77,11 +76,6 @@ def _key_lock(key: str) -> threading.Lock:
 
 
 def _cached(key: str, ttl: float, builder: Any, ttl_of: Any = None) -> Any:
-    # 同一只代码在真实库和访客示例库可能是两套数，访客缓存加前缀隔离，
-    # 真实库保持原键名（现有测试和既有缓存逻辑不用改）
-    scope = database_scope()
-    if scope != "real":
-        key = f"{scope}:{key}"
     now = time.time()
     hit = _CACHE.get(key)
     if hit is not None and now - hit[0] < hit[2]:

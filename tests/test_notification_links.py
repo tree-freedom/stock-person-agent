@@ -53,7 +53,7 @@ def _dispatch_link(app_base_url: str, monkeypatch) -> str:
 
     notifier = RecordingNotifier()
     monkeypatch.setattr(triggers, "SessionLocal", session_factory)
-    monkeypatch.setattr(triggers, "FeishuNotifier", lambda settings: notifier)
+    monkeypatch.setattr(triggers, "build_notifier", lambda settings: notifier)
     triggers.dispatch_notifications(Settings(app_base_url=app_base_url))
 
     assert notifier.sent, "通知没发出去，测试没测到东西"

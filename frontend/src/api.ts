@@ -1,17 +1,7 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
-
-/** 访客只读：前端拦截所有写操作，后端中间件仍会二次校验。 */
-let guestMode = false
-
-export function setGuestMode(value: boolean) {
-  guestMode = value
-}
-
-/** 访客允许的写路径：每日配额受限的助理对话（独立处理）与只建档不改数据的 open。 */
-const GUEST_WRITE_ALLOWED = ['/api/auth/', '/api/securities/open', '/api/assistant/chat']
 
 export class ApiError extends Error {
   status: number
@@ -32,17 +22,6 @@ function notifyUnauthorized(url: string) {
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const method = (options?.method || 'GET').toUpperCase()
-  const path = pathOnly(url)
-  if (
-    guestMode &&
-    method !== 'GET' &&
-    method !== 'HEAD' &&
-    method !== 'OPTIONS' &&
-    !GUEST_WRITE_ALLOWED.some((prefix) => path.startsWith(prefix))
-  ) {
-    throw new ApiError('访客为只读示例，仅站长可操作', 403)
-  }
   const response = await fetch(`${BASE}${url}`, {
     headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
     ...options,
@@ -57,7 +36,6 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 /** 上传文件：FormData 不能带 application/json 的 Content-Type。 */
 async function upload<T>(url: string, file: File): Promise<T> {
-  if (guestMode) throw new ApiError('访客为只读示例，仅站长可操作', 403)
   const body = new FormData()
   body.append('file', file)
   const response = await fetch(`${BASE}${url}`, { method: 'POST', body })
@@ -70,14 +48,13 @@ async function upload<T>(url: string, file: File): Promise<T> {
 }
 
 export const api = {
-  // 应用内账号：站长登录 / 访客一键体验 / 退出 / 当前身份
+  // 应用内单账号登录：登录 / 退出 / 当前身份
   authMe: () => request<AuthMe>('/api/auth/me'),
   authLogin: (username: string, password: string) =>
     request<AuthMe>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
-  authGuest: () => request<AuthMe>('/api/auth/guest', { method: 'POST' }),
   authLogout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   dashboard: () => request<DashboardData>('/api/dashboard'),
   // 智能体活动：定时/手动轮次、节奏摘要、产出关联与我的表态
@@ -174,6 +151,17 @@ export const api = {
     request<FinancialsData>(`/api/securities/${id}/financials`),
   securityPeers: (id: number | string) => request<PeersData>(`/api/securities/${id}/peers`),
   securityClaims: (id: number | string) => request<{ items: ClaimItem[] }>('/api/securities/' + id + '/claims'),
+  // 连接中心：通知渠道 / 模型服务 / 数据源凭据（连接优先，环境变量兜底）
+  connections: () => request<ConnectionsData>('/api/connections'),
+  saveConnection: (kind: string, payload: Record<string, string>) =>
+    request<{ ok: boolean; item: ConnectionItem }>(`/api/connections/${kind}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteConnection: (kind: string) =>
+    request<{ ok: boolean; item: ConnectionItem }>(`/api/connections/${kind}`, { method: 'DELETE' }),
+  testConnection: (kind: string) =>
+    request<{ ok: boolean; message: string }>(`/api/connections/${kind}/test`, { method: 'POST' }),
   testFeishu: () => request<{ ok: boolean }>('/api/feishu/test', { method: 'POST' }),
   feishuStatus: () => request<FeishuIntegrationStatus>('/api/feishu/status'),
   connectFeishu: () => request<FeishuConnectSession>('/api/feishu/connect', { method: 'POST' }),
@@ -510,7 +498,7 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ title }),
     }),
-  // AI 投资助理权限：站长在权限申请卡上点「允许，长期有效」，按权限种类长期生效
+  // AI 投资助理权限：你在权限申请卡上点「允许，长期有效」，按权限种类长期生效
   assistantGrantPermission: (permission: string) =>
     request<{ permission: string; label: string; granted: boolean; granted_at: string }>(
       '/api/assistant/permissions',

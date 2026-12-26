@@ -44,7 +44,7 @@ def test_dispatch_sends_unsent_events_only(monkeypatch) -> None:  # type: ignore
     pending_id = pending.id
 
     monkeypatch.setattr(triggers, "SessionLocal", session_factory)
-    monkeypatch.setattr(triggers, "FeishuNotifier", lambda settings: FakeNotifier())
+    monkeypatch.setattr(triggers, "build_notifier", lambda settings: FakeNotifier())
     detail = triggers.dispatch_notifications(Settings(feishu_webhook_url=""))
     assert "发送 1/1" in detail
     session.expire_all()

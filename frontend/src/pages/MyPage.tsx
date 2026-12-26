@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { App, Button, Dropdown, Empty, Input, Modal, Pagination, Segmented, Skeleton, message } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { alertHeadline, date, dateTime, latestQuoteClock, normalizePct, pct } from '../format'
 import { useQuotePolling } from '../hooks/useQuotePolling'
 import type { AlertItem, PositionItem, SecuritySearchItem, TriggerEventItem, TriggerItem, WatchlistItem } from '../types'
@@ -43,7 +42,6 @@ function price(value: number | null | undefined, digits = 2) {
 /** 持仓：有券商快照就以快照为准，没有按流水推算——都是后端算好的事实。 */
 function PositionsTab({ onGoTrades }: { onGoTrades: () => void }) {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const [items, setItems] = useState<PositionItem[]>([])
   const [loading, setLoading] = useState(true)
   const [triggerOpen, setTriggerOpen] = useState(false)
@@ -92,7 +90,7 @@ function PositionsTab({ onGoTrades }: { onGoTrades: () => void }) {
   if (!items.length) {
     return (
       <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有持仓">
-        {!isGuest ? <Button type="primary" onClick={onGoTrades}>去记录交易</Button> : null}
+        <Button type="primary" onClick={onGoTrades}>去记录交易</Button>
       </Empty>
     )
   }
@@ -104,11 +102,9 @@ function PositionsTab({ onGoTrades }: { onGoTrades: () => void }) {
           持仓 {items.length} 只 · 投入 {money(invested)}
           {snapshot ? ' · 快照 ' + snapshot : ''}
         </span>
-        {!isGuest ? (
-          <Button size="small" type="primary" onClick={() => setRecord({ market: '', code: '', name: '' })}>
-            记录交易
-          </Button>
-        ) : null}
+        <Button size="small" type="primary" onClick={() => setRecord({ market: '', code: '', name: '' })}>
+          记录交易
+        </Button>
       </div>
       <div className="my-list">
         {items.map((item) => (
@@ -129,21 +125,17 @@ function PositionsTab({ onGoTrades }: { onGoTrades: () => void }) {
             </div>
             <div className="my-row-acts">
               <button type="button" className="my-act primary" onClick={() => void view(item)}>看个股</button>
-              {!isGuest ? (
-                <>
-                  <button type="button" className="my-act" onClick={() => setRecord({ market: item.market, code: item.code, name: item.name })}>记录交易</button>
-                  <Dropdown
-                    trigger={['click']}
-                    placement="bottomRight"
-                    menu={{
-                      items: [{ key: 'remind', label: '设提醒' }],
-                      onClick: () => void remind(item),
-                    }}
-                  >
-                    <button type="button" className="my-act more">更多</button>
-                  </Dropdown>
-                </>
-              ) : null}
+              <button type="button" className="my-act" onClick={() => setRecord({ market: item.market, code: item.code, name: item.name })}>记录交易</button>
+              <Dropdown
+                trigger={['click']}
+                placement="bottomRight"
+                menu={{
+                  items: [{ key: 'remind', label: '设提醒' }],
+                  onClick: () => void remind(item),
+                }}
+              >
+                <button type="button" className="my-act more">更多</button>
+              </Dropdown>
             </div>
           </div>
         ))}
@@ -164,7 +156,6 @@ function PositionsTab({ onGoTrades }: { onGoTrades: () => void }) {
 /** 自选：88 只都在这里。现价 + 估值分位来自后端批量取的那一份。 */
 function WatchlistTab() {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const { modal } = App.useApp()
   const [sortBy, setSortBy] = useState<'added' | 'pe' | 'name'>('added')
   const [page, setPage] = useState(1)
@@ -270,17 +261,15 @@ function WatchlistTab() {
   return (
     <div className="my-panel">
       <div className="my-toolbar">
-        {!isGuest ? (
-          <Input.Search
-            className="my-search"
-            value={keyword}
-            onChange={(event) => setKeyword(event.target.value)}
-            onSearch={(value) => void search(value)}
-            placeholder="加一只：代码或名称"
-            loading={searching}
-            allowClear
-          />
-        ) : null}
+        <Input.Search
+          className="my-search"
+          value={keyword}
+          onChange={(event) => setKeyword(event.target.value)}
+          onSearch={(value) => void search(value)}
+          placeholder="加一只：代码或名称"
+          loading={searching}
+          allowClear
+        />
         {!loading && items.length ? (
           <div className="my-toolbar-right">
             <span className={'my-scope quote-stamp' + (watchStale ? ' is-stale' : '')}>
@@ -345,52 +334,48 @@ function WatchlistTab() {
                 </div>
                 <div className="my-row-acts">
                   <button type="button" className="my-act primary" onClick={() => navigate('/security/' + item.security.id)}>看个股</button>
-                  {!isGuest ? (
-                    <>
-                      <button
-                        type="button"
-                        className="my-act"
-                        onClick={() => {
-                          setTriggerSecurity({
-                            id: item.security.id,
-                            market: item.security.market,
-                            code: item.security.code,
-                            name: item.security.name,
+                  <button
+                    type="button"
+                    className="my-act"
+                    onClick={() => {
+                      setTriggerSecurity({
+                        id: item.security.id,
+                        market: item.security.market,
+                        code: item.security.code,
+                        name: item.security.name,
+                      })
+                      setTriggerOpen(true)
+                    }}
+                  >
+                    设提醒
+                  </button>
+                  <Dropdown
+                    trigger={['click']}
+                    placement="bottomRight"
+                    menu={{
+                      items: [
+                        { key: 'note', label: '改备注' },
+                        { key: 'remove', label: '移出' },
+                      ],
+                      onClick: ({ key }) => {
+                        if (key === 'note') {
+                          setNoteText(item.thesis_note || '')
+                          setNoteTarget(item)
+                        }
+                        if (key === 'remove') {
+                          modal.confirm({
+                            title: '移出自选？',
+                            content: '这只票的提醒也会一起暂停',
+                            okText: '移出',
+                            cancelText: '留着',
+                            onOk: () => remove(item),
                           })
-                          setTriggerOpen(true)
-                        }}
-                      >
-                        设提醒
-                      </button>
-                      <Dropdown
-                        trigger={['click']}
-                        placement="bottomRight"
-                        menu={{
-                          items: [
-                            { key: 'note', label: '改备注' },
-                            { key: 'remove', label: '移出' },
-                          ],
-                          onClick: ({ key }) => {
-                            if (key === 'note') {
-                              setNoteText(item.thesis_note || '')
-                              setNoteTarget(item)
-                            }
-                            if (key === 'remove') {
-                              modal.confirm({
-                                title: '移出自选？',
-                                content: '这只票的提醒也会一起暂停',
-                                okText: '移出',
-                                cancelText: '留着',
-                                onOk: () => remove(item),
-                              })
-                            }
-                          },
-                        }}
-                      >
-                        <button type="button" className="my-act more">更多</button>
-                      </Dropdown>
-                    </>
-                  ) : null}
+                        }
+                      },
+                    }}
+                  >
+                    <button type="button" className="my-act more">更多</button>
+                  </Dropdown>
                 </div>
               </div>
             ))}
@@ -434,7 +419,6 @@ function WatchlistTab() {
 /** 提醒：到价提醒、已触发、公告告警，三类都在这里管。 */
 function TriggersTab() {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const { modal } = App.useApp()
   const [triggers, setTriggers] = useState<TriggerItem[]>([])
   const [events, setEvents] = useState<TriggerEventItem[]>([])
@@ -513,11 +497,11 @@ function TriggersTab() {
     <div className="my-panel">
       <div className="my-scope-line">
         <span className="my-scope">生效中 {live} 条 · 已触发 {events.length} 条 · 公告告警 {pendingAlerts} 条</span>
-        {!isGuest ? <Button size="small" type="primary" onClick={() => setOpen(true)}>设提醒</Button> : null}
+        <Button size="small" type="primary" onClick={() => setOpen(true)}>设提醒</Button>
       </div>
       {!triggers.length && !events.length && !alerts.length ? (
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没设提醒">
-          {!isGuest ? <Button type="primary" onClick={() => setOpen(true)}>设提醒</Button> : null}
+          <Button type="primary" onClick={() => setOpen(true)}>设提醒</Button>
         </Empty>
       ) : null}
       {triggers.length ? (
@@ -545,31 +529,29 @@ function TriggersTab() {
                 </div>
                 <div className="my-row-acts">
                   <button type="button" className="my-act primary" onClick={() => navigate('/security/' + item.security_id)}>看个股</button>
-                  {!isGuest && item.status !== 'triggered' ? (
+                  {item.status !== 'triggered' ? (
                     <button type="button" className="my-act" disabled={busy === item.id} onClick={() => void pauseToggle(item)}>
                       {item.status === 'active' ? '暂停' : '恢复'}
                     </button>
                   ) : null}
-                  {!isGuest ? (
-                    <Dropdown
-                      trigger={['click']}
-                      placement="bottomRight"
-                      menu={{
-                        items: [{ key: 'delete', label: '删掉', disabled: busy === item.id }],
-                        onClick: ({ key }) => {
-                          if (key !== 'delete') return
-                          modal.confirm({
-                            title: '删掉这条提醒？',
-                            okText: '删掉',
-                            cancelText: '留着',
-                            onOk: () => remove(item),
-                          })
-                        },
-                      }}
-                    >
-                      <button type="button" className="my-act more" disabled={busy === item.id}>更多</button>
-                    </Dropdown>
-                  ) : null}
+                  <Dropdown
+                    trigger={['click']}
+                    placement="bottomRight"
+                    menu={{
+                      items: [{ key: 'delete', label: '删掉', disabled: busy === item.id }],
+                      onClick: ({ key }) => {
+                        if (key !== 'delete') return
+                        modal.confirm({
+                          title: '删掉这条提醒？',
+                          okText: '删掉',
+                          cancelText: '留着',
+                          onOk: () => remove(item),
+                        })
+                      },
+                    }}
+                  >
+                    <button type="button" className="my-act more" disabled={busy === item.id}>更多</button>
+                  </Dropdown>
                 </div>
               </div>
             ))}
@@ -596,7 +578,7 @@ function TriggersTab() {
                 </div>
                 <div className="my-row-acts">
                   <button type="button" className="my-act primary" onClick={() => navigate('/security/' + event.security_id)}>看个股</button>
-                  {!isGuest && !event.handled ? (
+                  {!event.handled ? (
                     <button type="button" className="my-act" disabled={eventBusy === event.id} onClick={() => void handleEvent(event)}>标已处理</button>
                   ) : null}
                 </div>
@@ -624,7 +606,7 @@ function TriggersTab() {
                 </div>
                 <div className="my-row-acts">
                   <button type="button" className="my-act primary" onClick={() => navigate('/security/' + alert.security_id)}>看个股</button>
-                  {!isGuest && !alert.handled ? (
+                  {!alert.handled ? (
                     <button type="button" className="my-act" onClick={() => void handleAlert(alert)}>标已处理</button>
                   ) : null}
                 </div>

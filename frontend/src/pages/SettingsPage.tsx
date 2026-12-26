@@ -14,8 +14,7 @@ import { useAuth } from '../auth'
 export default function SettingsPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
-  const { me, isGuest, logout } = useAuth()
-  if (isGuest) return <Navigate to="/" replace />
+  const { me, logout } = useAuth()
   if (params.get('tab') === 'trades') return <Navigate to="/me?tab=trades" replace />
 
   return (

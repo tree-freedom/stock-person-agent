@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { App, Button, Card, Col, Empty, Row, Space, Statistic, Table, Upload, message } from 'antd'
 import { EditOutlined, InboxOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { date, pct } from '../format'
 import type { PositionItem, ProfileView, TradeImportPreview, TradeItem } from '../types'
 import RecordTradeModal from './RecordTradeModal'
@@ -41,7 +40,6 @@ const EDITABLE_SIDES = new Set(['buy', 'add', 'sell', 'reduce', 'hold'])
  * 画像只说事实，不评价我该不该买。
  */
 export default function TradePanel() {
-  const { isGuest } = useAuth()
   const [profile, setProfile] = useState<ProfileView | null>(null)
   const [trades, setTrades] = useState<TradeItem[]>([])
   const [positions, setPositions] = useState<PositionItem[]>([])
@@ -168,9 +166,6 @@ export default function TradePanel() {
     },
   ]
 
-  // 访客只读：交易记录不显示修改 / 删除列
-  const visibleTradeColumns = isGuest ? tradeColumns.filter((col) => col.key !== 'actions') : tradeColumns
-
   const positionColumns = [
     {
       title: '标的',
@@ -239,7 +234,6 @@ export default function TradePanel() {
         )}
       </Card>
 
-      {!isGuest ? (
       <Card
         className="import-card"
         title="导入券商流水"
@@ -312,7 +306,6 @@ export default function TradePanel() {
           </div>
         ) : null}
       </Card>
-      ) : null}
 
       <Card className="position-card" title="当前持仓">
         <Table
@@ -331,11 +324,9 @@ export default function TradePanel() {
         className="trade-list-card"
         title="交易记录"
         extra={
-          !isGuest ? (
-            <Button size="small" type="primary" icon={<EditOutlined />} onClick={() => setRecording(true)}>
-              记录交易
-            </Button>
-          ) : null
+          <Button size="small" type="primary" icon={<EditOutlined />} onClick={() => setRecording(true)}>
+            记录交易
+          </Button>
         }
       >
         <Table
@@ -343,7 +334,7 @@ export default function TradePanel() {
           size="small"
           tableLayout="fixed"
           dataSource={trades}
-          columns={visibleTradeColumns}
+          columns={tradeColumns}
           pagination={{ pageSize: 8, showSizeChanger: false }}
           scroll={{ x: 920 }}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有交易记录" /> }}

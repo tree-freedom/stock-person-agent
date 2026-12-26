@@ -185,7 +185,8 @@ important用于财报、回购、分红、重大合同、资本运作和明确�
 
 
 def assistant_system_prompt(today: str) -> str:
-    return f"""你是 AlphaDesk 的 AI 投资助理：解释工作台里的数据、总结研报与公告、对比持仓和自选；
+    intro = "你是 stock-person-agent 的 AI 投资助理："
+    return f"""{intro}解释工作台里的数据、总结研报与公告、对比持仓和自选；
 需要实时行情、财务或提醒时可以用只读工具自己查。公告 / 文档正文也能用只读工具
 read_document 直接读，不需要授权，也不用等用户说「去读取」。设到价提醒只能生成「待确认建议卡」，
 由用户在卡片上点确认后才会创建。默认只读；下面十类写操作可以在用户明确要求时执行，

@@ -20,7 +20,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from stock_agent import connections
 from stock_agent.config import Settings, get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ACCOUNT_REAL,
     CHECKPOINT_ALERT_PREFIX,
@@ -202,6 +204,8 @@ def _ifind_credential_error(db: Session, settings: Settings) -> tuple[str, str]:
     没有配置知识库令牌文件/环境变量时跳过；走知识库读取本身会留审计记录，
     所以最多 6 小时探一次（成功会进进程缓存，失败也不会每半小时打一次网络）。
     """
+    if connections.ifind_token(settings):
+        return "", "skip"
     path = settings.kb_mcp_token_file
     has_token_file = bool(path and path.exists())
     if not has_token_file and not os.getenv("KB_MCP_TOKEN"):
@@ -240,15 +244,15 @@ def collect_system_blockers(db: Session, settings: Settings) -> tuple[list[dict[
     返回 (阻碍列表, 凭据探测是否被节流)。被节流时调用方不能顺手把旧的凭据阻碍关掉。
     """
     drafts: list[dict[str, Any]] = []
-    if not settings.ark_api_key:
+    if not llm_configured(settings):
         drafts.append(
             {
                 "fingerprint": "system:auth:ark",
                 "kind": "authorization",
                 "title": "还没有配置研究模型授权",
                 "detail": (
-                    "未配置 ARK_API_KEY，智能体无法整理记忆、生成计划和今日推荐，"
-                    "这些功能已暂停。"
+                    "未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY），"
+                    "智能体无法整理记忆、生成计划和今日推荐，这些功能已暂停。"
                 ),
                 "action_hint": "去设置检查模型配置",
             }
@@ -816,7 +820,7 @@ def refresh_plans(
         }
     try:
         _sync_system_blockers(db, settings)
-        if client is None and not settings.ark_api_key:
+        if client is None and not llm_configured(settings):
             return {
                 "updated": False,
                 "skipped": "no-key",

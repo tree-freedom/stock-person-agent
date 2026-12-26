@@ -16,6 +16,7 @@ import urllib.request
 
 from sqlalchemy.orm import Session
 
+from stock_agent import connections
 from stock_agent.config import Settings, get_settings
 from stock_agent.database import AppSetting
 
@@ -40,9 +41,12 @@ _lock = threading.Lock()
 
 
 def _fetch_models(settings: Settings, timeout: float = 6.0) -> list[str]:
+    llm = connections.llm_config(settings)
+    if not llm.api_key:
+        raise ValueError("尚未配置模型服务")
     request = urllib.request.Request(
-        f"{settings.ark_base_url.rstrip('/')}/models",
-        headers={"Authorization": f"Bearer {settings.ark_api_key}"},
+        f"{llm.base_url.rstrip('/')}/models",
+        headers={"Authorization": f"Bearer {llm.api_key}"},
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
         payload = json.loads(response.read().decode("utf-8"))
@@ -71,11 +75,33 @@ def available_models(settings: Settings | None = None, force: bool = False) -> l
     return models
 
 
+def clear_models_cache() -> None:
+    """模型服务连接变了，旧清单缓存立即作废。"""
+    global _cache
+    with _lock:
+        _cache = None
+
+
+def test_llm_connection(settings: Settings | None = None) -> tuple[bool, str]:
+    """试连一次模型网关（GET /models），给「测试连接」用。"""
+    settings = settings or get_settings()
+    llm = connections.llm_config(settings)
+    if not llm.api_key:
+        return False, "尚未配置模型服务"
+    try:
+        models = _fetch_models(settings)
+    except Exception as exc:  # noqa: BLE001 - 失败原因原样给用户看
+        return False, f"连接失败：{exc}"
+    if not models:
+        return False, "连接成功但没有返回可用模型"
+    return True, f"连接成功，网关返回 {len(models)} 个模型"
+
+
 def research_model(session: Session, settings: Settings | None = None) -> str:
     settings = settings or get_settings()
     row = session.get(AppSetting, MODEL_KEY)
     value = (row.value or "").strip() if row else ""
-    return value or settings.ark_model
+    return value or connections.llm_config(settings).model
 
 
 def research_effort(session: Session, settings: Settings | None = None) -> str:

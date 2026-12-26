@@ -1,6 +1,8 @@
-# 股票研究 Agent
+# stock-person-agent
 
-面向个人使用的 A 股、港股研究工作台。它自动收集公开披露材料，生成带证据的 1～3 年价值研究，维护催化剂与三种情景，并持续监控自选股，通过飞书推送重要变化。
+面向个人使用的 A 股、港股研究工作台。它自动收集公开披露材料，生成带证据的 1～3 年价值研究，维护催化剂与三种情景，并持续监控自选股，通过通知渠道推送重要变化。
+
+仓库地址：<https://github.com/tree-freedom/stock-person-agent>（原 stock-agent / AlphaDesk，主名已统一为 stock-person-agent；命令行入口保留 `stock-agent` / `stock-agent-eval`）。
 
 ## 已实现
 
@@ -15,14 +17,14 @@
 - 年报页码引用与来源清单校验
 - 价值低估、价值陷阱、催化剂和 bull/base/bear 情景
 - 工作日定时监控、休眠后补查、公告去重
-- 飞书重要告警和每周摘要
+- 多渠道通知（飞书 / 企业微信群机器人 / 通用 Webhook）推送重要告警和每周摘要
 - 目标价区间、失效条件与到价触发器
 - 固定节拍的后台任务：公告监控、哨兵口径扫描、估值与证据刷新、分钟级价格轮询、秒级通知分发
 - 找股页支持自定义筛选、口径命中与市场榜单（涨幅 / 跌幅 / 成交额 / 换手率 / 市值 / 股息）
 - 技术派 / 基本面派 / 风控三路并行判断 + 交叉对账
 - React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
 - Docker 云端迁移基础
-- 应用内账号体系：站长（owner）与访客只读示例库（guest），访客 AI 助理每日 3 次、全站每日 80 次上限
+- 可选的应用内单账号登录（默认关闭，本机直接使用；公网部署时开启账号密码保护）
 
 ## 本机启动
 
@@ -46,10 +48,12 @@ ARK_API_KEY=你的Key
 ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/coding/v3
 ARK_MODEL=ark-code-latest
 
-# 可选：旧版群自定义机器人；推荐在工作台扫码连接
+# 可选：旧版群自定义机器人；推荐在「设置 → 系统 → 连接」里配置
 FEISHU_WEBHOOK_URL=
 FEISHU_SIGNING_SECRET=
 ```
+
+不想先改 `.env` 也可以：启动后到「设置 → 系统 → 连接」里配模型服务、通知渠道与 iFinD，连接中心优先于环境变量。
 
 启动：
 
@@ -57,7 +61,7 @@ FEISHU_SIGNING_SECRET=
 python app.py
 ```
 
-打开 [http://127.0.0.1:8766](http://127.0.0.1:8766)。也可以运行 `stock-agent`。
+打开 [http://127.0.0.1:8766](http://127.0.0.1:8766)。也可以运行 `stock-agent`（命令行入口保留旧名兼容）。
 
 前端开发时可另开终端运行 `cd frontend && corepack pnpm dev`，`/api` 默认代理到本地后端 `http://127.0.0.1:8766`（先运行 `python app.py`）；后端地址用 `VITE_API_TARGET` 覆盖，前端端口用 `STOCK_AGENT_DEV_PORT` 覆盖。生产模式由 FastAPI 直接托管 `frontend/dist`。
 
@@ -68,21 +72,31 @@ python app.py
 3. 等待后台完成资料收集、PDF 解析、行情获取和模型分析。
 4. 刷新详情页查看报告、原始证据和历史版本。
 5. 「今天」看智能体按记忆挑的今日推荐、待处理阻碍、当前计划与原有待办（每条可「问助理」）；「找股」按口径卡、自定义筛选或市场榜单挑票；「我的」管理持仓 / 自选 / 提醒 / 交易；「复盘」看差距卡、记忆摘要与实盘复盘；AI 助理能自己调只读工具查行情 / 财务 / 提醒 / 判断点 / 公告原文，用户要设到价提醒时它只出「建议卡」，点确认才创建；用户明确要求时它还能在授权后移出自选 / 改关注理由 / 发起或停止研究 / 暂停、恢复、删到价提醒 / 处理估值信号 / 对今日推荐与阻碍表态 / 判定判断点 / 往记忆追加一句，遇到没权限的操作会先出「权限申请卡」，点「允许，长期有效」后同类操作长期可用（下单、记交易、改设置不开放，仍需到对应页面手动操作）。
-6. 公告监控、哨兵扫描、估值刷新、记忆整理、计划与今日推荐、价格提醒按后台节拍自动运行；提醒在个股页或「我的 → 提醒」设置，重要告警和周报通过飞书推送。
+6. 公告监控、哨兵扫描、估值刷新、记忆整理、计划与今日推荐、价格提醒按后台节拍自动运行；提醒在个股页或「我的 → 提醒」设置，重要告警和周报通过已配置的通知渠道推送。
 
 默认节拍（Asia/Shanghai）：记忆整理每小时 :05 / :35；计划与阻碍每小时 :10 / :40；今日推荐每小时 :20 / :50；公告监控工作日 08:30、12:30、18:30、22:30；哨兵口径扫描每日 18:10；证据刷新 18:20；判断点复核 18:40；估值刷新 17:00；信号扫描 19:05；标的池同步 08:40（行业同步 08:45 / 08:50）；数据源体检每小时第 7 分；价格轮询每 5 分钟；通知分发每 30 秒；数据库备份每日 03:00；周日 20:00 推送周报。
 
 后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`。全市场行情由新浪代码表定成员，东财完整时当加速层，不可用时退回腾讯批量估值；该回退不提供 60 日涨跌幅。
 
+## 连接
+
+打开「设置 → 系统 → 连接」，可以直接在界面里配置所有外部服务，不用改 `.env`：
+
+- **通知渠道**：飞书（扫码连接应用机器人，或填群自定义机器人 Webhook）、企业微信群机器人、通用 Webhook（通知时 POST `{source, title, body, link}` 的 JSON）。可以同时配多个，通知会一起发，任意一个成功即算发出。
+- **模型服务**：任意 OpenAI 兼容接口，填 Base URL、API Key 与默认模型；保存后清空模型缓存，「研究模型」下拉会重新向网关拉模型列表。
+- **iFinD（同花顺）**：填访问令牌即可启用行业分类等增强数据；测试只确认令牌已保存，不发起真实调用，避免消耗当日额度。
+
+连接保存在本机 `data/connections.json`（`0600` 权限），界面只显示「是否已设置」，不回显密钥明文，留空保存不会覆盖已存密钥；位置可用 `CONNECTIONS_FILE` 覆盖。优先级是**连接中心 > 环境变量**：删掉连接就回退到 `.env`，老部署零改动。
+
 ## 飞书机器人
 
-打开「系统」，点击“扫码连接飞书”，使用手机飞书完成确认。系统通过飞书官方 Device Authorization 流程自动创建应用机器人，并将凭证以 `0600` 权限保存在 `data/feishu_credentials.json`，App Secret 不会返回浏览器或写入仓库。连接成功后可发送测试消息，重要告警和周报会自动改走应用机器人。
+打开「设置 → 系统 → 连接」，在飞书一行点“扫码连接”，使用手机飞书完成确认。系统通过飞书官方 Device Authorization 流程自动创建应用机器人，并将凭证以 `0600` 权限保存在 `data/feishu_credentials.json`，App Secret 不会返回浏览器或写入仓库。连接成功后可在该行发测试消息，重要告警和周报会自动改走应用机器人。
 
-旧版群自定义机器人仍可使用：在 `.env` 填写 `FEISHU_WEBHOOK_URL` 和可选的 `FEISHU_SIGNING_SECRET`。
+旧版群自定义机器人仍可使用：在连接中心飞书行填 Webhook 地址与可选签名密钥，或在 `.env` 填写 `FEISHU_WEBHOOK_URL` 和 `FEISHU_SIGNING_SECRET`。
 
 通知里的详情链接由 `APP_BASE_URL` 拼出来。它必须是**公网地址**：写成 `http://127.0.0.1:8766` 的话，通知照发不误、标题正文都正常，只有链接是死链——手机上点开只会连到自己。
 
-自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内登录：匿名访问只看到登录页，`/guest` 一键进入只读访客示例库。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
+自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内单账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）：未登录访问只看到登录页。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
 
 ## 数据和隐私
 
@@ -91,12 +105,16 @@ python app.py
 - `.env`、数据库和公告文件均被 Git 忽略。
 - 重要模型判断会保存版本，不覆盖旧报告。
 - 免费数据源可能改变接口或临时限流；系统会保留已有数据和任务错误记录。
+- 项目不含遥测、统计或云同步，项目自身不会把数据回传作者；业务数据默认只保存在本机 `data/`（Docker 为 `/data` 卷）。
+- 只有你配置并使用的功能会把对应内容发给第三方：模型服务会收到研究材料、助理上下文与部分持仓 / 交易 / 记忆摘要；公开数据源只收到股票代码 / 关键词等公开查询参数；通知渠道只收到发往你配置渠道的告警 / 周报；可选 iFinD / 密钥库 / 飞书按需访问。
+- 完整说明（本机保存了什么、发给谁、如何删除与控制）见 [PRIVACY.md](PRIVACY.md)。
 
-### 账号与访客模式
+### 单账号登录（可选）
 
-- `AUTH_ENABLED=true` 时启用应用内账号：`POST /api/auth/login` 站长登录，`POST /api/auth/guest` 或 `GET /guest` 一键领访客账号。
-- 站长账号由 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD` / `AUTH_OWNER_DISPLAY_NAME` 启动时创建或更新；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`。
-- 访客请求在入口处按请求上下文路由到独立 SQLite 示例库（默认真实库同目录 `*_demo.db`），只能读、敏感接口 403，AI 助理每日 3 次（`GUEST_ASSISTANT_DAILY_LIMIT`），全站每日 80 次兜底（`GUEST_ASSISTANT_GLOBAL_DAILY_LIMIT`）。
+- 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录。
+- 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时按环境变量创建或更新这一个登录账号，账号密码登录后通过 `POST /api/auth/logout` 退出。没有注册、多角色或访客入口。
+- 登录接口为 `POST /api/auth/login`；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
+- 兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`。开启后除登录、退出、当前账号与数据源体检外，`/api/*` 均要求已登录。
 
 ### 行情数据源
 
@@ -139,11 +157,22 @@ python app.py
 ## Docker
 
 ```bash
-docker build -t stock-agent .
-docker run --env-file .env -p 8766:8766 -v stock-agent-data:/app/data stock-agent
+docker build -t stock-person-agent .
+docker run --env-file .env -e APP_HOST=0.0.0.0 -p 8766:8766 -v stock-person-agent-data:/app/data stock-person-agent
 ```
 
-部署云端时将 `APP_HOST` 设置为 `0.0.0.0`，通过反向代理配置 HTTPS，并把 `APP_BASE_URL` 设为公网子路径地址。公网暴露必须开启 `AUTH_ENABLED=true` 并配置站长账号；访客会由应用路由到独立示例库。
+`.env.example` 的 `APP_HOST=127.0.0.1` 只监听容器内回环，端口映射到宿主机访问不到，所以容器运行时要加 `-e APP_HOST=0.0.0.0`（或改 `.env`、使用 `deploy/docker-compose.yml` 示例）。镜像以非 root 用户 `app`（uid 10001）运行，`/app/data` 归该用户所有；命名卷可直接用，改成绑定挂载宿主机目录时先 `chown -R 10001:10001 <目录>`。镜像内置 `HEALTHCHECK`，探测 `/healthz`。
+
+构建默认使用官方 PyPI 和 npm 源；国内网络可以覆盖：
+
+```bash
+docker build \
+  --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple/ \
+  --build-arg NPM_REGISTRY=https://registry.npmmirror.com/ \
+  -t stock-person-agent .
+```
+
+部署云端时将 `APP_HOST` 设置为 `0.0.0.0`，通过反向代理配置 HTTPS，并把 `APP_BASE_URL` 设为公网子路径地址。公网暴露必须开启 `AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`，账号密码放 `.env` 或 compose 的 `env_file`，不要写进镜像或仓库。
 
 通知链接要能被手机打开，还得把 `APP_BASE_URL` 设成公网地址（见「飞书机器人」一节）。
 
@@ -181,7 +210,7 @@ stock-agent-eval \
 
 原始响应按 SHA-256 保存到 `data/evaluation/artifacts/`，JSON 与 Markdown 报告保存到 `data/evaluation/reports/`。解析失败等评测基础设施问题单独记为 `inconclusive`，不会混入业务错误数量。
 
-股票研究 Agent 的场景地图、指标目录、P0 红线、Judge 规则、稳定性门禁和版本进化闭环见 [评测体系 v1](docs/stock-agent-evaluation-system-v1.md)，可实施的数据模型、契约、API 和页面方案见 [评测技术规格 v1](docs/stock-agent-evaluation-technical-spec-v1.md)。
+stock-person-agent 的场景地图、指标目录、P0 红线、Judge 规则、稳定性门禁和版本进化闭环见 [评测体系 v1](docs/stock-agent-evaluation-system-v1.md)，可实施的数据模型、契约、API 和页面方案见 [评测技术规格 v1](docs/stock-agent-evaluation-technical-spec-v1.md)。
 
 ## 当前限制
 
@@ -195,6 +224,20 @@ stock-agent-eval \
 
 所有输出仅用于研究与教育，不构成投资建议。
 
+## 数据来源与使用声明
+
+- 行情、财务、公告等数据来自公开渠道的免费 / 非官方接口，包括东方财富、新浪财经、腾讯行情、百度股市通、巨潮资讯、香港交易所披露易（HKEXnews）以及 AkShare 等；数据版权归原网站、交易所或数据提供商所有。
+- 本项目只做公开信息的抓取、缓存与整理，不保证数据的准确性、完整性和及时性；接口可能变更、限流或中断，请以交易所公告和公司披露原文为准。
+- 访问第三方数据源时请遵守其使用条款和所在地区法律法规；商业使用、批量抓取或再分发数据前请自行确认授权。
+- 可选的同花顺 iFinD 等服务按各自协议与计费规则使用，本项目不提供相关账号或授权。
+
+## 合规定位与免责声明
+
+- 本项目是个人研究与教育用途的开源工具，**不构成投资建议**，也**不提供证券投资咨询、投顾或代客理财服务**。
+- 系统只做公开信息的整理、证据引用与情景分析：不预测涨跌、不写目标价、不推荐买卖，也不会自动下单或执行任何交易。
+- 研报、助理回答、今日推荐等内容由规则与模型基于公开资料生成，可能出错或遗漏；页面内已渲染研报免责声明，请以交易所公告和公司披露原文为准，并自行独立判断、承担投资风险。
+- 使用前请确认所在地区的法律法规以及所用数据源、模型服务的条款；需要持牌资质的业务不在本项目范围内。
+
 ## 许可
 
-本项目基于 [MIT License](LICENSE) 开源。安全问题请按 [SECURITY.md](SECURITY.md) 报告。
+本项目基于 [MIT License](LICENSE) 开源。安全问题请按 [SECURITY.md](SECURITY.md) 报告。第三方依赖及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

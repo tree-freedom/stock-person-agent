@@ -4,7 +4,6 @@ import { Button, Empty, Grid, Input, Modal, Pagination, Segmented, Select, Skele
 import type { TableProps } from 'antd'
 import { CloseOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { dateTime, pct, signedPct } from '../format'
 import { pnlClass } from '../trainingShared'
 import type {
@@ -199,12 +198,11 @@ function poolItemToCard(row: ScreenerFilterItem, market: 'A' | 'HK'): SentinelCa
  */
 export default function SentinelTodayPage() {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
-  // 从「今天」的「去筛股」进来直接落在自己筛这一路（访客只读示例，固定看按口径排名）
+  // 从「今天」的「去筛股」进来直接落在自己筛这一路
   const [search] = useSearchParams()
-  const fromFilter = search.get('mode') === 'filter' && !isGuest
-  // 从「市场榜单」链接进来直接落在榜单这一路（访客只读示例，固定看按口径排名）
-  const fromMovers = search.get('mode') === 'movers' && !isGuest
+  const fromFilter = search.get('mode') === 'filter'
+  // 从「市场榜单」链接进来直接落在榜单这一路
+  const fromMovers = search.get('mode') === 'movers'
   const [items, setItems] = useState<SentinelCandidateItem[]>([])
   const [labels, setLabels] = useState<Record<string, string>>({})
   const [criteria, setCriteria] = useState<CriterionItem[]>([])
@@ -978,19 +976,17 @@ export default function SentinelTodayPage() {
         const key = item.market + ':' + item.code
         return (
           <span className="movers-acts">
-            {!isGuest ? (
-              <button
-                type="button"
-                className="my-act"
-                disabled={addBusy === key || added[key]}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  void addByCode(item.market, item.code, item.industry ?? '')
-                }}
-              >
-                {added[key] ? '已加' : '加自选'}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="my-act"
+              disabled={addBusy === key || added[key]}
+              onClick={(event) => {
+                event.stopPropagation()
+                void addByCode(item.market, item.code, item.industry ?? '')
+              }}
+            >
+              {added[key] ? '已加' : '加自选'}
+            </button>
             <button
               type="button"
               className="my-act primary"
@@ -1045,8 +1041,7 @@ export default function SentinelTodayPage() {
   }
 
   const visibleItems = mode === 'agent' ? items : poolItems
-  // 访客只读：列表视图不显示写操作列
-  const tableColumns = isGuest ? (columns ?? []).filter((col) => col.key !== 'action') : columns
+  const tableColumns = columns
   // 智能体这条：总数来自服务器；自己筛这条：就是筛出来的那些
   const total = mode === 'agent' ? totalCount : visibleItems.length
   // 手机上「已显示」就是已加载多少；桌面每页就是服务器刚给的那一页
@@ -1088,23 +1083,21 @@ export default function SentinelTodayPage() {
           />
         </div>
         <div className="discover-tools">
-          {!isGuest ? (
-            <Segmented
-              size="small"
-              value={mode}
-              onChange={(value) => {
-                const next = value as Mode
-                setMode(next)
-                // 第一次进自己筛：给一组两边市场通用的默认条件
-                if (next === 'filter' && !conditions.length) setConditions(DEFAULT_CONDITIONS)
-              }}
-              options={[
-                { label: '按口径排名', value: 'agent' },
-                { label: '自定义筛选', value: 'filter' },
-                { label: '市场榜单', value: 'movers' },
-              ]}
-            />
-          ) : null}
+          <Segmented
+            size="small"
+            value={mode}
+            onChange={(value) => {
+              const next = value as Mode
+              setMode(next)
+              // 第一次进自己筛：给一组两边市场通用的默认条件
+              if (next === 'filter' && !conditions.length) setConditions(DEFAULT_CONDITIONS)
+            }}
+            options={[
+              { label: '按口径排名', value: 'agent' },
+              { label: '自定义筛选', value: 'filter' },
+              { label: '市场榜单', value: 'movers' },
+            ]}
+          />
           {mode !== 'movers' ? (
             <Segmented
               size="small"
@@ -1131,11 +1124,9 @@ export default function SentinelTodayPage() {
                   {hit.industry ? ' · ' + hit.industry : ''}
                 </span>
                 <button type="button" className="my-act primary" onClick={() => void openByCode(hit.market, hit.code, hit.industry)}>看个股</button>
-                {!isGuest ? (
-                  <button type="button" className="my-act" disabled={addBusy === key || added[key]} onClick={() => void addHit(hit)}>
-                    {added[key] ? '已加' : '加自选'}
-                  </button>
-                ) : null}
+                <button type="button" className="my-act" disabled={addBusy === key || added[key]} onClick={() => void addHit(hit)}>
+                  {added[key] ? '已加' : '加自选'}
+                </button>
               </div>
             )
           })}
@@ -1229,11 +1220,9 @@ export default function SentinelTodayPage() {
                         </div>
                         <div className="discover-stock-acts">
                           <button type="button" className="my-act primary" onClick={() => void openByCode(market, code, industry)}>看个股</button>
-                          {!isGuest ? (
-                            <button type="button" className="my-act" disabled={addBusy === key || added[key]} onClick={() => void addByCode(market, code, industry)}>
-                              {added[key] ? '已加' : '加自选'}
-                            </button>
-                          ) : null}
+                          <button type="button" className="my-act" disabled={addBusy === key || added[key]} onClick={() => void addByCode(market, code, industry)}>
+                            {added[key] ? '已加' : '加自选'}
+                          </button>
                         </div>
                       </div>
                     )
@@ -1414,40 +1403,38 @@ export default function SentinelTodayPage() {
                   ))}
                 </dl>
                 {/* 卡片本身可点：动作区要把点击和回车都截住，不然会顺手打开个股页 */}
-                {!isGuest ? (
-                  <div
-                    className="sentinel-actions"
-                    onClick={(event) => event.stopPropagation()}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    {hasModel ? (
-                      <button
-                        type="button"
-                        className="sentinel-act primary"
-                        disabled={busy === key}
-                        onClick={() => void research(item)}
-                      >
-                        深研
-                      </button>
-                    ) : null}
+                <div
+                  className="sentinel-actions"
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                >
+                  {hasModel ? (
                     <button
                       type="button"
-                      className={'sentinel-act' + (hasModel ? '' : ' primary')}
-                      disabled={addBusy === key || added[key]}
-                      onClick={() => void addByCode(item.market, item.code, item.industry)}
-                    >
-                      {added[key] ? '已加自选' : '加自选'}
-                    </button>
-                    <button
-                      type="button"
-                      className="sentinel-act ghost"
+                      className="sentinel-act primary"
                       disabled={busy === key}
-                      onClick={() => setCorrecting(item)}
+                      onClick={() => void research(item)}
                     >
-                      不对
+                      深研
                     </button>
-                  </div>
-                ) : null}
+                  ) : null}
+                  <button
+                    type="button"
+                    className={'sentinel-act' + (hasModel ? '' : ' primary')}
+                    disabled={addBusy === key || added[key]}
+                    onClick={() => void addByCode(item.market, item.code, item.industry)}
+                  >
+                    {added[key] ? '已加自选' : '加自选'}
+                  </button>
+                  <button
+                    type="button"
+                    className="sentinel-act ghost"
+                    disabled={busy === key}
+                    onClick={() => setCorrecting(item)}
+                  >
+                    不对
+                  </button>
+                </div>
               </div>
             )
           })}
@@ -1459,7 +1446,7 @@ export default function SentinelTodayPage() {
           image={Empty.PRESENTED_IMAGE_SIMPLE}
           description={mode === 'filter' ? '没筛出符合条件的票' : '今天还没有扫描结果'}
         >
-          {mode === 'agent' && !isGuest ? (
+          {mode === 'agent' ? (
             <Button
               type="primary"
               loading={scanStarting}

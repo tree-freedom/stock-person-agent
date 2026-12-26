@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from stock_agent import style
 from stock_agent.app_settings import research_effort, research_model
 from stock_agent.config import Settings, get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.criteria import FEEDBACK_REASONS, active_feedback
 from stock_agent.database import (
     ACCOUNT_REAL,
@@ -273,7 +274,7 @@ def refresh_memory(
     no-key / busy / unchanged / no-change / conflict。
     """
     settings = settings or get_settings()
-    if client is None and not settings.ark_api_key:
+    if client is None and not llm_configured(settings):
         return {"updated": False, "skipped": "no-key", "document": get_document(db)}
     if not _lock.acquire(blocking=False):
         return {"updated": False, "skipped": "busy", "document": get_document(db)}
@@ -341,7 +342,7 @@ def refresh_memory(
 def run_scheduled_refresh(settings: Settings | None = None) -> dict[str, Any]:
     """调度器入口：用独立会话跑一次，记一条 job_runs，不抛异常打断后台线程。"""
     settings = settings or get_settings()
-    if not settings.ark_api_key:
+    if not llm_configured(settings):
         return {"updated": False, "skipped": "no-key"}
     from stock_agent.database import JobRun, SessionLocal
 

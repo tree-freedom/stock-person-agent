@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     Alert,
@@ -34,7 +35,7 @@ from stock_agent.database import (
     utcnow,
 )
 from stock_agent.models import ResearchReport
-from stock_agent.notifier import FeishuNotifier
+from stock_agent.notifier import build_notifier
 
 logger = logging.getLogger(__name__)
 
@@ -511,7 +512,7 @@ def _auto_judge(
     返回（成立, 推翻, 证据不足, 调用失败的批次数）。没配模型（settings 缺省或没有
     key）就整段跳过：定时任务会传 settings，测试和手工调用不传，行为保持原样。
     """
-    if settings is None or not getattr(settings, "ark_api_key", ""):
+    if settings is None or not llm_configured(settings):
         return 0, 0, 0, 0
 
     groups: dict[int, list[Checkpoint]] = {}
@@ -682,11 +683,11 @@ def _notify_checkpoint_alerts(settings: Any, alerts: list[Alert]) -> int:
     if settings is None or not alerts:
         return 0
     try:
-        notifier = FeishuNotifier(settings)
+        notifier = build_notifier(settings)
         if not notifier.configured:
             return 0
     except Exception as exc:  # noqa: BLE001 - 通知初始化失败不能拖垮复核
-        logger.warning("判断点提醒初始化飞书失败：%s", exc)
+        logger.warning("判断点提醒初始化通知渠道失败：%s", exc)
         return 0
     base = str(getattr(settings, "app_base_url", "") or "").rstrip("/")
     sent = 0
@@ -904,22 +905,13 @@ def diff_reports(previous: dict[str, Any], current: ResearchReport) -> list[dict
 _CACHE: dict[str, tuple[float, Any]] = {}
 
 
-def _cache_key(key: str) -> str:
-    """缓存按真实库 / 示例库分开：自选 id 两边都从 1 开始，不加前缀会串数据。"""
-    from stock_agent.database import database_scope
-
-    scope = database_scope()
-    return key if scope == "real" else f"{scope}:{key}"
-
-
 def _cached(key: str, ttl: int, builder: Any) -> Any:
     now = time.time()
-    scoped = _cache_key(key)
-    hit = _CACHE.get(scoped)
+    hit = _CACHE.get(key)
     if hit and now - hit[0] < ttl:
         return hit[1]
     value = builder()
-    _CACHE[scoped] = (now, value)
+    _CACHE[key] = (now, value)
     return value
 
 

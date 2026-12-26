@@ -3,7 +3,6 @@ import type { KeyboardEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { App, Button, Card, Collapse, Empty, Input, InputNumber, Segmented, Skeleton } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { date, dateTime, latestQuoteClock, pct, quoteClock, signedPct } from '../format'
 import { useQuotePolling } from '../hooks/useQuotePolling'
 import type {
@@ -94,7 +93,6 @@ function ratioText(value: number | null | undefined): string {
  */
 export default function SimAccountView({ showOverview = false }: { showOverview?: boolean }) {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const { modal, message } = App.useApp()
   const [searchParams, setSearchParams] = useSearchParams()
   const [account, setAccount] = useState<SimAccount | null>(null)
@@ -589,11 +587,9 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
             precision={0}
             style={{ width: 140 }}
           />
-          {!isGuest ? (
-            <Button type="primary" loading={creating} onClick={() => void createAccount()}>
-              开始训练
-            </Button>
-          ) : null}
+          <Button type="primary" loading={creating} onClick={() => void createAccount()}>
+            开始训练
+          </Button>
         </div>
         <div className="sim-setup-note">
           费率（简化）：买入 0.025% · 卖出 0.075%（含印花税，不算最低 5 元和过户费）。初始资金建户后不可改。
@@ -699,11 +695,9 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
       <div className="sim-summary-block">
         <div className="sim-rule-title-row">
           <span className="sim-summary-title">规则草案（只有你点采纳才生效）</span>
-          {!isGuest ? (
-            <Button size="small" loading={drafting} onClick={() => void draft()}>
-              {pendingRules.length ? '重新生成' : '生成草案'}
-            </Button>
-          ) : null}
+          <Button size="small" loading={drafting} onClick={() => void draft()}>
+            {pendingRules.length ? '重新生成' : '生成草案'}
+          </Button>
         </div>
         {draftNote ? (
           <div className="sim-rule-state">
@@ -728,16 +722,14 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                   {rule.evidence?.length ? ` · 依据：${rule.evidence.join('；')}` : ''}
                 </span>
               </div>
-              {!isGuest ? (
-                <div className="sim-rule-acts">
-                  <button type="button" className="my-act primary" onClick={() => void adopt(rule)}>
-                    采纳
-                  </button>
-                  <button type="button" className="my-act" onClick={() => void dismiss(rule)}>
-                    不要
-                  </button>
-                </div>
-              ) : null}
+              <div className="sim-rule-acts">
+                <button type="button" className="my-act primary" onClick={() => void adopt(rule)}>
+                  采纳
+                </button>
+                <button type="button" className="my-act" onClick={() => void dismiss(rule)}>
+                  不要
+                </button>
+              </div>
             </div>
           ))
         ) : (
@@ -758,15 +750,13 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                       : '偏好规则 · 已进记忆与初判上下文'}
                   </span>
                 </div>
-                {!isGuest ? (
-                  <div className="sim-rule-acts">
-                    {rule.target === 'preference' ? (
-                      <button type="button" className="my-act" onClick={() => void dismiss(rule)}>
-                        停用
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
+                <div className="sim-rule-acts">
+                  {rule.target === 'preference' ? (
+                    <button type="button" className="my-act" onClick={() => void dismiss(rule)}>
+                      停用
+                    </button>
+                  ) : null}
+                </div>
               </div>
             ))}
           </div>
@@ -825,18 +815,16 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
         <strong>自选</strong>
         <span className="trade-watch-head-right">
           <span className="trade-watch-count">{watchlist.length} 只</span>
-          {!isGuest ? (
-            <button
-              type="button"
-              className="trade-watch-add-btn"
-              onClick={() => setAddOpen((open) => !open)}
-            >
-              {addOpen ? '收起' : '+ 加自选'}
-            </button>
-          ) : null}
+          <button
+            type="button"
+            className="trade-watch-add-btn"
+            onClick={() => setAddOpen((open) => !open)}
+          >
+            {addOpen ? '收起' : '+ 加自选'}
+          </button>
         </span>
       </div>
-      {!isGuest && addOpen ? (
+      {addOpen ? (
         <div className="trade-watch-add">
           <Input.Search
             size="small"
@@ -910,28 +898,24 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                   <small className={pnlClass(row.change)}>{signedPct(row.change, 2)}</small>
                 </span>
               </button>
-              {!isGuest ? (
-                <button
-                  type="button"
-                  className="trade-watch-remove"
-                  aria-label={`移出自选 ${row.security.name}`}
-                  title="移出自选"
-                  onClick={() => removeWatch(row.item)}
-                >
-                  ×
-                </button>
-              ) : null}
+              <button
+                type="button"
+                className="trade-watch-remove"
+                aria-label={`移出自选 ${row.security.name}`}
+                title="移出自选"
+                onClick={() => removeWatch(row.item)}
+              >
+                ×
+              </button>
             </div>
           ))}
         </div>
       ) : (
         <div className="trade-watch-empty">
           <span>自选里还没有股票</span>
-          {!isGuest ? (
-            <Button size="small" onClick={() => navigate('/me?tab=watchlist')}>
-              去加自选
-            </Button>
-          ) : null}
+          <Button size="small" onClick={() => navigate('/me?tab=watchlist')}>
+            去加自选
+          </Button>
         </div>
       )}
     </aside>
@@ -1198,15 +1182,13 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
         <div className="sim-side trade-side">
           {account.exists ? (
             <>
-              {!isGuest ? (
-                <TradeOrderPanel
-                  account={account}
-                  request={orderRequest}
-                  quote={quote}
-                  onDone={() => void loadAll(true)}
-                  onPick={pickInPanel}
-                />
-              ) : null}
+              <TradeOrderPanel
+                account={account}
+                request={orderRequest}
+                quote={quote}
+                onDone={() => void loadAll(true)}
+                onPick={pickInPanel}
+              />
               <Card
                 className={'sim-book-card' + (dockOpen ? ' open' : '')}
                 title={
@@ -1229,27 +1211,23 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                       </span>
                     </span>
                     <span className="sim-book-acts">
-                      {!isGuest ? (
-                        <>
-                          <button
-                            type="button"
-                            className="sim-book-act"
-                            disabled={!active}
-                            title={active ? '记一笔 ' + (active.name || active.code) + ' 的持有' : '先选一只股票'}
-                            onClick={() => active && setHoldTarget(active)}
-                          >
-                            记持有
-                          </button>
-                          {pendingOrders.length ? (
-                            <button
-                              type="button"
-                              className="sim-book-act sim-danger"
-                              onClick={confirmCancelAllOrders}
-                            >
-                              全部撤单
-                            </button>
-                          ) : null}
-                        </>
+                      <button
+                        type="button"
+                        className="sim-book-act"
+                        disabled={!active}
+                        title={active ? '记一笔 ' + (active.name || active.code) + ' 的持有' : '先选一只股票'}
+                        onClick={() => active && setHoldTarget(active)}
+                      >
+                        记持有
+                      </button>
+                      {pendingOrders.length ? (
+                        <button
+                          type="button"
+                          className="sim-book-act sim-danger"
+                          onClick={confirmCancelAllOrders}
+                        >
+                          全部撤单
+                        </button>
                       ) : null}
                       <button
                         type="button"
@@ -1332,30 +1310,28 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                               <span className="sim-book-pnl">
                                 当日 <b className={pnlClass(row.day_pnl)}>{signedMoney(row.day_pnl)}</b>
                               </span>
-                              {!isGuest ? (
-                                <span className="sim-book-acts">
-                                  <button
-                                    type="button"
-                                    className="my-act primary"
-                                    onClick={(event) => {
-                                      event.stopPropagation()
-                                      openOrder(row, 'buy')
-                                    }}
-                                  >
-                                    买入
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="my-act"
-                                    onClick={(event) => {
-                                      event.stopPropagation()
-                                      openOrder(row, 'sell')
-                                    }}
-                                  >
-                                    卖出
-                                  </button>
-                                </span>
-                              ) : null}
+                              <span className="sim-book-acts">
+                                <button
+                                  type="button"
+                                  className="my-act primary"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    openOrder(row, 'buy')
+                                  }}
+                                >
+                                  买入
+                                </button>
+                                <button
+                                  type="button"
+                                  className="my-act"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
+                                    openOrder(row, 'sell')
+                                  }}
+                                >
+                                  卖出
+                                </button>
+                              </span>
                             </div>
                           </div>
                         )
@@ -1406,7 +1382,7 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                                 {row.amount != null ? ' = ' + compactMoney(row.amount) : ''}
                                 {' · 费用 ' + (row.fee == null ? '—' : row.fee.toFixed(2))}
                               </span>
-                              {!isGuest && (row.source || '').startsWith('manual') ? (
+                              {(row.source || '').startsWith('manual') ? (
                                 <span className="sim-book-acts">
                                   <button
                                     type="button"
@@ -1481,7 +1457,7 @@ export default function SimAccountView({ showOverview = false }: { showOverview?
                               委托 {row.price.toFixed(2)} × {row.shares.toLocaleString()}
                               {row.filled_price != null ? ' · 成交 ' + row.filled_price.toFixed(2) : ''}
                             </span>
-                            {!isGuest && row.status === 'pending' ? (
+                            {row.status === 'pending' ? (
                               <span className="sim-book-acts">
                                 <button
                                   type="button"

@@ -18,6 +18,10 @@ const apiProxy = {
 export default defineConfig({
   base,
   plugins: [react()],
+  // 保留第三方依赖源码里的版权 / 许可注释（/*! ... */、@license），默认压缩会把它们去掉。
+  esbuild: {
+    legalComments: 'inline',
+  },
   server: {
     port: 5173,
     proxy: {

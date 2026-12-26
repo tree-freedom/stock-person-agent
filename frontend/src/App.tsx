@@ -76,7 +76,7 @@ const NAV = [
   },
 ]
 
-/** 活动：智能体在做什么、产出与我的反馈，仅站长可见。 */
+/** 活动：智能体在做什么、产出与我的反馈。 */
 const ACTIVITY_NAV = {
   label: '活动',
   value: '/activity',
@@ -95,7 +95,7 @@ const ACTIVITY_NAV = {
 export default function App() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { me, loading, isGuest, logout } = useAuth()
+  const { me, loading } = useAuth()
   const onSettings = location.pathname === '/settings'
   const active = location.pathname.startsWith('/notices')
     ? '/notices'
@@ -116,25 +116,24 @@ export default function App() {
   if (loading) {
     return (
       <div className="auth-splash">
-        <span className="rail-mark">A</span>
+        <span className="rail-mark">S</span>
       </div>
     )
   }
   if (!me?.authenticated) return <LoginPage />
-  const quota = me.guest
 
   return (
-    <div className={'app-shell' + (isGuest ? ' is-guest' : '')}>
+    <div className="app-shell">
       <aside className="rail">
-        <button type="button" className="rail-brand" title="AlphaDesk · 投研终端" aria-label="AlphaDesk 投研终端，返回今天" onClick={() => navigate('/')}>
-          <span className="rail-mark">A</span>
+        <button type="button" className="rail-brand" title="stock-person-agent · 投研终端" aria-label="stock-person-agent 投研终端，返回今天" onClick={() => navigate('/')}>
+          <span className="rail-mark">S</span>
           <span className="rail-brand-text">
-            <span className="rail-name">AlphaDesk</span>
+            <span className="rail-name">stock-person-agent</span>
             <span className="rail-sub">投研终端</span>
           </span>
         </button>
         <nav className="rail-nav" aria-label="主导航">
-          {[...NAV, ...(isGuest ? [] : [ACTIVITY_NAV])].map((item) => (
+          {[...NAV, ACTIVITY_NAV].map((item) => (
             <button
               key={item.value}
               type="button"
@@ -147,39 +146,23 @@ export default function App() {
             </button>
           ))}
         </nav>
-        {!isGuest ? (
-          <div className="rail-foot">
-            <button
-              type="button"
-              className={'rail-item' + (onSettings ? ' on' : '')}
-              aria-current={onSettings ? 'page' : undefined}
-              onClick={() => navigate('/settings')}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
-                <circle cx="15" cy="7" r="2" />
-                <circle cx="9" cy="17" r="2" />
-              </svg>
-              <span>设置</span>
-            </button>
-          </div>
-        ) : null}
+        <div className="rail-foot">
+          <button
+            type="button"
+            className={'rail-item' + (onSettings ? ' on' : '')}
+            aria-current={onSettings ? 'page' : undefined}
+            onClick={() => navigate('/settings')}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+              <circle cx="15" cy="7" r="2" />
+              <circle cx="9" cy="17" r="2" />
+            </svg>
+            <span>设置</span>
+          </button>
+        </div>
       </aside>
       <main className="app-content">
-        {isGuest ? (
-          <div className="guest-bar">
-            <span className="guest-bar-tag">访客</span>
-            <span className="guest-bar-text">只读示例数据</span>
-            {quota ? (
-              <span className="guest-bar-quota">
-                AI 助理今日剩余 <b>{quota.remaining}</b> / {quota.daily_limit} 次
-              </span>
-            ) : null}
-            <button type="button" className="guest-bar-exit" onClick={() => void logout()}>
-              退出访客
-            </button>
-          </div>
-        ) : null}
         <Routes>
           <Route path="/" element={<TodoPage />} />
           <Route path="/notices" element={<NoticesPage />} />
@@ -192,6 +175,9 @@ export default function App() {
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <footer className="app-disclaimer" role="note">
+          本工具仅用于研究与教育，不构成投资建议，不提供证券投资咨询或代客理财服务，不自动下单。
+        </footer>
       </main>
       <AssistantDrawer />
     </div>

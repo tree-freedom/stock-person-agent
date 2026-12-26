@@ -1600,7 +1600,7 @@ def test_assistant_permission_endpoints_grant_list_revoke(desk: Desk) -> None:
 
 
 def test_assistant_with_permission_archives_on_demand(desk: Desk, monkeypatch) -> None:
-    """站长已允许「自动补建档」后：工具直接补建档并返回行情，不再出申请卡。"""
+    """已允许「自动补建档」后：工具直接补建档并返回行情，不再出申请卡。"""
     with desk.factory() as session:
         session.add(
             SecurityUniverse(

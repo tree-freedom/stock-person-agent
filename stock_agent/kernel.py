@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from stock_agent import industry_scan, kernel_tools
 from stock_agent.app_settings import research_effort, research_model
 from stock_agent.config import Settings, get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ActivityFeedback,
     AgentTask,
@@ -778,7 +779,7 @@ def wake(
         result: dict[str, Any] = {}
         next_minutes = settings.kernel_idle_minutes
         try:
-            if not settings.ark_api_key and active_client is None:
+            if not llm_configured(settings) and active_client is None:
                 raise RuntimeError("未配置模型密钥")
             if active_client is None:
                 from stock_agent.agent import ArkResearchClient

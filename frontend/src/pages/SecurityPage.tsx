@@ -34,7 +34,6 @@ import {
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { date, dateTime, pct, quoteClock, signedPct } from '../format'
 import { useQuotePolling } from '../hooks/useQuotePolling'
 import type { BriefData, Catalyst, CheckpointItem, ClaimItem, DocumentItem, FinancialsData, FrameworkCheck, FrameworkCheckItem, KlineData, Metric, MinuteData, PeerRow, PeersData, PositionItem, ReportDiffRow, ResearchReport, ResearchStatus, ReturnsData, RoleLens, RoleReview, Scenario, SecurityDetailData, StatsData, ThesisData, TrainingQuote } from '../types'
@@ -903,7 +902,6 @@ function ThesisPanel({
   onChanged: () => void
 }) {
   const [busy, setBusy] = useState<number | null>(null)
-  const { isGuest } = useAuth()
 
   const summary = thesis.summary
   const settled = (summary?.confirmed ?? 0) + (summary?.broken ?? 0)
@@ -1059,7 +1057,7 @@ function ThesisPanel({
         rowKey="id"
         size="small"
         tableLayout="fixed"
-        columns={isGuest ? checkpointColumns.filter((col) => col.key !== 'action') : checkpointColumns}
+        columns={checkpointColumns}
         dataSource={thesis.checkpoints.filter((row) => row.status !== 'superseded')}
         pagination={{ pageSize: 5, showSizeChanger: false }}
         scroll={{ x: 764 }}
@@ -1076,7 +1074,6 @@ export default function SecurityPage() {
   const [searchParams] = useSearchParams()
   const tabParam = searchParams.get('tab')
   const sectionParam = searchParams.get('section')
-  const { isGuest } = useAuth()
   // 页头「返回」回上一页；直接打开 / 刷新进入（无站内历史）时兜底回今天
   const goBack = () => {
     if (location.key === 'default') {
@@ -1374,27 +1371,23 @@ export default function SecurityPage() {
           <Button type="text" icon={<ArrowLeftOutlined />} onClick={goBack} className="back-button">返回</Button>
           <Space size={8}>
             <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadProgress(); void loadPositions(); setRefreshTick((value) => value + 1) }}>刷新</Button>
-            {!isGuest ? (
-              <>
-                <Button loading={watchBusy} onClick={() => void toggleWatch()}>{data.watchlist ? '移出自选' : '加自选'}</Button>
-                <Button onClick={() => setTriggerOpen(true)}>设提醒</Button>
-                <Button
-                  onClick={() =>
-                    navigate(
-                      '/trade?market=' + security.market +
-                      '&code=' + security.code +
-                      '&name=' + encodeURIComponent(security.name) +
-                      '&side=buy',
-                    )
-                  }
-                >
-                  模拟交易
-                </Button>
-                <Button icon={<EditOutlined />} onClick={() => setRecording(true)}>记录交易</Button>
-                {modelReady === true ? (
-                  <Button type="primary" icon={<FileTextOutlined />} loading={researching || running} disabled={running} onClick={research}>{running ? '研究进行中…' : report ? '更新深度研究' : '开始首次研究'}</Button>
-                ) : null}
-              </>
+            <Button loading={watchBusy} onClick={() => void toggleWatch()}>{data.watchlist ? '移出自选' : '加自选'}</Button>
+            <Button onClick={() => setTriggerOpen(true)}>设提醒</Button>
+            <Button
+              onClick={() =>
+                navigate(
+                  '/trade?market=' + security.market +
+                  '&code=' + security.code +
+                  '&name=' + encodeURIComponent(security.name) +
+                  '&side=buy',
+                )
+              }
+            >
+              模拟交易
+            </Button>
+            <Button icon={<EditOutlined />} onClick={() => setRecording(true)}>记录交易</Button>
+            {modelReady === true ? (
+              <Button type="primary" icon={<FileTextOutlined />} loading={researching || running} disabled={running} onClick={research}>{running ? '研究进行中…' : report ? '更新深度研究' : '开始首次研究'}</Button>
             ) : null}
           </Space>
         </div>
@@ -1416,7 +1409,7 @@ export default function SecurityPage() {
       </div>
       {insightsReady ? <SecurityOutline nodes={outlineNodes} activeChild={researchTab} onPickChild={setResearchTab} resetKey={String(security.id)} /> : null}
       {/* 没配模型时不展示研究任务卡：免得一条旧失败记录把人往「去配模型」上引 */}
-      {!isGuest && progress && showRunCard && modelReady !== false ? (
+      {progress && showRunCard && modelReady !== false ? (
         <ResearchRunCard status={progress} elapsed={elapsed} onRetry={research} onCancel={cancelResearch} onOpenSettings={() => navigate('/settings?tab=model')} retrying={researching} cancelling={cancelling} />
       ) : null}
       <div className="security-quote-grid">
@@ -1627,6 +1620,10 @@ export default function SecurityPage() {
               },
             ]}
           />
+          <div className="report-disclaimer" role="note">
+            <strong>免责声明</strong>
+            <span>{(report.disclaimer || '').trim() || '本内容由 AI 基于公开资料整理，仅用于研究与教育，不构成投资建议。'}</span>
+          </div>
           {data.histories.length ? (
             <Collapse className="history-collapse" ghost expandIconPlacement="end" items={data.histories.map((item) => ({ key: item.id, label: '深度研究 v' + item.version + ' · ' + item.data_as_of, children: <Descriptions items={[{ key: 'model', label: '模型', children: item.model }, { key: 'time', label: '生成时间', children: dateTime(item.created_at) }]} /> }))} />
           ) : null}

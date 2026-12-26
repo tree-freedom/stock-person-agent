@@ -13,7 +13,7 @@ A 股 / 港股个人研究工作台：FastAPI 后端（`stock_agent/`）+ React 
 | 路径 | 是什么 |
 | --- | --- |
 | `stock_agent/` | 后端：`web.py` 路由、`database.py` 模型、`services.py` 业务、`sources/` 数据源、`evaluation/` 评测、`mcp/` |
-| `tests/` | pytest 回归；`conftest.py` 全局拦外网 + 默认 `AUTH_ENABLED=0` |
+| `tests/` | pytest 回归；`conftest.py` 全局拦外网，认证相关用例在 `tests/test_auth.py` 里 monkeypatch |
 | `frontend/` | 前端：`src/pages/`、`src/components/`、`api.ts`、`types.ts`、`styles.css`、`eslint.config.mjs` |
 | `docs/` | 机制与评测说明（个人偏好记忆机制、评测体系 / 技术规格 / 指标目录等） |
 | `DESIGN.md` | 界面设计规范（token / 版式 / 字号） |

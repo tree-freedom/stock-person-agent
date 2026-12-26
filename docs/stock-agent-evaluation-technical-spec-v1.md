@@ -1,7 +1,7 @@
-# 股票研究 Agent 评测技术规格 v1
+# stock-person-agent 评测技术规格 v1
 
 状态：可实施设计稿  
-上游设计：[股票研究 Agent 评测体系 v1](./stock-agent-evaluation-system-v1.md)  
+上游设计：[stock-person-agent 评测体系 v1](./stock-agent-evaluation-system-v1.md)  
 目标：把评测体系细化到领域对象、数据契约、判定算法、API、页面和实施切片
 
 ## 1. 关键架构决策

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Alert, Select, Typography, message } from 'antd'
 import { api } from '../api'
 import type { SettingsData } from '../types'
@@ -11,9 +11,16 @@ export default function ModelSettings() {
   const [settings, setSettings] = useState<SettingsData | null>(null)
   const [saving, setSaving] = useState(false)
 
-  useEffect(() => {
+  const refresh = useCallback(() => {
     api.settings().then(setSettings).catch(() => setSettings(null))
   }, [])
+
+  useEffect(() => {
+    void refresh()
+    // 连接中心存了 / 删了模型连接后重新拉设置，避免左列还显示旧的未配置/旧模型清单
+    window.addEventListener('sa-connections-changed', refresh)
+    return () => window.removeEventListener('sa-connections-changed', refresh)
+  }, [refresh])
 
   const change = async (
     payload: { research_model?: string; research_effort?: string },
@@ -35,7 +42,16 @@ export default function ModelSettings() {
     }
   }
 
-  if (!settings?.ark_configured) return <Alert type="warning" showIcon title="研究模型未配置" />
+  if (!settings?.ark_configured) {
+    return (
+      <Alert
+        type="warning"
+        showIcon
+        title="研究模型未配置"
+        description="在右侧「系统 → 连接」里配置模型服务（Base URL / API Key / 默认模型）；也可以用 ARK_API_KEY 环境变量。"
+      />
+    )
+  }
 
   return (
     <div className="settings-fields">

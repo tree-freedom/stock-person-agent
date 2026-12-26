@@ -14,6 +14,7 @@ from stock_agent.agent import ArkResearchClient
 from stock_agent.app_settings import research_effort, research_model
 from stock_agent.claims import build_claims, prior_claims
 from stock_agent.config import Settings
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     Alert,
     Analysis,
@@ -37,7 +38,7 @@ from stock_agent.models import (
     ResearchReport,
     SecurityCandidate,
 )
-from stock_agent.notifier import FeishuNotifier
+from stock_agent.notifier import build_notifier
 from stock_agent.observability import EventSink, emit_event
 from stock_agent.preferences import weekly_review_text
 from stock_agent.progress import NullProgress, ResearchCancelled, ResearchProgress
@@ -382,7 +383,7 @@ def run_deep_research(
     session.commit()
     tracker.advance("verify", "逐条核对页码引用")
     verify_report_evidence(report, documents, event_sink=event_sink)
-    if settings.multi_role_enabled and settings.ark_api_key:
+    if settings.multi_role_enabled and llm_configured(settings):
         tracker.advance("review", "技术派 / 基本面派 / 风控 并行出观点")
         try:
             report.role_review = client.multi_role_review(
@@ -507,9 +508,11 @@ def monitor_security(
     model = research_model(session, settings)
     effort = research_effort(session, settings)
     client = (
-        ArkResearchClient(settings, model=model, effort=effort) if settings.ark_api_key else None
+        ArkResearchClient(settings, model=model, effort=effort)
+        if llm_configured(settings)
+        else None
     )
-    notifier = FeishuNotifier(settings)
+    notifier = build_notifier(settings)
     alerts = 0
     # 待评估的文档 = 本轮新入库的 + 窗口内早已入库但从没评估过的。
     # 只看 created 的话，深研抢先收进来的公告永远轮不到评估（线上 302 份
@@ -637,7 +640,7 @@ def run_research_job(settings: Settings, security_id: int) -> None:
 
 
 def send_weekly_digest(settings: Settings) -> bool:
-    notifier = FeishuNotifier(settings)
+    notifier = build_notifier(settings)
     if not notifier.configured:
         return False
     session = SessionLocal()
@@ -654,6 +657,6 @@ def send_weekly_digest(settings: Settings) -> bool:
         review = weekly_review_text(session)
         if review:
             body = f"{body}\n\n【这一周收到的纠正】\n{review}"
-        return notifier.send("股票研究 Agent 周报", body, settings.app_base_url)
+        return notifier.send("stock-person-agent 周报", body, settings.app_base_url)
     finally:
         session.close()

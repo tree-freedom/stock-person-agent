@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from stock_agent import connections
 from stock_agent.config import Settings
 
 
@@ -144,7 +145,7 @@ class FeishuRegistrationManager:
             result = lark.register_app(
                 on_qr_code=on_qr_code,
                 on_status_change=on_status_change,
-                source="stock-research-agent",
+                source="stock-person-agent",
                 app_preset={
                     "name": "{user}的股票研究助手",
                     "desc": "跟踪 A 股与港股的公开披露、价值假设和事件催化",
@@ -168,6 +169,7 @@ class FeishuRegistrationManager:
 
 
 def integration_status(settings: Settings) -> dict[str, Any]:
+    webhook_url, _signing_secret = connections.feishu_webhook_config(settings)
     return FeishuCredentialStore(settings.feishu_credential_file).public_status(
-        webhook_configured=bool(settings.feishu_webhook_url)
+        webhook_configured=bool(webhook_url)
     )

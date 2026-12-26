@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import threading
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Generator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1354,9 +1351,6 @@ class AssistantConversation(Base):
     title: Mapped[str] = mapped_column(String(120), default="")
     # 提问时所在的个股页；后续追问沿用，切到别的个股页时跟着更新
     security_id: Mapped[int | None] = mapped_column(Integer, index=True)
-    # 访客归属：真实库里的历史对话为 NULL（站长只有一个人）；访客对话写示例库，
-    # 靠这个 user_id 隔开不同访客，互相看不到对方的对话。
-    user_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -1468,15 +1462,15 @@ class FrameworkSuggestionDismissal(Base):
 
 
 class AuthUser(Base):
-    """应用内账号：owner（站长本人）与 guest（访客）。"""
+    """应用内单账号登录：只为本项目自己的登录页保存一个账号。"""
 
     __tablename__ = "auth_users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    # owner 用 scrypt 哈希；guest 没有密码，留空
     password_hash: Mapped[str] = mapped_column(String(256), default="")
-    role: Mapped[str] = mapped_column(String(16), default="guest", index=True)
+    # 历史列：早期区分过 owner / guest，现在固定为 user，仅为兼容旧库保留
+    role: Mapped[str] = mapped_column(String(16), default="user", index=True)
     display_name: Mapped[str] = mapped_column(String(64), default="")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1492,23 +1486,6 @@ class AuthSession(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
-
-
-class AuthGuestUsage(Base):
-    """访客每日 AI 助理次数：按访客账号 + 北京时间日期计数，放真实库。"""
-
-    __tablename__ = "auth_guest_usage"
-    __table_args__ = (
-        UniqueConstraint("user_id", "usage_date", name="uq_guest_usage_user_date"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id"), index=True)
-    usage_date: Mapped[str] = mapped_column(String(10), index=True)
-    count: Mapped[int] = mapped_column(Integer, default=0)
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, onupdate=utcnow
-    )
 
 
 def _create_engine(url: str) -> Engine:
@@ -1542,81 +1519,12 @@ def _create_engine(url: str) -> Engine:
 
 settings = get_settings()
 engine = _create_engine(settings.database_url)
-_real_session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-
-# 每次请求默认落真实库；只有认证中间件确认是访客后，才在本请求上下文里切到示例库。
-# 后台线程不会继承请求上下文，默认 real，避免访客请求顺手把真实数据写坏。
-_DB_SCOPE: ContextVar[str] = ContextVar("stock_agent_db_scope", default="real")
-_demo_lock = threading.Lock()
-_demo_factory: sessionmaker | None = None
-
-
-def database_scope() -> str:
-    return _DB_SCOPE.get()
-
-
-def set_database_scope(scope: str) -> Any:
-    return _DB_SCOPE.set(scope)
-
-
-def reset_database_scope(token: Any) -> None:
-    _DB_SCOPE.reset(token)
-
-
-@contextmanager
-def use_database_scope(scope: str) -> Iterator[None]:
-    token = _DB_SCOPE.set(scope)
-    try:
-        yield
-    finally:
-        _DB_SCOPE.reset(token)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 def real_session_factory() -> sessionmaker:
-    """账号、会话、配额这些「谁是谁」的数据永远走真实库，不受示例库作用域影响。"""
-    return _real_session_factory
-
-
-def get_demo_session_factory() -> sessionmaker:
-    """懒加载访客示例库：建表 + 灌示例数据，只做一次。"""
-    global _demo_factory
-    if _demo_factory is not None:
-        return _demo_factory
-    with _demo_lock:
-        if _demo_factory is not None:
-            return _demo_factory
-        url = settings.resolved_demo_database_url()
-        demo_engine = _create_engine(url)
-        ensure_schema(bind=demo_engine)
-        from stock_agent import demo_seed
-
-        demo_seed.seed_demo(demo_engine)
-        _demo_factory = sessionmaker(
-            bind=demo_engine, autoflush=False, expire_on_commit=False
-        )
-        return _demo_factory
-
-
-class _SessionLocalProxy:
-    """按请求作用域选择真实库或示例库的 sessionmaker 代理。
-
-    项目里很多模块直接 `from stock_agent.database import SessionLocal` 后调用；
-    保持调用方一行不改，由这层代理按上下文分库。
-    """
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Session:
-        factory = (
-            get_demo_session_factory()
-            if _DB_SCOPE.get() == "demo"
-            else _real_session_factory
-        )
-        return factory(*args, **kwargs)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(_real_session_factory, name)
-
-
-SessionLocal = _SessionLocalProxy()
+    """登录账号与会话使用的 session 工厂（测试替换 database.SessionLocal 即可隔离）。"""
+    return SessionLocal
 
 
 def ensure_schema(bind: Engine | None = None) -> None:
@@ -1642,21 +1550,6 @@ def ensure_schema(bind: Engine | None = None) -> None:
         with target.begin() as connection:
             for name, ddl in missing:
                 connection.execute(text(f"ALTER TABLE trades ADD COLUMN {name} {ddl}"))
-    # AI 助理对话加访客归属（老库没有 user_id 列，建表不会自动补）
-    conversation_columns = {
-        column["name"] for column in inspect(target).get_columns("assistant_conversations")
-    }
-    with target.begin() as connection:
-        if "user_id" not in conversation_columns:
-            connection.execute(
-                text("ALTER TABLE assistant_conversations ADD COLUMN user_id INTEGER")
-            )
-        connection.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_assistant_conversations_user_id "
-                "ON assistant_conversations (user_id)"
-            )
-        )
     # 训练规则加来源列：老库里的规则都是模拟训练场生成的，默认 sim
     rule_columns = {
         column["name"] for column in inspect(target).get_columns("training_rules")

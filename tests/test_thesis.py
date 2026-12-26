@@ -877,7 +877,7 @@ def _patch_notifier(monkeypatch, *, configured: bool = True, ok: bool = True):
             sent.append((title, body, link))
             return ok
 
-    monkeypatch.setattr(thesis_module, "FeishuNotifier", _Notifier)
+    monkeypatch.setattr(thesis_module, "build_notifier", _Notifier)
     return sent
 
 

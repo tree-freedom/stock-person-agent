@@ -515,7 +515,7 @@ def test_price_trigger_fires_event_and_is_sent_after_webhook_configured(
     assert flow.client.get("/api/triggers").json()["events"][0]["sent"] is False
 
     # 配好 webhook：同一批事件必须被消费掉
-    monkeypatch.setattr(triggers, "FeishuNotifier", FakeNotifier)
+    monkeypatch.setattr(triggers, "build_notifier", FakeNotifier)
     assert flow.client.post("/api/notify-dispatch").status_code == 200
     assert flow.client.get("/api/triggers").json()["events"][0]["sent"] is True
     assert flow.client.get("/api/dashboard").json()["metrics"]["pending_notification_count"] == 0

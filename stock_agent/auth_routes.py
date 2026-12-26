@@ -1,16 +1,80 @@
-"""账号相关的 HTTP 入口：站长登录、访客一键体验、退出与当前身份。"""
+"""登录相关的 HTTP 入口：账号密码登录、退出与当前身份。"""
 
 from __future__ import annotations
 
+import threading
+import time
+from collections import deque
+
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from stock_agent import auth
-from stock_agent.config import Settings, get_settings
+from stock_agent.config import get_settings
 from stock_agent.database import real_session_factory
 
 router = APIRouter()
+
+# 同一个来源 IP 在窗口期内最多允许连续失败这么多次，超过后返回 429。
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_SECONDS = 300
+# 防止被大量来源刷爆内存：超过这个数量的来源只保留最近活跃的。
+_MAX_TRACKED_CLIENTS = 1000
+
+_login_failures: dict[str, deque[float]] = {}
+_login_lock = threading.Lock()
+
+
+def reset_login_rate_limit() -> None:
+    """清空登录失败计数；测试用，也方便运维在特殊情况下复位。"""
+    with _login_lock:
+        _login_failures.clear()
+
+
+def _client_key(request: Request) -> str:
+    client = request.client
+    return client.host if client and client.host else "unknown"
+
+
+def _prune(bucket: deque[float], now: float) -> None:
+    while bucket and now - bucket[0] >= LOGIN_WINDOW_SECONDS:
+        bucket.popleft()
+
+
+def login_retry_after(key: str, now: float | None = None) -> int:
+    """还需等多少秒才能再试；未触发限流返回 0。"""
+    now = time.monotonic() if now is None else now
+    with _login_lock:
+        bucket = _login_failures.get(key)
+        if not bucket:
+            return 0
+        _prune(bucket, now)
+        if not bucket:
+            _login_failures.pop(key, None)
+            return 0
+        if len(bucket) < LOGIN_MAX_FAILURES:
+            return 0
+        return max(1, int(LOGIN_WINDOW_SECONDS - (now - bucket[0])))
+
+
+def _record_login_failure(key: str) -> None:
+    now = time.monotonic()
+    with _login_lock:
+        bucket = _login_failures.get(key)
+        if bucket is None:
+            if len(_login_failures) >= _MAX_TRACKED_CLIENTS:
+                oldest = next(iter(_login_failures))
+                _login_failures.pop(oldest, None)
+            bucket = deque()
+            _login_failures[key] = bucket
+        _prune(bucket, now)
+        bucket.append(now)
+
+
+def _clear_login_failures(key: str) -> None:
+    with _login_lock:
+        _login_failures.pop(key, None)
 
 
 class LoginIn(BaseModel):
@@ -22,96 +86,28 @@ def _cookie_token(request: Request) -> str | None:
     return request.cookies.get(auth.COOKIE_NAME)
 
 
-def _current(request: Request) -> auth.AuthContext | None:
-    try:
-        return auth.resolve_session(_cookie_token(request))
-    except auth.AuthUnavailable as exc:
-        raise HTTPException(503, "服务繁忙，请稍后重试") from exc
-
-
-def _resume_guest(
-    request: Request, settings: Settings
-) -> tuple[str, auth.AuthContext] | None:
-    try:
-        return auth.resume_guest_session(
-            request.cookies.get(auth.GUEST_COOKIE_NAME), settings
-        )
-    except auth.AuthUnavailable as exc:
-        raise HTTPException(503, "服务繁忙，请稍后重试") from exc
-
-
 @router.post("/api/auth/login")
-def login(payload: LoginIn) -> JSONResponse:
+def login(payload: LoginIn, request: Request) -> JSONResponse:
     settings = get_settings()
     if not auth.auth_enabled():
         raise HTTPException(400, "当前未启用登录")
-    ctx = auth.authenticate_owner(payload.username, payload.password)
+    key = _client_key(request)
+    retry_after = login_retry_after(key)
+    if retry_after:
+        return JSONResponse(
+            {"detail": "登录尝试过于频繁，请稍后再试"},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+    ctx = auth.authenticate_user(payload.username, payload.password)
     if ctx is None:
+        _record_login_failure(key)
         raise HTTPException(401, "账号或密码不对")
+    _clear_login_failures(key)
     with real_session_factory()() as db:
         token = auth.create_session(db, ctx.id, settings.auth_session_days)
-    response = JSONResponse(auth.me_payload(ctx, settings))
-    auth.set_session_cookie(
-        response, token, settings, days=settings.auth_session_days
-    )
-    return response
-
-
-@router.post("/api/auth/guest")
-def guest_login(request: Request) -> JSONResponse:
-    """登录页的「访客体验」：有合法访客会话就复用，否则领一个新访客号。"""
-    settings = get_settings()
-    if not auth.auth_enabled():
-        return JSONResponse(auth.me_payload(None, settings))
-    existing = _current(request)
-    if existing is not None and existing.is_guest:
-        return JSONResponse(auth.me_payload(existing, settings))
-    resumed = _resume_guest(request, settings)
-    if resumed is not None:
-        token, ctx = resumed
-        response = JSONResponse(auth.me_payload(ctx, settings))
-        auth.set_session_cookie(
-            response, token, settings, days=settings.guest_session_days
-        )
-        return response
-    token, ctx = auth.start_guest_session(settings)
-    response = JSONResponse(auth.me_payload(ctx, settings))
-    auth.set_session_cookie(
-        response, token, settings, days=settings.guest_session_days
-    )
-    auth.set_guest_cookie(
-        response, ctx.username, settings, days=settings.guest_session_days
-    )
-    return response
-
-
-@router.get("/guest")
-def guest_entry(request: Request) -> RedirectResponse:
-    """主页「访客体验」直达入口：设好访客 cookie 后 302 进应用。"""
-    settings = get_settings()
-    base = auth.cookie_path(settings)
-    target = "/" if base == "/" else base + "/"
-    if not auth.auth_enabled():
-        return RedirectResponse(target, status_code=302)
-    existing = _current(request)
-    if existing is not None and existing.is_guest:
-        return RedirectResponse(target, status_code=302)
-    resumed = _resume_guest(request, settings)
-    if resumed is not None:
-        token, _ = resumed
-        response = RedirectResponse(target, status_code=302)
-        auth.set_session_cookie(
-            response, token, settings, days=settings.guest_session_days
-        )
-        return response
-    token, ctx = auth.start_guest_session(settings)
-    response = RedirectResponse(target, status_code=302)
-    auth.set_session_cookie(
-        response, token, settings, days=settings.guest_session_days
-    )
-    auth.set_guest_cookie(
-        response, ctx.username, settings, days=settings.guest_session_days
-    )
+    response = JSONResponse(auth.me_payload(ctx))
+    auth.set_session_cookie(response, token, settings, days=settings.auth_session_days)
     return response
 
 
@@ -126,7 +122,6 @@ def logout(request: Request) -> JSONResponse:
 
 @router.get("/api/auth/me")
 def me() -> dict:
-    settings = get_settings()
     if not auth.auth_enabled():
-        return auth.me_payload(None, settings)
-    return auth.me_payload(auth.current_user(), settings)
+        return auth.me_payload(None)
+    return auth.me_payload(auth.current_user())

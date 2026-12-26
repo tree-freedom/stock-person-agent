@@ -1,0 +1,47 @@
+name: 问题反馈
+description: 报告可以复现的 bug 或异常行为
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索已有 issue，并**不要粘贴任何 API Key、token、cookie、账号密码或真实持仓 / 交易数据**。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 简述现象和报错信息
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 操作系统、Python / Node 版本、部署方式（本机 / Docker / 反向代理）
+      placeholder: macOS 15 / Python 3.12 / 本机 python app.py
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请先脱敏，去掉密钥、路径中的用户名等敏感信息
+      render: shell
+    validations:
+      required: false

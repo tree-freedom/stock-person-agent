@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent import repository
 from stock_agent.config import Settings, get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     AgentBlocker,
@@ -519,7 +520,7 @@ def refresh_today_feed(
             "items": list_today_items(db),
         }
     try:
-        if client is None and not settings.ark_api_key:
+        if client is None and not llm_configured(settings):
             return {
                 "updated": False,
                 "skipped": "no-key",

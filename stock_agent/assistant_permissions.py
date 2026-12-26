@@ -1,7 +1,6 @@
-"""AI 助理的可申请权限：助理主动申请 → 站长点允许 → 长期有效。
+"""AI 助理的可申请权限：助理主动申请 → 你点允许 → 长期有效。
 
 存 `app_settings`：一个权限一行，key 前缀 `assistant_perm:`，value 是授权时间（ISO）。
-不改 DB schema；访客示例库与真实库天然隔离，且 `/api/assistant/permissions` 对访客 403。
 """
 
 from __future__ import annotations

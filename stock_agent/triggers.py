@@ -17,11 +17,10 @@ from stock_agent.database import (
     PriceTrigger,
     Security,
     SessionLocal,
-    database_scope,
     utcnow,
 )
 from stock_agent.models import ResearchReport, SecurityCandidate
-from stock_agent.notifier import FeishuNotifier
+from stock_agent.notifier import build_notifier
 from stock_agent.repository import (
     create_trigger_event,
     find_trigger_by_source,
@@ -35,7 +34,7 @@ from stock_agent.sources.market import fetch_quote
 logger = logging.getLogger(__name__)
 
 class _LiveQuoteBucket:
-    """某个库引擎下的提醒实时价缓存：值 + 按（库作用域, 股票集合）分的锁。"""
+    """某个库引擎下的提醒实时价缓存：值 + 按股票集合分的锁。"""
 
     __slots__ = ("values", "locks")
 
@@ -45,7 +44,7 @@ class _LiveQuoteBucket:
 
 
 # 提醒列表展示用的实时价缓存：按库引擎分桶（引擎释放即回收），桶内再按
-# （库作用域, 股票集合）区分，真实库与访客示例库不串，测试各自的新库也不会互相污染。
+# 股票集合区分，测试各自的新库也不会互相污染。
 _LIVE_QUOTES_CACHE: WeakKeyDictionary[object, _LiveQuoteBucket] = WeakKeyDictionary()
 _LIVE_QUOTES_GUARD = threading.Lock()
 LIVE_QUOTES_TTL_SECONDS = 60
@@ -99,11 +98,10 @@ def live_trigger_quotes(
     if not securities:
         return {}
 
-    scope = database_scope()
     ids = ",".join(str(security_id) for security_id in sorted(securities))
     bind = session.get_bind()
     engine = getattr(bind, "engine", bind)
-    cache_key = f"{scope}:{ids}"
+    cache_key = ids
     with _LIVE_QUOTES_GUARD:
         bucket = _LIVE_QUOTES_CACHE.get(engine)
         if bucket is None:
@@ -312,14 +310,14 @@ def dispatch_notifications(settings: Settings) -> str:
     details: list[str] = []
     try:
         events = list_unsent_trigger_events(session)
-        notifier = FeishuNotifier(settings)
+        notifier = build_notifier(settings)
         if not events:
             run.status = "success"
             run.detail = "没有待发送事件。"
             return run.detail
         if not notifier.configured:
             run.status = "success"
-            run.detail = f"飞书未配置，{len(events)} 条事件等待发送。"
+            run.detail = f"通知渠道未配置，{len(events)} 条事件等待发送。"
             return run.detail
         for event in events:
             try:
@@ -332,7 +330,7 @@ def dispatch_notifications(settings: Settings) -> str:
                     event.sent = True
                     sent += 1
                 else:
-                    details.append(f"事件 {event.id}: 飞书返回未发送")
+                    details.append(f"事件 {event.id}: 通知未发送")
             except Exception as exc:
                 details.append(f"事件 {event.id}: {exc}")
         run.status = "success" if not details else "failed"

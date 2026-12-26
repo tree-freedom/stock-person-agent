@@ -289,7 +289,7 @@ def test_scan_writes_alert_sends_one_and_pending() -> None:
 
         monkey = pytest.MonkeyPatch()
         monkey.setattr(signals, "SessionLocal", factory)
-        monkey.setattr(signals, "FeishuNotifier", _Notifier)
+        monkey.setattr(signals, "build_notifier", _Notifier)
         try:
             detail = scan_valuation_signals(Settings())
         finally:
@@ -345,7 +345,7 @@ def test_push_and_todo_point_at_the_same_signal() -> None:
 
         monkey = pytest.MonkeyPatch()
         monkey.setattr(signals, "SessionLocal", factory)
-        monkey.setattr(signals, "FeishuNotifier", _Notifier)
+        monkey.setattr(signals, "build_notifier", _Notifier)
         try:
             scan_valuation_signals(Settings())
         finally:
@@ -367,7 +367,7 @@ def test_web_endpoints() -> None:
         monkey = pytest.MonkeyPatch()
         # 扫描要打在测试库上，而且不能真的发飞书
         monkey.setattr(signals, "SessionLocal", factory)
-        monkey.setattr(signals, "FeishuNotifier", _FakeNotifier)
+        monkey.setattr(signals, "build_notifier", _FakeNotifier)
         try:
             client = TestClient(web.app)
             pending = client.get("/api/signals/pending")

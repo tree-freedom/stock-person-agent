@@ -9,6 +9,7 @@ from typing import Any, TypeVar
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 from pydantic import BaseModel, ValidationError
 
+from stock_agent import connections
 from stock_agent.config import Settings
 from stock_agent.models import (
     CandidateNote,
@@ -69,14 +70,15 @@ class ArkResearchClient:
         # 推理等级：空串不传参数，交给网关默认
         effort: str = "",
     ) -> None:
-        if not settings.ark_api_key:
-            raise ValueError("尚未配置 ARK_API_KEY")
-        self.model = (model or "").strip() or settings.ark_model
+        llm = connections.llm_config(settings)
+        if not llm.api_key:
+            raise ValueError("尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY）")
+        self.model = (model or "").strip() or llm.model
         self.effort = (effort or "").strip().lower()
         self.timeout_seconds = settings.llm_timeout_seconds
         self.client = OpenAI(
-            api_key=settings.ark_api_key,
-            base_url=settings.ark_base_url,
+            api_key=llm.api_key,
+            base_url=llm.base_url,
             timeout=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
         )

@@ -6,7 +6,7 @@
   当前到价提醒与待处理到价事件（list_triggers）、判断点清单（list_checkpoints）；
 - propose_price_trigger 只校验参数并生成「待确认的建议卡」，真正创建由用户在前端
   点确认后走既有 POST /api/triggers（create_manual_trigger）。
-- 写操作都需要站长在权限申请卡上点「允许，长期有效」（存 app_settings，按权限种类
+- 写操作都需要你在权限申请卡上点「允许，长期有效」（存 app_settings，按权限种类
   长期有效）：auto_archive_security（自动补建档）、add_watchlist（加入自选）、
   manage_watchlist（移出自选 / 改理由）、start_research（发起研究）、
   manage_research（停止研究）、manage_triggers（到价提醒暂停 / 恢复 / 删除 / 事件处理）、
@@ -35,6 +35,7 @@ from stock_agent import (
     repository,
     todo_feedback,
 )
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     AgentBlocker,
@@ -1060,8 +1061,13 @@ def _start_research(db: Session, args: dict[str, Any], settings: Any) -> dict[st
                 return {"error": "没找到这只已建档的股票；从标的池补建档失败"}
         if security is None:
             return _missing_error(db, args)
-    if settings is None or not getattr(settings, "ark_api_key", ""):
-        return {"error": "还没配置研究模型（ARK_API_KEY），先去设置页配好再发起研究"}
+    if settings is None or not llm_configured(settings):
+        return {
+            "error": (
+                "还没配置研究模型（在设置 → 连接里配置，或设置 ARK_API_KEY），"
+                "先去配好再发起研究"
+            )
+        }
     current = read_status(db, security.id)
     if current.get("running"):
         return {

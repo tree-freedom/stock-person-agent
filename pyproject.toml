@@ -1,13 +1,26 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "stock-research-agent"
+name = "stock-person-agent"
 version = "0.1.0"
 description = "Evidence-first A-share and Hong Kong stock research workbench"
-license = { text = "MIT" }
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+authors = [{ name = "stock-person-agent contributors" }]
+keywords = ["stock", "research", "a-share", "hong-kong", "fastapi", "react"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: End Users/Desktop",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = [
   "akshare>=1.20.46,<1.22",
   "apscheduler>=3.10.4,<4",
@@ -31,6 +44,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3.0", "ruff>=0.9.0"]
+
+[project.urls]
+Homepage = "https://github.com/tree-freedom/stock-person-agent"
+Repository = "https://github.com/tree-freedom/stock-person-agent"
+Issues = "https://github.com/tree-freedom/stock-person-agent/issues"
 
 [tool.setuptools.packages.find]
 include = ["stock_agent*"]

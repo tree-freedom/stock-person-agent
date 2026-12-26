@@ -38,6 +38,10 @@ class Settings:
     feishu_credential_file: Path = Path(
         os.getenv("FEISHU_CREDENTIAL_FILE", "./data/feishu_credentials.json")
     )
+    # 连接中心（通知渠道 / 模型服务 / iFinD）的本地配置，里含密钥，0600 保存
+    connections_file: Path = Path(
+        os.getenv("CONNECTIONS_FILE", str(document_dir.parent / "connections.json"))
+    )
     enable_scheduler: bool = _bool("ENABLE_SCHEDULER", True)
     # 常驻智能体内核：总开关、每日唤醒预算、单轮工具轮数 / 排任务上限、唤醒间隔
     enable_kernel: bool = _bool("ENABLE_KERNEL", True)
@@ -56,21 +60,12 @@ class Settings:
     undervalued_threshold_pct: float = float(os.getenv("UNDERVALUED_THRESHOLD_PCT", "20"))
     multi_role_enabled: bool = _bool("MULTI_ROLE_ENABLED", True)
 
-    # 应用内账号与访客示例模式。
-    # 站点对外公开后由应用自己登录；默认开启，避免忘了配环境变量导致裸奔。
-    auth_enabled: bool = _bool("AUTH_ENABLED", True)
-    auth_owner_username: str = os.getenv("AUTH_OWNER_USERNAME", "")
-    auth_owner_password: str = os.getenv("AUTH_OWNER_PASSWORD", "")
-    auth_owner_display_name: str = os.getenv("AUTH_OWNER_DISPLAY_NAME", "站长")
+    # 单账号登录：本机自用默认关闭；公网部署时设 AUTH_ENABLED=true 并配置账号密码。
+    # 兼容旧变量名 AUTH_OWNER_USERNAME / AUTH_OWNER_PASSWORD。
+    auth_enabled: bool = _bool("AUTH_ENABLED", False)
+    auth_username: str = os.getenv("AUTH_USERNAME") or os.getenv("AUTH_OWNER_USERNAME", "")
+    auth_password: str = os.getenv("AUTH_PASSWORD") or os.getenv("AUTH_OWNER_PASSWORD", "")
     auth_session_days: int = int(os.getenv("AUTH_SESSION_DAYS", "30"))
-    guest_session_days: int = int(os.getenv("GUEST_SESSION_DAYS", "7"))
-    guest_assistant_daily_limit: int = int(os.getenv("GUEST_ASSISTANT_DAILY_LIMIT", "3"))
-    # 访客可清 cookie 重新领访客号，给一个全局日上限兜底，防脚本刷模型费用
-    guest_assistant_global_daily_limit: int = int(
-        os.getenv("GUEST_ASSISTANT_GLOBAL_DAILY_LIMIT", "80")
-    )
-    # 访客只读独立示例库；留空时自动落在真实 SQLite 库同目录的 *_demo.db
-    demo_database_url: str = os.getenv("DEMO_DATABASE_URL", "")
 
     # 外部密钥库服务（MCP）：从这里读取上游数据源凭据，不把 key 落在 .env 里。
     # 不配置 KB_MCP_URL 时不启用；令牌放 KB_MCP_TOKEN 或 KB_MCP_TOKEN_FILE 指向的文件。
@@ -90,17 +85,6 @@ class Settings:
         os.getenv("IFIND_STATE_DIR", str(document_dir.parent / "ifind"))
     )
 
-    def resolved_demo_database_url(self) -> str:
-        """访客示例库地址：显式配置优先；否则与真实 SQLite 库同目录、不同文件。"""
-        if self.demo_database_url:
-            return self.demo_database_url
-        url = self.database_url
-        if not url.startswith("sqlite"):
-            raise RuntimeError("非 SQLite 真实库必须显式配置 DEMO_DATABASE_URL")
-        base, sep, query = url.partition("?")
-        stem = base[:-3] if base.endswith(".db") else base
-        return f"{stem}_demo.db{sep}{query}"
-
     @staticmethod
     def _sqlite_parent(url: str) -> Path | None:
         if not url.startswith("sqlite:///"):
@@ -114,17 +98,11 @@ class Settings:
     def ensure_directories(self) -> None:
         self.document_dir.mkdir(parents=True, exist_ok=True)
         self.feishu_credential_file.parent.mkdir(parents=True, exist_ok=True)
+        self.connections_file.parent.mkdir(parents=True, exist_ok=True)
         self.ifind_state_dir.mkdir(parents=True, exist_ok=True)
         real_sqlite = self._sqlite_parent(self.database_url)
         if real_sqlite is not None:
             real_sqlite.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            demo_url = self.resolved_demo_database_url()
-        except RuntimeError:
-            demo_url = ""
-        demo_sqlite = self._sqlite_parent(demo_url)
-        if demo_sqlite is not None:
-            demo_sqlite.parent.mkdir(parents=True, exist_ok=True)
 
 
 @lru_cache

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Button, Skeleton, message } from 'antd'
 import { api } from '../api'
-import { useAuth } from '../auth'
 import { date, pct, signedPct } from '../format'
 import type {
   FrameworkInsight,
@@ -79,7 +78,6 @@ interface Said {
  */
 export default function ReviewPage() {
   const navigate = useNavigate()
-  const { isGuest } = useAuth()
   const [echo, setEcho] = useState<SentinelEchoSummary | null>(null)
   const [profile, setProfile] = useState<PreferenceProfile | null>(null)
   const [insight, setInsight] = useState<FrameworkInsight | null>(null)
@@ -257,21 +255,19 @@ export default function ReviewPage() {
         {said ? (
           <>
             <div className="review-quote">「{said.quote}」</div>
-            {!isGuest ? (
-              <div className="review-acts">
-                <button type="button" className="review-act" disabled={busy} onClick={confirmSaid}>
-                  作数
-                </button>
-                <button
-                  type="button"
-                  className="review-act primary"
-                  disabled={busy}
-                  onClick={() => void dropSaid()}
-                >
-                  改掉
-                </button>
-              </div>
-            ) : null}
+            <div className="review-acts">
+              <button type="button" className="review-act" disabled={busy} onClick={confirmSaid}>
+                作数
+              </button>
+              <button
+                type="button"
+                className="review-act primary"
+                disabled={busy}
+                onClick={() => void dropSaid()}
+              >
+                改掉
+              </button>
+            </div>
           </>
         ) : (
           <div className="review-quote">{note ? '最近说的都确认过了' : '还没说过什么'}</div>
@@ -357,11 +353,9 @@ export default function ReviewPage() {
         <section className="review-row review-real">
           <div className="review-kick">
             <span>实盘 · 复盘助手</span>
-            {!isGuest ? (
-              <Button size="small" loading={drafting} onClick={() => void draftRules()}>
-                {pendingRules.length ? '重新生成' : '生成草案'}
-              </Button>
-            ) : null}
+            <Button size="small" loading={drafting} onClick={() => void draftRules()}>
+              {pendingRules.length ? '重新生成' : '生成草案'}
+            </Button>
           </div>
           {draftNote ? (
             <div className="review-real-note">
@@ -387,16 +381,14 @@ export default function ReviewPage() {
                       {item.evidence?.length ? ` · 依据：${item.evidence.join('；')}` : ''}
                     </span>
                   </div>
-                  {!isGuest ? (
-                    <div className="review-real-rule-acts">
-                      <button type="button" className="my-act primary" disabled={ruleBusy} onClick={() => void adoptRule(item)}>
-                        采纳
-                      </button>
-                      <button type="button" className="my-act" disabled={ruleBusy} onClick={() => void dismissRule(item)}>
-                        不要
-                      </button>
-                    </div>
-                  ) : null}
+                  <div className="review-real-rule-acts">
+                    <button type="button" className="my-act primary" disabled={ruleBusy} onClick={() => void adoptRule(item)}>
+                      采纳
+                    </button>
+                    <button type="button" className="my-act" disabled={ruleBusy} onClick={() => void dismissRule(item)}>
+                      不要
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -416,7 +408,7 @@ export default function ReviewPage() {
                         : '偏好规则 · 已进记忆与初判上下文'}
                     </span>
                   </div>
-                  {!isGuest && item.target === 'preference' ? (
+                  {item.target === 'preference' ? (
                     <div className="review-real-rule-acts">
                       <button type="button" className="my-act" disabled={ruleBusy} onClick={() => void dismissRule(item)}>
                         停用

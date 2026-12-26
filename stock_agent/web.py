@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import pandas as pd
-from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -23,10 +23,12 @@ from stock_agent import (
     assistant_permissions,
     auth,
     auth_routes,
+    connections,
     framework,
     framework_events,
     framework_insight,
     framework_review,
+    http_security,
     kernel,
     plans,
     style,
@@ -53,6 +55,7 @@ from stock_agent.claims import (
     update_claim,
 )
 from stock_agent.config import get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.criteria import (
     FEEDBACK_REASONS,
     CriterionError,
@@ -360,8 +363,7 @@ class CheckpointUpdate(BaseModel):
 async def lifespan(_: FastAPI):
     init_db()
     if settings.auth_enabled:
-        auth.bootstrap_owner(settings)
-        auth.warm_demo_database()
+        auth.bootstrap_user(settings)
     # 后台线程随进程一起死，重启后残留的 running 永远不会自己结束，先清掉
     interrupted = mark_interrupted()
     if interrupted:
@@ -400,8 +402,10 @@ async def lifespan(_: FastAPI):
         scheduler.shutdown(wait=False)
 
 
-app = FastAPI(title="股票研究 Agent API", lifespan=lifespan)
+app = FastAPI(title="stock-person-agent API", lifespan=lifespan)
 app.add_middleware(auth.AuthMiddleware)
+# 后加的中间件包在最外层，401/静态资源响应也能带上安全头
+app.add_middleware(http_security.SecurityHeadersMiddleware)
 app.include_router(auth_routes.router)
 
 
@@ -679,13 +683,11 @@ def dashboard(db: DbSession):
     active_plans = plans.list_plans(db)
     open_blockers = plans.list_open_blockers(db)
     today_items = today_feed.list_today_items(db)
-    guest_mode = auth.is_guest()
     return {
         "status": {
-            "ark_configured": bool(settings.ark_api_key),
-            # 访客不暴露站长接了哪些外部集成 / 调度配置
-            "feishu_configured": False if guest_mode else FeishuNotifier(settings).configured,
-            "scheduler_enabled": False if guest_mode else settings.enable_scheduler,
+            "ark_configured": llm_configured(settings),
+            "feishu_configured": FeishuNotifier(settings).configured,
+            "scheduler_enabled": settings.enable_scheduler,
         },
         # 放在这里而不是 /api/settings：那份要走网关拿模型清单（6 秒超时），
         # 首页等不起。阈值只是本地配置，直接给。
@@ -1833,7 +1835,7 @@ def preferences_document_refresh(db: DbSession):
         raise HTTPException(502, str(exc)) from exc
     skipped = str(result.get("skipped") or "")
     if skipped == "no-key":
-        raise HTTPException(409, "还没配置研究模型：到设置里配好模型密钥后再整理记忆")
+        raise HTTPException(409, "还没配置研究模型：到设置 → 连接里配好模型服务后再整理记忆")
     if skipped == "busy":
         raise HTTPException(409, "正在整理记忆，请稍等")
     if skipped == "conflict":
@@ -2569,7 +2571,7 @@ def refresh_plans_now(db: DbSession):
         raise HTTPException(502, str(exc)) from exc
     skipped = str(result.get("skipped") or "")
     if skipped == "no-key":
-        raise HTTPException(409, "还没配置研究模型：到设置里配好模型密钥后再生成计划")
+        raise HTTPException(409, "还没配置研究模型：到设置 → 连接里配好模型服务后再生成计划")
     if skipped == "busy":
         raise HTTPException(409, "正在生成计划，请稍等")
     return result
@@ -2589,7 +2591,7 @@ def refresh_today_now(db: DbSession):
         raise HTTPException(502, str(exc)) from exc
     skipped = str(result.get("skipped") or "")
     if skipped == "no-key":
-        raise HTTPException(409, "还没配置研究模型：到设置里配好模型密钥后再生成今日推荐")
+        raise HTTPException(409, "还没配置研究模型：到设置 → 连接里配好模型服务后再生成今日推荐")
     if skipped == "busy":
         raise HTTPException(409, "正在生成今日推荐，请稍等")
     return result
@@ -2730,12 +2732,12 @@ def notify_dispatch(tasks: BackgroundTasks):
 def test_feishu():
     try:
         sent = FeishuNotifier(settings).send(
-            "股票研究 Agent 测试",
+            "stock-person-agent 测试",
             "飞书通知连接成功。后续重要公告和周报会发送到这里。",
             settings.app_base_url,
         )
         if not sent:
-            raise ValueError("尚未配置 FEISHU_WEBHOOK_URL")
+            raise ValueError("尚未配置飞书：请扫码连接或填写 Webhook 地址")
         return {"ok": True}
     except Exception as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -2801,7 +2803,7 @@ def read_settings(db: DbSession) -> dict:
         "research_model": current,
         "env_default_model": settings.ark_model,
         "models": models if current in models else [current, *models],
-        "ark_configured": bool(settings.ark_api_key),
+        "ark_configured": llm_configured(settings),
         "research_effort": research_effort(db, settings),
         "efforts": ["", *EFFORT_LEVELS],
         "undervalued_threshold_pct": settings.undervalued_threshold_pct,
@@ -2850,9 +2852,26 @@ def read_backup():
 def ifind_status() -> dict:
     """iFinD（同花顺）接入状态：钥匙取到了没有、今天还能调多少次。
 
-    只回状态，不回密钥本身。每读一次密钥库会记一条审计，所以这口别被人轮询。
+    只回状态，不回密钥本身。读一次密钥库会记一条审计，所以这口别被人轮询；
+    连接中心里直接填了令牌时不走密钥库，也不会有审计记录。
     """
-    status = kb.secret_status(settings.kb_secret_name)
+    token = connections.ifind_token(settings)
+    if token:
+        status = {
+            "secret_name": "ifind-token",
+            "token_file": "",
+            "token_file_exists": False,
+            "cached": True,
+            "reachable": True,
+            "has_value": True,
+            "error": "",
+            "source": "connection",
+        }
+    else:
+        status = {
+            **kb.secret_status(settings.kb_secret_name),
+            "source": "kb" if settings.kb_mcp_url else "none",
+        }
     return {
         **status,
         "daily_used": ifind.daily_used(),
@@ -2860,6 +2879,42 @@ def ifind_status() -> dict:
         "daily_remaining": ifind.daily_remaining(),
         "base_url": settings.ifind_mcp_base_url,
     }
+
+
+@app.get("/api/connections")
+def read_connections() -> dict:
+    """所有外部连接（通知渠道 / 模型服务 / 数据源）的当前状态；不回密钥明文。"""
+    return {"items": connections.list_public(settings)}
+
+
+@app.put("/api/connections/{kind}")
+def write_connection(
+    kind: str, payload: Annotated[dict[str, Any] | None, Body()] = None
+) -> dict:
+    try:
+        item = connections.save_connection(kind, payload or {}, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/connections/{kind}")
+def delete_connection(kind: str) -> dict:
+    try:
+        item = connections.remove_connection(kind, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/connections/{kind}/test")
+def test_connection(kind: str) -> dict:
+    try:
+        return connections.test_connection(kind, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - 网络异常原样给用户看
+        raise HTTPException(400, f"连接测试失败：{exc}") from exc
 
 
 @app.get("/api/framework")
@@ -2911,22 +2966,15 @@ def _assistant_sse(events: Iterator[dict[str, Any]]) -> Iterator[str]:
         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
-def _guest_id() -> int | None:
-    user = auth.current_user()
-    return user.id if user is not None and user.is_guest else None
-
-
 @app.get("/api/assistant/conversations")
 def assistant_conversations(db: DbSession):
-    return {"items": assistant.list_conversations(db, owner_user_id=_guest_id())}
+    return {"items": assistant.list_conversations(db)}
 
 
 @app.get("/api/assistant/conversations/{conversation_id}")
 def assistant_conversation(conversation_id: int, db: DbSession):
     try:
-        return assistant.conversation_detail(
-            db, conversation_id, owner_user_id=_guest_id()
-        )
+        return assistant.conversation_detail(db, conversation_id)
     except assistant.AssistantNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
 
@@ -2939,11 +2987,9 @@ class AssistantConversationRenameIn(BaseModel):
 def assistant_conversation_rename(
     conversation_id: int, payload: AssistantConversationRenameIn, db: DbSession
 ):
-    """改会话标题：只动 title，不碰 updated_at；访客在中间件就被 403 挡住。"""
+    """改会话标题：只动 title，不碰 updated_at。"""
     try:
-        return assistant.rename_conversation(
-            db, conversation_id, payload.title, owner_user_id=_guest_id()
-        )
+        return assistant.rename_conversation(db, conversation_id, payload.title)
     except assistant.AssistantNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
     except assistant.AssistantError as exc:
@@ -2952,7 +2998,7 @@ def assistant_conversation_rename(
 
 @app.delete("/api/assistant/conversations/{conversation_id}")
 def assistant_conversation_delete(conversation_id: int, db: DbSession):
-    if not assistant.delete_conversation(db, conversation_id, owner_user_id=_guest_id()):
+    if not assistant.delete_conversation(db, conversation_id):
         raise HTTPException(404, "对话不存在")
     return {"ok": True}
 
@@ -3022,7 +3068,7 @@ def assistant_permissions_list(db: DbSession):
 
 @app.post("/api/assistant/permissions")
 def assistant_permissions_grant(payload: AssistantPermissionIn, db: DbSession):
-    """站长在权限申请卡上点「允许，长期有效」：一个权限一行写进 app_settings。"""
+    """你在权限申请卡上点「允许，长期有效」：一个权限一行写进 app_settings。"""
     try:
         return assistant_permissions.grant(db, payload.permission)
     except ValueError as exc:
@@ -3031,7 +3077,7 @@ def assistant_permissions_grant(payload: AssistantPermissionIn, db: DbSession):
 
 @app.delete("/api/assistant/permissions/{permission}")
 def assistant_permissions_revoke(permission: str, db: DbSession):
-    """撤销一条已授权限（不做界面，留接口给站长手工收回）。"""
+    """撤销一条已授权限（不做界面，留接口手工收回）。"""
     if assistant_permissions.describe(permission) is None:
         raise HTTPException(400, "未知权限")
     return {"ok": assistant_permissions.revoke(db, permission)}
@@ -3040,20 +3086,6 @@ def assistant_permissions_revoke(permission: str, db: DbSession):
 @app.post("/api/assistant/chat")
 def assistant_chat(payload: AssistantChatIn, db: DbSession) -> StreamingResponse:
     """只读问答：SSE 流式返回 start → delta* →（error）→ done。"""
-    guest_id = _guest_id()
-    if guest_id is not None:
-        # 访客先校验 + 归属检查，再扣当日额度；prepare_chat 真失败会把额度退回
-        try:
-            assistant.validate_question(payload.message, settings)
-        except assistant.AssistantError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        if payload.conversation_id is not None and not assistant.conversation_owned(
-            db, payload.conversation_id, guest_id
-        ):
-            raise HTTPException(404, "对话不存在")
-        allowed, reason = auth.consume_guest_assistant(guest_id, settings)
-        if not allowed:
-            raise HTTPException(429, reason)
     try:
         turn = assistant.prepare_chat(
             db,
@@ -3061,22 +3093,13 @@ def assistant_chat(payload: AssistantChatIn, db: DbSession) -> StreamingResponse
             message=payload.message,
             conversation_id=payload.conversation_id,
             security_id=payload.security_id,
-            user_id=guest_id,
             focus_type=payload.focus_type,
             focus_id=payload.focus_id,
         )
     except assistant.AssistantError as exc:
-        if guest_id is not None:
-            auth.refund_guest_assistant(guest_id, settings)
         raise HTTPException(400, str(exc)) from exc
     except assistant.AssistantNotFound as exc:
-        if guest_id is not None:
-            auth.refund_guest_assistant(guest_id, settings)
         raise HTTPException(404, str(exc)) from exc
-    except Exception:
-        if guest_id is not None:
-            auth.refund_guest_assistant(guest_id, settings)
-        raise
     bind = db.get_bind()
     return StreamingResponse(
         _assistant_sse(assistant.stream_events(settings, turn, bind)),
@@ -3087,21 +3110,13 @@ def assistant_chat(payload: AssistantChatIn, db: DbSession) -> StreamingResponse
 
 @app.post("/api/assistant/messages/{message_id}/regenerate")
 def assistant_message_regenerate(message_id: int, db: DbSession) -> StreamingResponse:
-    """重新生成最后一条助理回答：覆盖原消息不新增问答行；访客照常扣一次当日额度。"""
-    guest_id = _guest_id()
+    """重新生成最后一条助理回答：覆盖原消息不新增问答行。"""
     try:
-        turn = assistant.prepare_regenerate(
-            db, settings, message_id=message_id, user_id=guest_id
-        )
+        turn = assistant.prepare_regenerate(db, settings, message_id=message_id)
     except assistant.AssistantNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
     except assistant.AssistantError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if guest_id is not None:
-        # 先校验消息存在、归属、是最后一条，再扣额度，避免非法请求白扣
-        allowed, reason = auth.consume_guest_assistant(guest_id, settings)
-        if not allowed:
-            raise HTTPException(429, reason)
     bind = db.get_bind()
     return StreamingResponse(
         _assistant_sse(assistant.stream_events(settings, turn, bind)),
@@ -3115,16 +3130,15 @@ def assistant_message_regenerate(message_id: int, db: DbSession) -> StreamingRes
 def health() -> dict:
     payload = {
         "status": "ok",
-        "ark_configured": bool(settings.ark_api_key),
+        "ark_configured": llm_configured(settings),
     }
-    if not auth.is_guest():
-        payload.update(
-            {
-                "feishu_configured": FeishuNotifier(settings).configured,
-                "scheduler": settings.enable_scheduler,
-                "price_poll_minutes": settings.price_poll_minutes,
-            }
-        )
+    payload.update(
+        {
+            "feishu_configured": FeishuNotifier(settings).configured,
+            "scheduler": settings.enable_scheduler,
+            "price_poll_minutes": settings.price_poll_minutes,
+        }
+    )
     return payload
 
 

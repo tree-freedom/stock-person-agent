@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import os
 import socket
+import tempfile
 
 import pytest
 
-# 现有 700+ 个接口测试默认按「本地单用户、无需登录」跑；账号/访客隔离用例
-# 自己 monkeypatch auth.auth_enabled 并挂临时库，不受这里影响。
-# 必须在任何 stock_agent 模块被导入之前设置：Settings 的默认值在类定义时求值。
-os.environ.setdefault("AUTH_ENABLED", "0")
+# 连接中心的本机配置必须隔离：不然本机 data/connections.json 会影响断言。
+# 放在系统临时目录、带进程号，父目录存在（ensure_directories 会 mkdir），文件默认不存在。
+# 强制覆盖：宿主机 shell 里 export 过 CONNECTIONS_FILE 时也不能写到真实连接文件
+os.environ["CONNECTIONS_FILE"] = os.path.join(
+    tempfile.gettempdir(), f"stock-agent-test-connections-{os.getpid()}.json"
+)
 
 # 本机地址放行：本地起的服务、unix socket 的空主机名都算
 LOCAL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", ""})

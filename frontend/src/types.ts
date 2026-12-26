@@ -570,6 +570,27 @@ export interface FeishuConnectSession {
   app_id: string
 }
 
+/** 连接中心：一个外部连接（通知渠道 / 模型服务 / 数据源）的当前状态；不回传密钥明文。 */
+export interface ConnectionItem {
+  kind: string
+  category: 'notification' | 'model' | 'datasource' | string
+  label: string
+  description: string
+  testable: boolean
+  scannable: boolean
+  connected: boolean
+  /** app=飞书扫码应用 / webhook=飞书群机器人 / connection=连接中心 / env=环境变量 / kb=密钥库 / none */
+  source: string
+  detail: string
+  config: Record<string, string>
+  /** 每个密钥字段是否已保存（布尔，不含值） */
+  secrets: Record<string, boolean>
+}
+
+export interface ConnectionsData {
+  items: ConnectionItem[]
+}
+
 export interface Evidence {
   source_type: string
   source_title: string
@@ -1816,25 +1837,17 @@ export interface FrameworkInsight {
 }
 
 
-/** 应用内账号：站长（owner）与访客（guest）。 */
+/** 应用内单账号登录的用户信息。 */
 export interface AuthUserInfo {
   id: number
   username: string
-  role: 'owner' | 'guest' | string
   display_name: string
-}
-
-export interface GuestQuota {
-  daily_limit: number
-  used: number
-  remaining: number
 }
 
 export interface AuthMe {
   authenticated: boolean
   auth_enabled: boolean
   user: AuthUserInfo | null
-  guest: GuestQuota | null
 }
 
 

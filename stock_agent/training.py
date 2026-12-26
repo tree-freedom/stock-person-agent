@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from stock_agent import live_quotes
 from stock_agent.app_settings import research_effort, research_model
 from stock_agent.config import get_settings
+from stock_agent.connections import llm_configured
 from stock_agent.criteria import (
     CriterionError,
     CriterionNotFound,
@@ -1877,8 +1878,8 @@ def draft_rules(db: Session, source: str = SOURCE_SIM) -> dict[str, Any]:
                 f"（现在 {sample['trades']} 笔 · {sample['stocks']} 只）"
             )
     settings = get_settings()
-    if not settings.ark_api_key:
-        raise TrainingNoModel("还没配置研究模型：到设置里配好模型密钥后再生成规则草案")
+    if not llm_configured(settings):
+        raise TrainingNoModel("还没配置研究模型：到设置 → 连接里配好模型服务后再生成规则草案")
     criteria = list_criteria(db)
     existing = _rule_rows(db)
     adopted: list[dict[str, Any]] = []

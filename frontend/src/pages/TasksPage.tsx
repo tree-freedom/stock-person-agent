@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Card, Col, Empty, Popconfirm, Row, Skeleton, Space, Statistic, Table, Tooltip, Typography, message } from 'antd'
-import { ApiOutlined, BellOutlined, CloudDownloadOutlined, DatabaseOutlined, DisconnectOutlined, QrcodeOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
+import { Button, Card, Col, Empty, Row, Skeleton, Space, Statistic, Table, Tooltip, Typography, message } from 'antd'
+import { ApiOutlined, BellOutlined, CloudDownloadOutlined, DatabaseOutlined, ReloadOutlined, SyncOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { dateTime } from '../format'
-import type { BackupInfo, DashboardData, DataSourceHealth, FeishuIntegrationStatus, JobItem, SettingsData } from '../types'
-import FeishuConnectModal from '../components/FeishuConnectModal'
+import type { BackupInfo, ConnectionItem, DashboardData, DataSourceHealth, JobItem, SettingsData } from '../types'
+import ConnectionsPanel from '../components/ConnectionsPanel'
 import { StateTag, type Tone } from '../components/StateTag'
 
 const CARD_FILL = { height: '100%' } as const
@@ -55,11 +55,10 @@ const STATUS_VALUE = (ok: boolean) => ({ title: STATUS_TITLE, content: { fontSiz
 
 export default function TasksPage() {
   const [data, setData] = useState<DashboardData | null>(null)
-  const [feishu, setFeishu] = useState<FeishuIntegrationStatus | null>(null)
+  const [connections, setConnections] = useState<ConnectionItem[]>([])
   const [sources, setSources] = useState<DataSourceHealth | null>(null)
   const [settings, setSettings] = useState<SettingsData | null>(null)
   const [probing, setProbing] = useState(false)
-  const [connectOpen, setConnectOpen] = useState(false)
   const [backup, setBackup] = useState<BackupInfo | null>(null)
   const [backupKeep, setBackupKeep] = useState(7)
   const [backingUp, setBackingUp] = useState(false)
@@ -68,15 +67,15 @@ export default function TasksPage() {
   const load = useCallback(async (quiet = false) => {
     if (!quiet) setRefreshing(true)
     try {
-      const [dashboard, integration, health, modelSettings, backupState] = await Promise.all([
+      const [dashboard, connectionData, health, modelSettings, backupState] = await Promise.all([
         api.dashboard(),
-        api.feishuStatus(),
+        api.connections(),
         api.datasourceHealth().catch(() => null),
         api.settings().catch(() => null),
         api.backupStatus().catch(() => null),
       ])
       setData(dashboard)
-      setFeishu(integration)
+      setConnections(connectionData.items)
       setSources(health)
       setSettings(modelSettings)
       setBackup(backupState?.latest ?? null)
@@ -84,7 +83,13 @@ export default function TasksPage() {
     } catch (error) { message.error(error instanceof Error ? error.message : '加载失败') }
     finally { setRefreshing(false) }
   }, [])
-  useEffect(() => { void load() }, [])
+  useEffect(() => { void load() }, [load])
+
+  // 连接变了：右列自己刷新，同时广播给左列的「研究模型」卡重新拉设置（模型连接存/删都会影响它）
+  const reloadConnections = useCallback(() => {
+    window.dispatchEvent(new Event('sa-connections-changed'))
+    return load(true)
+  }, [load])
 
   const runBackup = async () => {
     setBackingUp(true)
@@ -107,27 +112,14 @@ export default function TasksPage() {
     finally { setProbing(false) }
   }
 
-  const testFeishu = async () => {
-    try { await api.testFeishu(); message.success('飞书测试消息已发送') }
-    catch (error) { message.error(error instanceof Error ? error.message : '发送失败') }
-  }
-
-  const disconnectFeishu = async () => {
-    try {
-      await api.disconnectFeishu()
-      message.success('飞书连接已断开')
-      await load(true)
-    } catch (error) { message.error(error instanceof Error ? error.message : '断开失败') }
-  }
-
   if (!data) return <Skeleton active paragraph={{ rows: 12 }} />
   /**
    * 页头（OPERATIONS / 系统）已去掉：顶栏已经写明在哪个页面，
    * 再来一行 24px 大标题只是把三张状态卡往下推一行。
    */
   const schedulerOn = data.status.scheduler_enabled
-  const feishuOn = Boolean(feishu?.connected)
-  const modelOn = Boolean(settings?.research_model ?? data.status.ark_configured)
+  const notifyChannels = connections.filter((item) => item.category === 'notification' && item.connected)
+  const modelOn = settings ? Boolean(settings.ark_configured) : Boolean(data.status.ark_configured)
   const brokenSources = (sources?.sources ?? []).filter((item) => !item.ok)
 
   return (
@@ -137,34 +129,31 @@ export default function TasksPage() {
           <Card style={CARD_FILL}>
             <Statistic
               title="研究模型"
-              value={settings?.research_model ?? (data.status.ark_configured ? '已连接' : '未配置')}
+              value={modelOn ? settings?.research_model || '已连接' : '未配置'}
               prefix={<ApiOutlined />}
-             
               styles={STATUS_VALUE(modelOn)}
             />
           </Card>
         </Col>
         <Col xs={24} md={8}>
           <Card style={CARD_FILL}>
-            <Statistic title="飞书机器人" value={feishuOn ? '已连接' : '未连接'} prefix={<BellOutlined />} styles={STATUS_VALUE(feishuOn)} />
-            {feishuOn ? (
-              <Space wrap style={{ marginTop: 14 }}>
-                <Button size="small" icon={<BellOutlined />} onClick={testFeishu}>发送测试消息</Button>
-                {feishu?.mode === 'app' && (
-                  <Popconfirm title="断开飞书连接？" description="本机保存的应用凭证将被删除。" onConfirm={disconnectFeishu}>
-                    <Button size="small" type="text" icon={<DisconnectOutlined />} className="btn-quiet">断开连接</Button>
-                  </Popconfirm>
-                )}
-              </Space>
-            ) : (
-              <Button type="primary" size="small" icon={<QrcodeOutlined />} style={{ marginTop: 14 }} onClick={() => setConnectOpen(true)}>扫码连接飞书</Button>
-            )}
+            <Statistic
+              title="通知渠道"
+              value={notifyChannels.length ? `${notifyChannels.length} 个已连接` : '未连接'}
+              prefix={<BellOutlined />}
+              styles={STATUS_VALUE(notifyChannels.length > 0)}
+            />
           </Card>
         </Col>
         <Col xs={24} md={8}>
           <Card style={CARD_FILL}>
             <Statistic title="定时调度" value={schedulerOn ? '运行中' : '已关闭'} prefix={<SyncOutlined spin={schedulerOn} />} styles={STATUS_VALUE(schedulerOn)} />
           </Card>
+        </Col>
+      </Row>
+      <Row gutter={[16, 16]} className="bottom-row">
+        <Col xs={24}>
+          <ConnectionsPanel items={connections} onChanged={reloadConnections} />
         </Col>
       </Row>
       <Row gutter={[16, 16]} className="bottom-row">
@@ -229,7 +218,6 @@ export default function TasksPage() {
                   title="最近一份"
                   value={dateTime(backup.created_at)}
                   prefix={<DatabaseOutlined />}
-                 
                   styles={STATUS_VALUE(true)}
                 />
                 <Tooltip title={backup.file}>
@@ -277,8 +265,6 @@ export default function TasksPage() {
           </Card>
         </Col>
       </Row>
-      {!feishu?.connected && <Alert className="integration-hint" type="info" showIcon icon={<QrcodeOutlined />} title="扫码即可连接飞书" />}
-      <FeishuConnectModal open={connectOpen} onClose={() => setConnectOpen(false)} onConnected={load} />
     </div>
   )
 }

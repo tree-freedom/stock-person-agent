@@ -1,5 +1,5 @@
 /* ==========================================================================
-   AlphaDesk 样式表
+   stock-person-agent 样式表
    规则：色板只在 :root 定义一次（对应 DESIGN.md §3），下面一律用变量引用。
    状态标签浅底 + 同色文字，文字在浅底上对比度都 ≥4.5:1。
    ========================================================================== */
@@ -481,6 +481,23 @@ a { color: inherit; }
 .ds-latency { flex: 0 0 auto; font-size: var(--fs-1); color: var(--muted); font-variant-numeric: tabular-nums; }
 .ds-foot { margin: 14px 0 0; margin-bottom: 0; font-size: var(--fs-1); color: var(--muted); }
 
+/* 连接中心：通知渠道 / 模型服务 / 数据源 */
+.conn-list { display: flex; flex-direction: column; }
+.conn-row { display: flex; align-items: flex-start; gap: 11px; padding: 11px 0; border-bottom: 1px solid var(--border-soft); }
+.conn-row:last-child { border-bottom: 0; }
+.conn-dot { flex: 0 0 auto; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--muted-2); }
+.conn-dot.ok { background: var(--brand); }
+.conn-main { min-width: 0; flex: 1; }
+.conn-title { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.conn-name { font-size: var(--fs-3); font-weight: 600; color: var(--ink); }
+.conn-category { font-size: var(--fs-1); color: var(--muted); }
+.conn-note { margin-top: 3px; font-size: var(--fs-1); color: var(--muted); overflow-wrap: anywhere; }
+.conn-actions { flex: 0 0 auto; justify-content: flex-end; }
+.conn-foot { margin: 12px 0 0 !important; margin-bottom: 0 !important; font-size: var(--fs-1); color: var(--muted); }
+.conn-form { display: flex; flex-direction: column; gap: 12px; padding-top: 6px; }
+.conn-hint { margin: 0 !important; font-size: var(--fs-2); }
+.conn-field { display: flex; flex-direction: column; gap: 5px; }
+
 /* ---------- 个股详情页 ---------- */
 
 .back-button { padding-left: 0; margin-bottom: 8px; color: var(--muted); }
@@ -644,6 +661,8 @@ a { color: inherit; }
   .ds-grid { grid-template-columns: minmax(0, 1fr); }
   .ds-row:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
   .ds-row:last-child { border-bottom: 0; }
+  .conn-row { flex-wrap: wrap; }
+  .conn-actions { width: 100%; justify-content: flex-start; padding-left: 19px; }
 }
 
 /* ---------- 价值筛选：条件区、工具条、漏斗 ---------- */
@@ -3677,7 +3696,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .app-content .today-layout { grid-template-columns: minmax(0, 1fr) 280px; gap: 14px; }
 }
 
-/* ---------- 登录页与访客只读态 ---------- */
+/* ---------- 登录页 ---------- */
 .auth-splash {
   min-height: 100vh; display: grid; place-items: center;
   background: var(--bg);
@@ -3721,13 +3740,6 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   font-size: var(--fs-2); color: var(--muted);
 }
 .login-error { font-size: var(--fs-2); color: var(--up-ink); line-height: 1.4; }
-.login-divider {
-  display: flex; align-items: center; gap: 10px;
-  font-size: var(--fs-2); color: var(--muted-2);
-}
-.login-divider::before, .login-divider::after {
-  content: ""; flex: 1; height: 1px; background: var(--hairline-soft);
-}
 .login-page .ant-btn { box-shadow: none; }
 .login-page .ant-btn-default {
   border-color: var(--hairline); background: var(--sheen); color: var(--ink);
@@ -3742,29 +3754,24 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   filter: brightness(1.06); color: var(--white);
 }
 .login-page .ant-btn-primary:disabled { background: var(--grad-accent); opacity: .5; color: var(--white); }
-.login-guest-note {
-  text-align: center; font-size: var(--fs-2); color: var(--muted); line-height: 1.4;
+.login-note {
+  padding-top: 12px; border-top: 1px solid var(--hairline-soft);
+  font-size: var(--fs-1); color: var(--muted); line-height: 1.55;
 }
 
-.guest-bar {
-  display: flex; align-items: center; gap: 10px;
-  height: 32px; margin-bottom: 12px; padding: 0 12px;
-  border: 1px solid var(--accent-line); border-radius: var(--radius-s);
-  background: var(--accent-ghost); color: var(--ink-2); font-size: var(--fs-2);
+/* ---------- 免责声明：全局页脚 + 研报内 ---------- */
+.app-disclaimer {
+  margin-top: 28px; padding-top: 14px;
+  border-top: 1px solid var(--hairline-soft);
+  font-size: var(--fs-1); color: var(--muted); line-height: 1.5;
 }
-.guest-bar-tag {
-  padding: 1px 8px; border-radius: 20px;
-  background: var(--accent-soft); color: var(--accent-ink);
-  font-weight: 600; line-height: 1.5;
+.report-disclaimer {
+  display: flex; align-items: baseline; gap: 10px;
+  margin: 16px 0 4px; padding: 10px 14px;
+  border: 1px solid var(--hairline-soft); border-radius: var(--radius-s);
+  background: var(--surface); font-size: var(--fs-2); color: var(--muted); line-height: 1.55;
 }
-.guest-bar-quota { color: var(--muted); font-variant-numeric: tabular-nums; }
-.guest-bar-quota b { color: var(--accent-ink); font-weight: 600; }
-.guest-bar-exit {
-  margin-left: auto; padding: 2px 8px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--accent-ink); font: inherit; cursor: pointer;
-}
-.guest-bar-exit:hover { background: var(--accent-soft); }
-.app-shell.is-guest .app-content { padding-top: 16px; }
+.report-disclaimer strong { flex: 0 0 auto; color: var(--ink-2); font-weight: 600; }
 
 .settings-page { display: flex; flex-direction: column; gap: 12px; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -3785,7 +3792,8 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
 .settings-grid > .settings-section:last-child .ant-card .ant-card-body { padding: 16px 20px; }
 .settings-grid > .settings-section:last-child .bottom-row,
 .settings-grid > .settings-section:last-child .integration-hint { margin-top: 10px; }
-.settings-grid > .settings-section:last-child .ds-row { padding: 8px 0; }
+.settings-grid > .settings-section:last-child .ds-row,
+.settings-grid > .settings-section:last-child .conn-row { padding: 8px 0; }
 @media (max-width: 1300px) {
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
 }

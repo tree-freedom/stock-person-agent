@@ -22,6 +22,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from stock_agent import connections
 from stock_agent.config import get_settings
 from stock_agent.mcp.client import McpClient, McpError
 from stock_agent.sources import kb
@@ -64,8 +65,11 @@ def _server_url(service: str) -> str:
 
 
 def _auth_token() -> str:
-    """凭据从密钥库取，不写进 .env。"""
+    """连接中心里填了令牌就用它；否则回退密钥库。"""
     settings = get_settings()
+    token = connections.ifind_token(settings)
+    if token:
+        return token
     return kb.read_secret(settings.kb_secret_name)
 
 

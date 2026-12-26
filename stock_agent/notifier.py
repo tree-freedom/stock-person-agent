@@ -4,19 +4,24 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
+from dataclasses import dataclass
 
 import requests
 
+from stock_agent import connections
 from stock_agent.config import Settings
 from stock_agent.feishu_integration import FeishuCredentialStore
+
+logger = logging.getLogger(__name__)
 
 
 class FeishuNotifier:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.webhook = settings.feishu_webhook_url
-        self.secret = settings.feishu_signing_secret
+        # 连接中心里配的 webhook 优先于 .env（没配就回退环境变量）
+        self.webhook, self.secret = connections.feishu_webhook_config(settings)
         self.credential_store = FeishuCredentialStore(settings.feishu_credential_file)
 
     @property
@@ -103,3 +108,117 @@ class FeishuNotifier:
         if result.get("code", 0) != 0:
             raise RuntimeError(result.get("msg", "发送飞书消息失败"))
         return True
+
+
+class WecomBotNotifier:
+    """企业微信群机器人（webhook）：markdown 消息。"""
+
+    def __init__(self, webhook_url: str) -> None:
+        self.webhook_url = webhook_url
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.webhook_url)
+
+    def send(self, title: str, body: str, link: str | None = None) -> bool:
+        if not self.configured:
+            return False
+        lines = [f"**{title}**", "", body]
+        if link:
+            lines += ["", f"[查看详情]({link})"]
+        content = "\n".join(lines)
+        # 企微 markdown 内容上限 4096 字节，留点余量按字符截断
+        if len(content) > 3900:
+            content = content[:3900] + "…"
+        response = requests.post(
+            self.webhook_url,
+            json={"msgtype": "markdown", "markdown": {"content": content}},
+            timeout=15,
+        )
+        response.raise_for_status()
+        result = response.json()
+        return int(result.get("errcode", 0)) == 0
+
+
+class WebhookNotifier:
+    """通用 Webhook：向任意 HTTP 地址 POST 一段 JSON。"""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.url)
+
+    def send(self, title: str, body: str, link: str | None = None) -> bool:
+        if not self.configured:
+            return False
+        response = requests.post(
+            self.url,
+            json={
+                "source": "stock-person-agent",
+                "title": title,
+                "body": body,
+                "link": link,
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        return True
+
+
+@dataclass(frozen=True)
+class Delivery:
+    channel: str
+    ok: bool
+    error: str = ""
+
+
+class NotificationHub:
+    """一次通知发给所有启用的渠道：任意一个成功就算发送成功，失败互不影响。"""
+
+    def __init__(self, channels: list[tuple[str, object]]) -> None:
+        self._channels = channels
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._channels)
+
+    @property
+    def channel_names(self) -> list[str]:
+        return [name for name, _ in self._channels]
+
+    def deliver(self, title: str, body: str, link: str | None = None) -> list[Delivery]:
+        results: list[Delivery] = []
+        for name, channel in self._channels:
+            try:
+                ok = bool(channel.send(title, body, link))  # type: ignore[attr-defined]
+                results.append(Delivery(name, ok, "" if ok else "渠道返回未发送"))
+            except Exception as exc:  # noqa: BLE001 - 一个渠道失败不能拖垮其它渠道
+                results.append(Delivery(name, False, str(exc)[:200]))
+        return results
+
+    def send(self, title: str, body: str, link: str | None = None) -> bool:
+        results = self.deliver(title, body, link)
+        for item in results:
+            if not item.ok:
+                logger.warning("通知渠道 %s 发送失败：%s", item.channel, item.error)
+        return any(item.ok for item in results)
+
+
+def build_notifier(settings: Settings) -> NotificationHub:
+    """按连接中心 + 环境变量组装当前启用的通知渠道。"""
+    channels: list[tuple[str, object]] = []
+    feishu = FeishuNotifier(settings)
+    if feishu.configured:
+        channels.append((connections.KIND_FEISHU, feishu))
+    for kind, secret_key, factory in (
+        (connections.KIND_WECOM_BOT, "webhook_url", WecomBotNotifier),
+        (connections.KIND_WEBHOOK, "url", WebhookNotifier),
+    ):
+        record = connections.get_record(kind, settings)
+        if record and record.enabled:
+            url = (record.secret.get(secret_key) or "").strip()
+            if url:
+                channels.append((kind, factory(url)))
+    return NotificationHub(channels)

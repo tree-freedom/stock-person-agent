@@ -1,10 +1,10 @@
-# 股票研究 Agent 评测体系 v1
+# stock-person-agent 评测体系 v1
 
 状态：设计稿  
 适用范围：A 股、港股；1–3 年研究周期；价值低估与短期事件催化；个人决策辅助  
 核心原则：评测研究过程和证据质量，不把短期涨跌当成唯一正确答案
 
-详细的领域对象、数据库、执行契约、Judge 协议、API、页面和实施切片见 [股票研究 Agent 评测技术规格 v1](./stock-agent-evaluation-technical-spec-v1.md)。
+详细的领域对象、数据库、执行契约、Judge 协议、API、页面和实施切片见 [stock-person-agent 评测技术规格 v1](./stock-agent-evaluation-technical-spec-v1.md)。
 
 版本化评测资产：
 
@@ -414,4 +414,4 @@ Judge 校准独立于评分方案发布：维护一套人工标注的 claim–ev
 - 发布或舍弃候选；
 - 增加历史时间切片与催化校准影子指标。
 
-首个实现切片应选择“证据真实性 + Golden 稳定集”，因为它能直接拦截当前股票研究 Agent 风险最高、也最容易确定性验证的问题。
+首个实现切片应选择“证据真实性 + Golden 稳定集”，因为它能直接拦截当前stock-person-agent 风险最高、也最容易确定性验证的问题。

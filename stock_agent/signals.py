@@ -31,7 +31,7 @@ from stock_agent.database import (
     ValuationSample,
     Watchlist,
 )
-from stock_agent.notifier import FeishuNotifier
+from stock_agent.notifier import build_notifier
 from stock_agent.trades import (
     behavior_features,
     latest_position_snapshot,
@@ -343,7 +343,7 @@ def scan_valuation_signals(settings: Settings) -> str:
     written: list[tuple[Alert, dict[str, Any]]] = []
     try:
         signals = compute_valuation_signals(session)
-        notifier = FeishuNotifier(settings)
+        notifier = build_notifier(settings)
         # 反着写：最值得提醒的那条（分位最低）留到最后写。
         # 今天页顶的是最新一条，飞书也推最新一条——两边指同一只票。
         for item in reversed(signals):
@@ -380,12 +380,12 @@ def scan_valuation_signals(settings: Settings) -> str:
                 if ok:
                     sent += 1
                 else:
-                    details.append(f"{item['name']}: 飞书未发送")
+                    details.append(f"{item['name']}: 通知未发送")
             except Exception as exc:
                 details.append(f"{item['name']}: {exc}")
         run.status = "success" if not details else "failed"
         run.detail = (
-            f"算出 {len(signals)} 条信号，写入 {created} 条，飞书发出 {sent} 条。"
+            f"算出 {len(signals)} 条信号，写入 {created} 条，通知发出 {sent} 条。"
             + ("\n" + "\n".join(details[:5]) if details else "")
         )
         return run.detail

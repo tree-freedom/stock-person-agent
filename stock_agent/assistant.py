@@ -25,6 +25,7 @@ from stock_agent import assistant_tools, plans, today_feed, user_context
 from stock_agent.agent import ArkResearchClient
 from stock_agent.app_settings import research_effort, research_model
 from stock_agent.config import Settings
+from stock_agent.connections import llm_configured
 from stock_agent.database import (
     Analysis,
     AssistantConversation,
@@ -929,11 +930,9 @@ def conversation_json(
 
 
 def list_conversations(
-    session: Session, limit: int = LIST_LIMIT, owner_user_id: int | None = None
+    session: Session, limit: int = LIST_LIMIT
 ) -> list[dict[str, Any]]:
     statement = select(AssistantConversation)
-    if owner_user_id is not None:
-        statement = statement.where(AssistantConversation.user_id == owner_user_id)
     rows = session.scalars(
         statement.order_by(
             AssistantConversation.updated_at.desc(), AssistantConversation.id.desc()
@@ -951,25 +950,16 @@ def list_conversations(
     return [conversation_json(row, int(counts.get(row.id, 0))) for row in rows]
 
 
-def _owned_conversation(
-    session: Session, conversation_id: int, owner_user_id: int | None
+def _get_conversation(
+    session: Session, conversation_id: int
 ) -> AssistantConversation | None:
-    conversation = session.get(AssistantConversation, conversation_id)
-    if conversation is None:
-        return None
-    if owner_user_id is not None and conversation.user_id != owner_user_id:
-        return None
-    return conversation
-
-
-def conversation_owned(session: Session, conversation_id: int, user_id: int) -> bool:
-    return _owned_conversation(session, conversation_id, user_id) is not None
+    return session.get(AssistantConversation, conversation_id)
 
 
 def conversation_detail(
-    session: Session, conversation_id: int, owner_user_id: int | None = None
+    session: Session, conversation_id: int
 ) -> dict[str, Any]:
-    conversation = _owned_conversation(session, conversation_id, owner_user_id)
+    conversation = _get_conversation(session, conversation_id)
     if conversation is None:
         raise AssistantNotFound("对话不存在")
     rows = session.scalars(
@@ -983,10 +973,8 @@ def conversation_detail(
     }
 
 
-def delete_conversation(
-    session: Session, conversation_id: int, owner_user_id: int | None = None
-) -> bool:
-    conversation = _owned_conversation(session, conversation_id, owner_user_id)
+def delete_conversation(session: Session, conversation_id: int) -> bool:
+    conversation = _get_conversation(session, conversation_id)
     if conversation is None:
         return False
     # SQLite 没开外键级联，先显式删消息再删会话
@@ -999,9 +987,9 @@ def delete_conversation(
 
 
 def rename_conversation(
-    session: Session, conversation_id: int, title: str, owner_user_id: int | None = None
+    session: Session, conversation_id: int, title: str
 ) -> dict[str, Any]:
-    conversation = _owned_conversation(session, conversation_id, owner_user_id)
+    conversation = _get_conversation(session, conversation_id)
     if conversation is None:
         raise AssistantNotFound("对话不存在")
     clean = (title or "").strip()
@@ -1027,14 +1015,16 @@ def rename_conversation(
 
 
 def validate_question(message: str, settings: Settings) -> str:
-    """只校验不落库：访客扣额度前先挡住明显失败，免得白扣一次。"""
+    """只校验不落库：先挡住空问题、超长问题与未配置模型。"""
     question = (message or "").strip()
     if not question:
         raise AssistantError("问题不能为空")
     if len(question) > MAX_MESSAGE_CHARS:
         raise AssistantError(f"问题太长了，最多 {MAX_MESSAGE_CHARS} 字")
-    if not settings.ark_api_key:
-        raise AssistantError("尚未配置 ARK_API_KEY，无法使用 AI 助理")
+    if not llm_configured(settings):
+        raise AssistantError(
+            "尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY），无法使用 AI 助理"
+        )
     return question
 
 
@@ -1045,7 +1035,6 @@ def prepare_chat(
     message: str,
     conversation_id: int | None = None,
     security_id: int | None = None,
-    user_id: int | None = None,
     focus_type: str | None = None,
     focus_id: int | None = None,
 ) -> ChatTurn:
@@ -1054,7 +1043,7 @@ def prepare_chat(
 
     conversation: AssistantConversation | None = None
     if conversation_id is not None:
-        conversation = _owned_conversation(session, conversation_id, user_id)
+        conversation = _get_conversation(session, conversation_id)
         if conversation is None:
             raise AssistantNotFound("对话不存在")
     current_security = (
@@ -1080,7 +1069,6 @@ def prepare_chat(
         conversation = AssistantConversation(
             title=question[:24],
             security_id=current_security.id if current_security is not None else None,
-            user_id=user_id,
         )
         session.add(conversation)
         session.flush()
@@ -1124,13 +1112,12 @@ def prepare_regenerate(
     settings: Settings,
     *,
     message_id: int,
-    user_id: int | None = None,
 ) -> ChatTurn:
     """重答最后一条助理回答：复用原问题重新拼上下文，流式覆盖旧回答，不新增消息。"""
     message = session.get(AssistantMessage, message_id)
     if message is None:
         raise AssistantNotFound("消息不存在")
-    conversation = _owned_conversation(session, message.conversation_id, user_id)
+    conversation = _get_conversation(session, message.conversation_id)
     if conversation is None:
         raise AssistantNotFound("消息不存在")
     if message.role != "assistant":
