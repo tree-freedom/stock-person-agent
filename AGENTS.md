@@ -65,7 +65,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 3. **门禁全绿**：交付前跑一遍「全量门禁」，退出码全 0。没跑的在回报里写「没跑」，不许写「应该没问题」。
 4. **测试只加不减**：新增行为配回归测试；修 bug 配一条改前会红的用例。不许删断言、不许 skip / xfail、不许放宽断言凑绿。
 5. **文档同步**：用户可见用法变了同步 `README.md`；界面规范变了同步 `DESIGN.md`。
-6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 中文摘要`（type：feat / fix / refactor / test / docs / chore）。
+6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 摘要`（type：feat / fix / refactor / test / docs / chore；摘要中英文均可）。
 7. **范围外发现**：只记下来写进回报的「顺带发现」，不顺手改。
 
 ## 禁止改动项（红线）
