@@ -143,7 +143,7 @@ class Alert(Base):
 class AlertAck(Base):
     """告警"已处理"标记：有行就代表用户看过了。
 
-    为什么不给 alerts 加一个布尔列：线上库是 create_all 建出来的，没有迁移框架，
+    为什么不给 alerts 加一个布尔列：已有库是 create_all 建出来的，没有迁移框架，
     给老表加列要手写 ALTER；单独一张小表 create_all 会自动补上。
     删掉这行等于撤销，所以用"有行/无行"表达布尔。
     """
@@ -255,7 +255,7 @@ class Checkpoint(Base):
 class CheckpointJudgment(Base):
     """一条判断项的一次 AI 核对记录：针对哪批材料、判了什么。
 
-    为什么单独一张表：线上库是 create_all 建的、没有迁移框架，给 checkpoints
+    为什么单独一张表：已有库是 create_all 建的、没有迁移框架，给 checkpoints
     加列要手写 ALTER；新表 create_all 就能补上，历史库不用动。
 
     作用是"同一批材料只问一次"：证据指纹没变就不再送模型，材料变了才重判。
@@ -404,7 +404,7 @@ class ResearchStatus(Base):
 class ResearchCancel(Base):
     """研究停止请求：有行就代表用户点了暂停。
 
-    为什么不给 research_status 加一个布尔列：线上库是 create_all 建出来的，
+    为什么不给 research_status 加一个布尔列：已有库是 create_all 建出来的，
     给老表加列要手写 ALTER；单独一张小表 create_all 会自动补上。任务在每个
     检查点读这行，读到就抛 ResearchCancelled 退出；新一轮 start() 先删掉它。
     """
@@ -633,7 +633,7 @@ class HKFundamental(Base):
 class ScreenPreset(Base):
     """保存下来的一套筛选条件：条件、全部满足/任一满足、排序字段和升降序。
 
-    单独一张表：线上库是 create_all 建出来的，新表会自动补上，不用手写迁移。
+    单独一张表：已有库是 create_all 建出来的，新表会自动补上，不用手写迁移。
     """
 
     __tablename__ = "screen_presets"
@@ -1530,7 +1530,7 @@ def real_session_factory() -> sessionmaker:
 def ensure_schema(bind: Engine | None = None) -> None:
     """建表，并给老库补上后来加的列。
 
-    没有迁移框架：create_all 只建新表，不会给已有表加列。线上库的 trades
+    没有迁移框架：create_all 只建新表，不会给已有表加列。已有库的 trades
     已经有数据，所以加 fee 时先看表结构，缺了才 ALTER 一次；重复启动不报错。
     """
     target = bind if bind is not None else engine

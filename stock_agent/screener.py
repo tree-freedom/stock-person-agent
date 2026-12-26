@@ -926,7 +926,7 @@ def metric_catalog(market: str = "A") -> list[dict[str, str]]:
     return [metric.as_dict() for metric in catalog_of(market)[0]]
 
 
-# 默认口径 = 线上那版价值筛选。PE 那条实际是 0 < PE < 10：亏损股的 PE 是负数，
+# 默认口径 = 内置的价值筛选。PE 那条实际是 0 < PE < 10：亏损股的 PE 是负数，
 # 只写「< 10」会把它们一起放进来，所以多一条 PE > 0。页面上可以删掉。
 DEFAULT_CONDITIONS: list[dict[str, Any]] = [
     {"metric": "net_cash", "op": "gt", "value": 0},

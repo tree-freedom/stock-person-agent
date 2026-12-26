@@ -108,7 +108,7 @@ def _latest_rows(session: Session) -> dict[str, DataSourceCheck]:
     latest: dict[str, DataSourceCheck] = {}
     for row in rows:
         # 检查项改名或删除后，旧记录还会留在表里（保留 7 天），
-        # 面板上会出现一个永远失败的幽灵项——线上 akshare_hist 就是这样，
+        # 面板上会出现一个永远失败的幽灵项——之前的 akshare_hist 就是这样，
         # 它在代码里已经不存在了。只认当前检查列表里的源。
         if row.source not in ORDER:
             continue

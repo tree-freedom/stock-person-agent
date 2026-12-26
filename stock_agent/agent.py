@@ -223,7 +223,7 @@ class ArkResearchClient:
         user: str,
         output_type: type[T],
         # 32k 不够：素材变多后长研报能写到 5 万字，JSON 写到一半被截断，
-        # 校验必然失败（线上腾讯重研就撞到过：写��� 49518 字处 EOF）。
+        # 校验必然失败（重研长报告时遇到过：写到 49518 字处 EOF）。
         # 网关接受到 96k，这里给 64k 留出余量。
         max_tokens: int = 64_000,
     ) -> T:

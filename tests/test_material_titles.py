@@ -1,6 +1,6 @@
 """港股业绩公告为什么进不了库：关键词表和实际标题对不上。
 
-线上表现：腾讯、长和的业绩公告标题都在库里，正文是空的——关键词表只写了
+实际表现：有些业绩公告标题在库里、正文却是空的——关键词表只写了
 "results announcement"，HKEX 实际标题是 "RESULTS FOR THE YEAR ENDED ..."、
 "ANNOUNCEMENT OF RESULTS\nFOR THE SIX MONTHS ..."，一条都命不中，于是系统
 判定"不重要"不下载 PDF，模型拿不到盈利数据，目标价自然算不出来。

@@ -1,6 +1,6 @@
 """入库去重：同一批里出现两次同 URL，不能把整轮研究拖垮。
 
-线上故障（长和 00001.HK 连续多轮"上次研究未跑完，可重试"、documents 表 0 行）：
+实际遇到过的故障（长和 00001.HK 连续多轮"上次研究未跑完，可重试"、documents 表 0 行）：
 HKEXnews 有若干公告的 FILE_LINK 是共享的 "Documents on Display" 索引页，
 四年窗口里出现两条 → 第二次 INSERT 撞 `documents.source_url` 唯一约束 → 整批
 commit 回滚。会话是 `autoflush=False`，所以「先查有没有」这一步看不见本批里
@@ -118,7 +118,7 @@ class _DripResponse:
     """模拟"滴流"响应：连接不断、每 chunk 间隔很短，但总量永远到不了头。
 
     requests 的 timeout 是单次 socket 读的超时，这种响应永远不会触发它——
-    线上港股研究就是挂在第 75 份年报上，线程全 sleep、CPU 0%。
+    港股研究曾在处理第 75 份年报时卡住，线程全 sleep、CPU 0%。
     """
 
     def __init__(self, chunks: int, delay: float = 0.05) -> None:
