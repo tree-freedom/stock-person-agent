@@ -15,7 +15,7 @@ A 股 / 港股个人研究工作台：FastAPI 后端（`stock_agent/`）+ React 
 | `stock_agent/` | 后端：`web.py` 路由、`database.py` 模型、`services.py` 业务、`sources/` 数据源、`evaluation/` 评测、`mcp/` |
 | `tests/` | pytest 回归；`conftest.py` 全局拦外网，认证相关用例在 `tests/test_auth.py` 里 monkeypatch |
 | `frontend/` | 前端：`src/pages/`、`src/components/`、`api.ts`、`types.ts`、`styles.css`、`eslint.config.mjs` |
-| `docs/` | 机制与评测说明（个人偏好记忆机制、评测体系 / 技术规格 / 指标目录等） |
+| `docs/` | 机制与评测说明（个人偏好记忆机制、评测体系 / 技术规格 / 指标目录等）；`PRODUCT.md` 产品原则、`VERIFY.md` 验证检查单 |
 | `DESIGN.md` | 界面设计规范（token / 版式 / 字号） |
 | `evaluation_assets/` | 冻结的 Golden 评测用例（合成数据） |
 | `data/`、`.env` | 本机真实库、公告、凭据、密钥（gitignored）——不许碰 |
@@ -58,13 +58,23 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 - 测试统一置空 `FEISHU_*` 与 `ARK_API_KEY`，避免读到本机 `.env` 真的往外发消息。
 - 需要固定 settings 时用 `monkeypatch.setattr(web, "settings", replace(...))`，例见 `tests/test_auth.py`。
 
+## 验证闭环（verify）
+
+改完代码先自证，完整步骤见 [`docs/VERIFY.md`](docs/VERIFY.md)。核心三步：
+
+1. **跑起来**：能构建 / 启动 / 迁移就真跑；UI 改动用浏览器看真实渲染（1440 与 390 两档），别只读代码。
+2. **试着弄坏它**：至少试两个边界——空态、异常 / 超大输入、重复点击、开关关掉。
+3. **说实况**：写清命令、退出码、通过数、截图或量测数字；失败贴错误，没跑写「没跑」。
+
+隔离红线：验证只用临时数据库和临时目录，用显式环境变量覆盖 `.env`（`ENABLE_SCHEDULER=false`、`ENABLE_KERNEL=false`、`AUTH_ENABLED=false`，`FEISHU_*` / `ARK_API_KEY` 置空）；不读 `data/` 真数据，不触发真实外部调用。
+
 ## 验收标准（怎么算改好了）
 
 1. **判据可执行**：任务单必须带一条能自己跑的检查（命令 / 测试 / 断言）。写不出判据不动手。
 2. **先红后绿**：行为类改动（修 bug、加规则）先有改前会红的检查，改后有变绿的证据。
 3. **门禁全绿**：交付前跑一遍「全量门禁」，退出码全 0。没跑的在回报里写「没跑」，不许写「应该没问题」。
 4. **测试只加不减**：新增行为配回归测试；修 bug 配一条改前会红的用例。不许删断言、不许 skip / xfail、不许放宽断言凑绿。
-5. **文档同步**：用户可见用法变了同步 `README.md`；界面规范变了同步 `DESIGN.md`。
+5. **文档同步**：用户可见用法变了同步 `README.md`；界面规范变了同步 `DESIGN.md`；产品边界变了同步 `docs/PRODUCT.md`，安全边界变了同步 `SECURITY.md`。
 6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 摘要`（type：feat / fix / refactor / test / docs / chore；摘要中英文均可）。
 7. **范围外发现**：只记下来写进回报的「顺带发现」，不顺手改。
 
