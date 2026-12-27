@@ -254,6 +254,11 @@ def test_api_connections_crud_and_test(conn_settings: Settings, monkeypatch) -> 
     monkeypatch.setattr(
         app_settings, "_fetch_models", lambda settings, timeout=6.0: ["conn-model", "other"]
     )
+    monkeypatch.setattr(
+        app_settings,
+        "_chat_completion_probe",
+        lambda llm: (True, "连接成功，模型已响应"),
+    )
     client = TestClient(web.app)
 
     listed = client.get("/api/connections")
@@ -272,7 +277,7 @@ def test_api_connections_crud_and_test(conn_settings: Settings, monkeypatch) -> 
     deleted = client.delete("/api/connections/webhook")
     assert deleted.status_code == 200 and deleted.json()["item"]["connected"] is False
 
-    # 模型服务：保存后 llm_configured 立刻为真，测试连接走网关清单
+    # 模型服务：保存后 llm_configured 立刻为真，测试连接走一次真实极小对话
     saved_llm = client.put(
         "/api/connections/llm",
         json={"api_key": "k-1", "base_url": "https://llm.example.com/v1", "model": "conn-model"},
@@ -281,8 +286,8 @@ def test_api_connections_crud_and_test(conn_settings: Settings, monkeypatch) -> 
     assert connections.llm_configured(conn_settings) is True
     tested_llm = client.post("/api/connections/llm/test")
     assert tested_llm.status_code == 200
-    assert "conn-model" not in tested_llm.json()["message"]
-    assert "2 个模型" in tested_llm.json()["message"]
+    assert "模型已响应" in tested_llm.json()["message"]
+    assert "k-1" not in tested_llm.json()["message"]
     bad_llm = client.put("/api/connections/llm", json={"base_url": "ftp://bad"})
     assert bad_llm.status_code == 400
 
@@ -293,3 +298,216 @@ def test_api_connections_crud_and_test(conn_settings: Settings, monkeypatch) -> 
 
     assert client.put("/api/connections/unknown", json={}).status_code == 400
     assert client.delete("/api/connections/unknown").status_code == 400
+
+
+def test_legacy_single_llm_upgrades_to_default_profile(conn_settings: Settings) -> None:
+    path = conn_settings.connections_file
+    path.write_text(
+        json.dumps(
+            {
+                "llm": {
+                    "enabled": True,
+                    "config": {
+                        "base_url": "https://legacy.example.com/v1",
+                        "model": "legacy-model",
+                    },
+                    "secret": {"api_key": "legacy-secret-key"},
+                    "updated_at": "2026-01-01T00:00:00+00:00",
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    profiles = connections.llm_profiles(conn_settings)
+    assert len(profiles) == 1
+    assert profiles[0].id == connections.LLM_DEFAULT_PROFILE_ID
+    assert profiles[0].name == "默认"
+    assert profiles[0].base_url == "https://legacy.example.com/v1"
+    assert profiles[0].model == "legacy-model"
+    assert profiles[0].api_key == "legacy-secret-key"
+
+    item = connections.public_item(connections.KIND_LLM, conn_settings)
+    assert [profile["id"] for profile in item["profiles"]] == ["default"]
+    assert item["profiles"][0]["is_default"] is True
+    assert item["profiles"][0]["secrets"] == {"api_key": True}
+    assert "legacy-secret-key" not in json.dumps(item, ensure_ascii=False)
+    assert item["env_profile"]["source"] == "env"
+    assert item["default_profile_id"] == "default"
+
+    # 旧接口只改模型名：Key 保留，写回同时保留顶层旧字段与 profiles 列表
+    connections.save_connection(connections.KIND_LLM, {"model": "legacy-2"}, conn_settings)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["llm"]["config"]["model"] == "legacy-2"
+    assert raw["llm"]["secret"]["api_key"] == "legacy-secret-key"
+    assert raw["llm"]["profiles"][0]["config"]["model"] == "legacy-2"
+    assert raw["llm"]["profiles"][0]["secret"]["api_key"] == "legacy-secret-key"
+    assert len(raw["llm"]["profiles"]) == 1
+
+
+def test_multiple_llm_profiles_sync_default_and_hide_secrets(
+    conn_settings: Settings,
+) -> None:
+    settings = replace(conn_settings, ark_api_key="env-key")
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "主力",
+            "base_url": "https://default.example.com/v1",
+            "model": "model-a",
+            "api_key": "secret-a",
+        },
+        settings,
+    )
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "备用",
+            "base_url": "https://backup.example.com/v1",
+            "model": "model-b",
+            "api_key": "secret-b",
+        },
+        settings,
+    )
+
+    item = connections.public_item(connections.KIND_LLM, settings)
+    assert [profile["name"] for profile in item["profiles"]] == ["主力", "备用"]
+    default_id = item["profiles"][0]["id"]
+    backup_id = item["profiles"][1]["id"]
+    assert default_id == "default"
+    assert backup_id != default_id
+    assert item["profiles"][0]["is_default"] is True
+    assert item["profiles"][1]["is_default"] is False
+    dumped = json.dumps(item, ensure_ascii=False)
+    assert "secret-a" not in dumped and "secret-b" not in dumped
+    assert item["profiles"][0]["config"]["model"] == "model-a"
+
+    # 另一条档案留空 Key 不覆盖已存密钥
+    connections.save_llm_profile(backup_id, {"model": "model-b2", "api_key": ""}, settings)
+    assert connections.get_llm_profile(backup_id, settings).api_key == "secret-b"
+
+    # 停用默认档案：下一条启用档案接管默认，顶层旧字段同步成它
+    connections.save_llm_profile(default_id, {"enabled": False}, settings)
+    raw = json.loads(settings.connections_file.read_text(encoding="utf-8"))
+    assert connections.llm_config(settings).profile_id == backup_id
+    assert raw["llm"]["config"]["base_url"] == "https://backup.example.com/v1"
+    assert raw["llm"]["config"]["model"] == "model-b2"
+    assert raw["llm"]["secret"]["api_key"] == "secret-b"
+    assert raw["llm"]["enabled"] is True
+
+    # 删除停用的默认档案：剩余档案仍在，顶层旧字段继续指向它
+    connections.remove_llm_profile(default_id, settings)
+    raw = json.loads(settings.connections_file.read_text(encoding="utf-8"))
+    assert [profile["id"] for profile in raw["llm"]["profiles"]] == [backup_id]
+    assert raw["llm"]["config"]["base_url"] == "https://backup.example.com/v1"
+
+    # 删完最后一条：回退环境变量
+    result = connections.remove_llm_profile(backup_id, settings)
+    raw = json.loads(settings.connections_file.read_text(encoding="utf-8"))
+    assert "llm" not in raw
+    assert connections.llm_config(settings).source == "env"
+    assert result["connected"] is True
+    assert result["source"] == "env"
+
+
+def test_local_llm_profile_can_omit_api_key(conn_settings: Settings) -> None:
+    settings = replace(conn_settings, ark_api_key="")
+    item = connections.save_llm_profile(
+        None,
+        {
+            "name": "本地 Ollama",
+            "base_url": "http://localhost:11434/v1",
+            "model": "llama3.2",
+        },
+        settings,
+    )
+    profile = item["profiles"][0]
+    assert profile["connected"] is True
+    assert profile["secrets"] == {"api_key": False}
+    assert item["connected"] is True
+    llm = connections.llm_config(settings)
+    assert llm.configured is True
+    assert llm.source == "connection"
+    assert llm.api_key == ""
+    assert llm.base_url == "http://localhost:11434/v1"
+
+    with pytest.raises(connections.ConnectionConfigError):
+        connections.save_llm_profile(
+            None,
+            {
+                "name": "远程无 Key",
+                "base_url": "https://remote.example.com/v1",
+                "model": "remote-model",
+            },
+            settings,
+        )
+
+
+def test_env_llm_profile_is_virtual_and_does_not_create_file(
+    conn_settings: Settings,
+) -> None:
+    path = conn_settings.connections_file
+    assert not path.exists()
+    settings = replace(
+        conn_settings,
+        ark_api_key="env-secret-key",
+        ark_base_url="https://env.example.com/v1",
+        ark_model="env-model",
+    )
+    item = connections.public_item(connections.KIND_LLM, settings)
+    assert not path.exists()
+    assert item["profiles"] == []
+    assert item["connected"] is True
+    assert item["source"] == "env"
+    assert item["detail"] == "来自环境变量 ARK_API_KEY"
+    env_profile = item["env_profile"]
+    assert env_profile["source"] == "env"
+    assert env_profile["connected"] is True
+    assert env_profile["is_default"] is True
+    assert env_profile["config"] == {
+        "base_url": "https://env.example.com/v1",
+        "model": "env-model",
+    }
+    assert env_profile["secrets"] == {"api_key": True}
+    assert "env-secret-key" not in json.dumps(item, ensure_ascii=False)
+
+    no_key = connections.public_item(
+        connections.KIND_LLM, replace(settings, ark_api_key="")
+    )
+    assert no_key["connected"] is False
+    assert no_key["env_profile"]["connected"] is False
+    assert no_key["env_profile"]["is_default"] is True
+
+
+def test_save_connection_llm_keeps_extra_profiles(conn_settings: Settings) -> None:
+    settings = replace(conn_settings, ark_api_key="")
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "主力",
+            "base_url": "https://a.example.com/v1",
+            "model": "m-a",
+            "api_key": "key-a",
+        },
+        settings,
+    )
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "备用",
+            "base_url": "https://b.example.com/v1",
+            "model": "m-b",
+            "api_key": "key-b",
+        },
+        settings,
+    )
+    connections.save_connection(connections.KIND_LLM, {"model": "m-a2"}, settings)
+    profiles = connections.llm_profiles(settings)
+    assert [profile.name for profile in profiles] == ["主力", "备用"]
+    assert profiles[0].model == "m-a2"
+    assert profiles[1].model == "m-b"
+    with pytest.raises(connections.ConnectionConfigError):
+        connections.save_llm_profile("env", {"base_url": "https://x.test/v1"}, settings)
+    with pytest.raises(connections.ConnectionConfigError):
+        connections.remove_llm_profile("env", settings)
