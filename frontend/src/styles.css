@@ -173,6 +173,7 @@
   --mobile-topbar-h: 56px;
   --mobile-drawer-w: 280px;
   --mobile-gutter: 16px;
+  --mobile-review-big: 44px;
   --touch-min: 44px;
   --mobile-input-fs: 16px;
   --safe-top: env(safe-area-inset-top, 0px);
@@ -4670,4 +4671,204 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
     display: inline-flex; align-items: center; justify-content: center;
     min-height: var(--touch-min); padding: 0 12px;
   }
+}
+
+/* ==========================================================================
+   第 4 批窄屏：复盘 / 活动 / 设置 / 浮层收口
+   ========================================================================== */
+@media (max-width: 1079px) {
+  /* ---------- 浮层收口：弹窗、抽屉、气泡触控与边距 ---------- */
+  body .ant-modal .ant-modal-content { padding: 16px; }
+  body .ant-modal .ant-modal-close {
+    top: 8px; inset-inline-end: 8px;
+    width: var(--touch-min); height: var(--touch-min);
+  }
+  body .ant-modal .ant-modal-header { padding-right: 48px; }
+  .ant-drawer .ant-drawer-close { width: var(--touch-min); height: var(--touch-min); }
+  .ant-drawer .ant-drawer-header { padding: 8px 12px; }
+  .ant-drawer .ant-drawer-header-title { min-width: 0; }
+  .ant-popover { max-width: calc(100vw - 24px); }
+  .ant-popover .ant-btn { min-height: var(--touch-min); }
+  .ant-drawer .ant-input,
+  .ant-drawer .ant-input-affix-wrapper,
+  .ant-popover .ant-input,
+  .ant-popover .ant-input-affix-wrapper { min-height: var(--touch-min); }
+  .ant-popover .ant-popover-inner { padding: 12px; }
+  .ant-select-dropdown, .ant-dropdown { max-width: calc(100vw - 16px); }
+
+  /* 开关：视觉仍是 32×18 轨道，元素盒 48×44；轨道背景只画在内容盒上 */
+  .app-shell .app-content .ant-switch.ant-switch-small {
+    box-sizing: border-box;
+    width: 48px !important;
+    height: var(--touch-min) !important;
+    padding: 13px 8px;
+    border-radius: 22px;
+    background-clip: content-box !important;
+    box-shadow: none !important;
+  }
+  .app-shell .app-content .ant-switch.ant-switch-small .ant-switch-handle {
+    top: 15px; bottom: auto;
+    inset-inline-start: 10px !important;
+  }
+  .app-shell .app-content .ant-switch.ant-switch-small.ant-switch-checked .ant-switch-handle {
+    inset-inline-start: 24px !important;
+  }
+  .app-shell .app-content .ant-switch.ant-switch-small .ant-switch-inner {
+    width: 32px; height: 18px;
+  }
+
+  /* 弹窗内：理由按钮、记忆历史、飞书二维码 */
+  .ant-modal .correction-reasons { gap: 8px; }
+  .ant-modal .correction-reasons .ant-radio-button-wrapper {
+    display: inline-flex; align-items: center;
+    min-height: var(--touch-min); padding: 0 12px;
+    font-size: var(--fs-3);
+  }
+  .ant-modal .memory-history-list { max-height: min(56vh, 420px); }
+  .ant-modal .memory-history-row { padding: 10px; }
+  .ant-modal .memory-history-head { flex-wrap: wrap; gap: 6px 8px; }
+  .ant-modal .memory-history-toggle {
+    flex: 1 1 190px; flex-wrap: wrap; min-height: var(--touch-min); row-gap: 2px;
+  }
+  .ant-modal .memory-history-time { font-size: var(--fs-3); }
+  .ant-modal .memory-history-summary { font-size: var(--fs-2); }
+  .ant-modal .memory-history-head > .ant-btn { min-height: var(--touch-min); }
+  .ant-input-password .ant-input-suffix { padding-inline-start: 0; }
+  .ant-input-password .ant-input-password-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: var(--touch-min); height: var(--touch-min);
+    margin-inline-end: -8px; font-size: 16px;
+  }
+  .feishu-connect { min-height: 0; padding: 8px 0 4px; }
+  .feishu-qr { max-width: 100%; }
+  .feishu-qr canvas, .feishu-qr svg { max-width: 100%; height: auto !important; }
+
+  /* ---------- 复盘：单列、指标两列、操作 44px ---------- */
+  .app-content .review-page { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .app-content .review-row { padding: 16px; gap: 10px; }
+  .app-content .review-row::before { left: 16px; right: 16px; }
+  .app-content .review-page .review-row:nth-child(3) {
+    display: flex; flex-direction: column; align-items: stretch;
+    gap: 10px; grid-template-columns: none;
+  }
+  .app-content .review-page .review-row:nth-child(3) .review-kick { grid-column: auto; }
+  .app-content .review-kick { flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .app-content .review-big { font-size: var(--mobile-review-big); line-height: 1.05; }
+  .app-content .review-quote { font-size: var(--fs-5); line-height: 1.5; -webkit-line-clamp: 4; }
+  .app-content .review-acts { gap: 8px; }
+  .app-content .review-act { min-height: var(--touch-min); padding: 0 14px; font-size: var(--fs-3); }
+  .app-content .review-gap-cols { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .app-content .review-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .app-content .review-metric { padding: 10px 12px; }
+  .app-content .review-metric-rate { font-size: var(--fs-6); }
+  .app-content .review-real-rule { flex-wrap: wrap; gap: 8px; }
+  .app-content .review-real-rule-main { flex: 1 1 200px; }
+  .app-content .review-real-rule-acts { flex: 1 1 100%; justify-content: flex-start; gap: 8px; }
+  .app-content .review-real .review-kick { gap: 6px 10px; }
+  .app-content .review-real-note { align-items: flex-start; }
+
+  /* ---------- 活动：工具栏与时间线触控 44px ---------- */
+  .app-content .activity-head { flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .app-content .activity-updated { white-space: normal; }
+  .app-content .activity-toolbar { gap: 8px 10px; }
+  .app-content .activity-range button { min-height: var(--touch-min); padding: 0 14px; font-size: var(--fs-3); }
+  .app-content .activity-chips { margin-left: 0; gap: 8px; }
+  .app-content .activity-chip { min-height: var(--touch-min); padding: 0 12px; font-size: var(--fs-3); }
+  .app-content .activity-quiet-switch { min-height: var(--touch-min); gap: 8px; font-size: var(--fs-3); }
+  .app-content .activity-panel { padding: 12px; gap: 10px; }
+  .app-content .activity-panel-head { flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+  .app-content .activity-panel-head span { white-space: normal; }
+  .app-content .activity-agent { padding: 10px; gap: 8px 10px; }
+  .app-content .activity-kernel-actions { flex-wrap: wrap; gap: 8px 12px; }
+  .app-content .activity-kernel-task { flex-wrap: wrap; padding: 10px; gap: 6px 8px; }
+  .app-content .activity-kernel-task strong { white-space: normal; overflow-wrap: anywhere; }
+  .app-content .activity-kernel-reason { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; }
+  .app-content .activity-row-head { min-height: var(--touch-min); padding: 10px 12px; gap: 6px 8px; }
+  .app-content .activity-detail { padding: 4px 12px 14px; gap: 10px; }
+  .app-content .activity-output { min-height: var(--touch-min); padding: 0 12px; }
+  .app-content .activity-output b { max-width: 100%; }
+  .app-content .activity-fb { min-height: var(--touch-min); padding: 0 14px; font-size: var(--fs-3); }
+  .app-content .activity-feedback { gap: 8px; }
+  .app-content .activity-note { flex: 1 1 100%; flex-wrap: wrap; gap: 8px; }
+  .app-content .activity-note .ant-input { flex: 1 1 160px; }
+
+  /* ---------- 设置：单列、工具条与表单纵向排布 ---------- */
+  .app-content .settings-page { gap: 12px; }
+  .app-content .settings-head { flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .app-content .settings-account { flex-wrap: wrap; min-width: 0; }
+  .app-content .settings-grid { gap: 16px; }
+  .app-content .settings-col { gap: 16px; }
+  .app-content .settings-section-title { margin-bottom: 8px; }
+  .app-content .settings-fields { flex-direction: column; gap: 10px; }
+  .app-content .settings-field { flex: 1 1 auto; max-width: none; width: 100%; }
+  .app-content .settings-model-card .ant-card-body { padding: 12px 14px; }
+  .app-content .settings-grid > .settings-section:last-child .ant-card .ant-card-body { padding: 12px 14px; }
+  .app-content .settings-grid > .settings-section:last-child .ant-card .ant-card-head { padding: 0 14px; min-height: var(--touch-min); }
+  .app-content .settings-grid > .settings-section:last-child .ant-card .ant-card-head-wrapper { flex-wrap: wrap; gap: 4px 8px; padding: 4px 0; }
+  .app-content .settings-grid > .settings-section:last-child .ant-card .ant-card-extra { margin-inline-start: 0; }
+  .app-content .settings-grid > .settings-section:last-child .ant-card .ant-card-extra .ant-space { flex-wrap: wrap; row-gap: 4px; }
+  .app-content .settings-grid > .settings-section:last-child .ant-table-content { overflow-x: auto; max-width: 100%; }
+  .app-content .settings-grid > .settings-section:last-child .ant-table-content > table { min-width: 480px; }
+  .app-content .ds-grid { grid-template-columns: minmax(0, 1fr); gap: 2px 14px; }
+  .app-content .ds-row { align-items: flex-start; gap: 8px; padding: 10px 0; }
+  .app-content .ds-row:nth-last-child(-n+2) { border-bottom: 1px solid var(--border-soft); }
+  .app-content .ds-row:last-child { border-bottom: 0; }
+  .app-content .ds-title { flex-wrap: wrap; gap: 4px 8px; }
+  .app-content .ds-note { white-space: normal; overflow-wrap: anywhere; }
+  .app-content .conn-row { flex-wrap: wrap; row-gap: 6px; }
+  .app-content .conn-actions { flex: 1 1 100%; width: 100%; justify-content: flex-start; padding-left: 19px; }
+  .app-content .conn-actions .ant-btn { padding: 0 10px; }
+  .app-content .memory-doc-foot { flex-wrap: wrap; gap: 6px 8px; }
+  .app-content .memory-doc-status { flex: 1 1 140px; white-space: normal; }
+  .app-content .memory-doc-actions { flex: 1 1 auto; justify-content: flex-end; }
+  .app-content .memory-doc-actions .ant-btn-text { padding: 0 8px; }
+  .app-content .memory-history-list .ant-btn { min-height: var(--touch-min); }
+
+  /* ---------- AI 助理：入口 44px、抽屉与气泡收在屏内 ---------- */
+  .assistant-fab {
+    right: calc(16px + var(--safe-right));
+    bottom: calc(16px + var(--safe-bottom));
+    height: var(--touch-min); padding: 0 18px;
+    font-size: var(--fs-4);
+  }
+  .assistant-drawer .ant-drawer-content-wrapper { max-width: 100vw; }
+  .assistant-drawer .ant-drawer-section { max-width: 100vw; }
+  .assistant-drawer .ant-drawer-header { padding: 8px 12px; }
+  .assistant-drawer .ant-drawer-title { font-size: var(--fs-4); }
+  .assistant-drawer .assistant-messages { padding: 12px; gap: 10px; }
+  .assistant-drawer .assistant-composer { padding: 10px 12px calc(12px + var(--safe-bottom)); }
+  .assistant-drawer .assistant-context { flex-wrap: wrap; padding: 8px 12px; }
+  .assistant-drawer .assistant-quick-item { min-height: var(--touch-min); }
+  .assistant-drawer .assistant-followup {
+    display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 4px 12px;
+  }
+  .assistant-drawer .assistant-msg-action {
+    display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 2px;
+  }
+  .assistant-drawer .assistant-context-clear,
+  .assistant-drawer .assistant-sources-toggle,
+  .assistant-drawer .assistant-error-retry,
+  .assistant-drawer .assistant-error-close { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+  .assistant-drawer button.assistant-source {
+    display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 10px;
+  }
+  .assistant-drawer .assistant-proposal-confirm,
+  .assistant-drawer .assistant-proposal-ignore {
+    display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 12px;
+  }
+  .assistant-drawer .assistant-jump { height: auto; min-height: var(--touch-min); padding: 0 14px; }
+  .assistant-pop.ant-popover {
+    position: fixed !important;
+    inset: auto 12px calc(12px + var(--safe-bottom)) 12px !important;
+    transform: none !important;
+    width: auto !important; max-width: none !important;
+  }
+  .assistant-pop .ant-popover-arrow { display: none; }
+  .assistant-pop .ant-popover-inner { padding: 10px; }
+  .assistant-pop .assistant-history { width: 100% !important; max-width: 100%; }
+  .assistant-pop .assistant-history-scroll { max-height: min(46vh, 320px); }
+  .assistant-pop .assistant-history-list { max-height: min(34vh, 240px); }
+  .assistant-pop .assistant-candidate-pop { width: 100%; }
+  .assistant-pop .assistant-candidate-pop .ant-input { min-height: var(--touch-min); }
+  .assistant-pop .assistant-candidate-foot .ant-btn { min-height: var(--touch-min); }
 }

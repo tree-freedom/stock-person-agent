@@ -940,6 +940,7 @@ export default function AssistantDrawer() {
               onOpenChange={setHistoryOpen}
               trigger="click"
               placement="bottomRight"
+              rootClassName="assistant-pop"
               content={historyPanel}
             >
               <Button type="text" size="small">
@@ -1085,6 +1086,7 @@ export default function AssistantDrawer() {
                                   }}
                                   trigger="click"
                                   placement="bottomLeft"
+                                  rootClassName="assistant-pop"
                                   content={
                                     <NoteForm
                                       text={candidateText}
@@ -1116,6 +1118,7 @@ export default function AssistantDrawer() {
                                   }}
                                   trigger="click"
                                   placement="bottomLeft"
+                                  rootClassName="assistant-pop"
                                   content={
                                     <NoteForm
                                       text={memoryText}

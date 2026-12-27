@@ -62,7 +62,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 
 改完代码先自证，完整步骤见 [`docs/VERIFY.md`](docs/VERIFY.md)；仓库内技能入口见 [`.minimax/skills/verify/SKILL.md`](.minimax/skills/verify/SKILL.md)。核心三步：
 
-1. **跑起来**：能构建 / 启动 / 迁移就真跑；UI 改动用浏览器看真实渲染（1440 与 390 两档），别只读代码。
+1. **跑起来**：能构建 / 启动 / 迁移就真跑；UI 改动用浏览器看真实渲染（1440 桌面回归 + 390 / 360 手机必看 + 768 过渡），别只读代码。
 2. **试着弄坏它**：至少试两个边界——空态、异常 / 超大输入、重复点击、开关关掉。
 3. **说实况**：写清命令、退出码、通过数、截图或量测数字；失败贴错误，没跑写「没跑」。
 
