@@ -699,3 +699,41 @@ def test_kernel_endpoints_toggle_wake_and_feedback(patched) -> None:
         assert still_at > kernel._now() + timedelta(hours=4)
     finally:
         web.app.dependency_overrides.clear()
+
+
+def test_kernel_list_plans_hides_stale_model_blocker_when_configured(factory) -> None:
+    """配置好模型后，内核状态与 list_plans 工具都不再看到旧的「未配置研究模型」阻碍。"""
+    from stock_agent import plans
+    from stock_agent.database import AgentBlocker
+
+    now = datetime.now(UTC)
+    configured = _settings(ark_api_key="test-key")
+    no_key = _settings(ark_api_key="")
+    with factory() as db:
+        db.add(
+            AgentBlocker(
+                source="system",
+                kind="authorization",
+                title="还没有配置研究模型授权",
+                detail="未配置模型服务",
+                action_hint="去设置检查模型配置",
+                fingerprint=plans.MODEL_AUTH_FP,
+                status="open",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+        stale = kernel_tools.call(db, "list_plans", {})
+        assert [row["title"] for row in stale["blockers"]] == [
+            "还没有配置研究模型授权"
+        ]
+        filtered = kernel_tools.call(db, "list_plans", {}, settings=configured)
+        assert filtered["blockers"] == []
+        state = kernel.build_state_payload(db, configured, NOW)
+        assert state["未处理阻碍"] == []
+        ctx = {"created": [], "inspected": False, "tool_calls": 0}
+        executed = kernel._execute_tool(db, "list_plans", {}, ctx, configured)
+        assert executed["blockers"] == []
+        stale_state = kernel.build_state_payload(db, no_key, NOW)
+        assert stale_state["未处理阻碍"] == ["还没有配置研究模型授权"]

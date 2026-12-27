@@ -825,7 +825,7 @@ def refresh_plans(
             "updated": False,
             "skipped": "busy",
             "plans": list_plans(db),
-            "blockers": list_open_blockers(db),
+            "blockers": list_open_blockers(db, settings),
         }
     try:
         _sync_system_blockers(db, settings)
@@ -835,7 +835,7 @@ def refresh_plans(
                 "updated": False,
                 "skipped": "no-key",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         facts = collect_plan_facts(db, settings)
         digest = facts_digest(facts)
@@ -844,7 +844,7 @@ def refresh_plans(
                 "updated": False,
                 "skipped": "unchanged",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         current_plans = list_plans(db, status="active")
         open_agent = [
@@ -886,7 +886,7 @@ def refresh_plans(
                 "updated": False,
                 "skipped": "no-change",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         now = datetime.now(UTC)
         stats = _apply_plan_update(
@@ -901,7 +901,7 @@ def refresh_plans(
             "change_summary": summary,
             "stats": stats,
             "plans": list_plans(db),
-            "blockers": list_open_blockers(db),
+            "blockers": list_open_blockers(db, settings),
         }
     finally:
         _lock.release()

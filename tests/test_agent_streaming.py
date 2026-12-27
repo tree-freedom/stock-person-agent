@@ -325,3 +325,129 @@ def test_other_bad_request_with_effort_is_not_swallowed() -> None:
         client._structured("系统", "用户", RoleLens, max_tokens=1000)
 
     assert len(completions.calls) == 1
+
+
+def _tool_call_chunk(
+    *,
+    call_id: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int = 0,
+) -> SimpleNamespace:
+    delta = SimpleNamespace(
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                index=index,
+                id=call_id,
+                function=SimpleNamespace(name=name, arguments=arguments),
+            )
+        ],
+    )
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+
+_TOOL_SPEC = {
+    "type": "function",
+    "function": {"name": "list_triggers", "description": "查提醒", "parameters": {}},
+}
+
+
+def test_stream_tool_turn_accumulates_tool_call_chunks_and_reports_progress() -> None:
+    chunks = [
+        _tool_call_chunk(call_id="call_1", name="list_triggers", arguments=""),
+        _tool_call_chunk(arguments='{"a":'),
+        _tool_call_chunk(arguments="1}"),
+    ]
+    client, completions = _client(chunks)
+
+    events = list(
+        client.stream_tool_turn(
+            [{"role": "user", "content": "查提醒"}], [_TOOL_SPEC], max_tokens=500
+        )
+    )
+
+    assert [event["type"] for event in events] == ["tool_progress", "message"]
+    assert events[0]["name"] == "list_triggers"
+    assert events[0]["index"] == 0
+    message = events[1]["message"]
+    assert message.content == ""
+    assert len(message.tool_calls) == 1
+    tool_call = message.tool_calls[0]
+    assert tool_call.id == "call_1"
+    assert tool_call.function.name == "list_triggers"
+    assert tool_call.function.arguments == '{"a":1}'
+    call = completions.calls[0]
+    assert call["stream"] is True
+    assert call["stream_options"] == {"include_usage": True}
+    assert call["tools"] == [_TOOL_SPEC]
+    assert call["tool_choice"] == "auto"
+
+
+def test_stream_tool_turn_streams_content_deltas_in_order() -> None:
+    chunks = [_chunk("第一段"), _chunk("第二段")]
+    client, completions = _client(chunks)
+
+    events = list(
+        client.stream_tool_turn(
+            [{"role": "user", "content": "问题"}], [_TOOL_SPEC], max_tokens=500
+        )
+    )
+
+    assert [event["type"] for event in events] == ["delta", "delta", "message"]
+    assert [event["text"] for event in events if event["type"] == "delta"] == [
+        "第一段",
+        "第二段",
+    ]
+    assert events[-1]["message"].content == "第一段第二段"
+    assert events[-1]["message"].tool_calls == []
+    assert completions.calls[0]["stream"] is True
+
+
+class _ToolStreamRejectingCompletions:
+    """第一次带 stream+tools 返回 400，非流式带 tools 正常返回工具调用。"""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if kwargs.get("stream") and kwargs.get("tools"):
+            raise _BadRequest("streaming with tools is not supported")
+        if kwargs.get("tools"):
+            message = SimpleNamespace(
+                content="",
+                tool_calls=[
+                    SimpleNamespace(
+                        id="call_1",
+                        function=SimpleNamespace(name="list_triggers", arguments="{}"),
+                    )
+                ],
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        return _FakeStream([])
+
+
+def test_stream_tool_turn_falls_back_to_non_stream_when_provider_rejects() -> None:
+    settings = replace(Settings(), ark_api_key="test-key")
+    client = ArkResearchClient(settings, model="m-stream-tool-fallback")
+    completions = _ToolStreamRejectingCompletions()
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))  # type: ignore[assignment]
+    messages = [{"role": "user", "content": "查提醒"}]
+
+    events = list(client.stream_tool_turn(messages, [_TOOL_SPEC], max_tokens=500))
+
+    assert [event["type"] for event in events] == ["message"]
+    assert events[0]["message"].tool_calls[0].function.name == "list_triggers"
+    assert len(completions.calls) == 2
+    assert completions.calls[0]["stream"] is True
+    assert completions.calls[0]["tools"] == [_TOOL_SPEC]
+    assert "stream" not in completions.calls[1]
+    assert completions.calls[1]["tools"] == [_TOOL_SPEC]
+
+    # 记住这家不支持流式工具调用：下一次直接非流式，不再白挨一次 400
+    completions.calls.clear()
+    again = list(client.stream_tool_turn(messages, [_TOOL_SPEC], max_tokens=500))
+    assert [event["type"] for event in again] == ["message"]
+    assert len(completions.calls) == 1
+    assert "stream" not in completions.calls[0]

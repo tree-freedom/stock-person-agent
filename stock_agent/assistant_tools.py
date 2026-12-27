@@ -1511,7 +1511,7 @@ def call(
         if handler is not None:
             return handler(db, args)
         if name in kernel_tools.HANDLERS:
-            return kernel_tools.call(db, name, args)
+            return kernel_tools.call(db, name, args, settings)
         return {"error": f"未知工具：{name}"}
     except Exception as exc:  # noqa: BLE001 - 工具异常不能让工具循环挂掉
         try:

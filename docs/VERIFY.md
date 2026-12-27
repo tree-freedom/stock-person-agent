@@ -72,17 +72,17 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 
 按 dev-flow，1–15 分钟的全量测试值得建「按改动挑测试」机制（能预告跑哪几条、跑完报条数、0 条报错退出）；当前只有手动按模块挑，尚未建带自检的映射。
 
-## 6. 实测基线（2026-12-27，A 股 + 港股代码表数据源改造）
+## 6. 实测基线（2026-12-27，Bunny 式助手第 1 批：助理真流式 + 阻碍过滤）
 
-- 环境（一次性）：`python3 -m venv .venv`；后端依赖 `pip install -e '.[dev]'`（本机首次因 PyPI 连接重置失败，重试或 `uv pip install --python .venv/bin/python -e '.[dev]'` 均成功）；前端依赖 `(cd frontend && corepack pnpm install --frozen-lockfile)`（实测 5.3 秒，pnpm 10.18.3）。
+- 环境：工作树不单独建 venv，用主仓库 `.venv/bin/python`（已确认 `stock_agent.__file__` 指向工作树）；前端未改代码，按门禁把 `frontend/node_modules` 临时软链到主仓库依赖后跑 lint + build（验证完删除软链）。
 - `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
-- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1019 passed in 344.30s (0:05:44)`。
-- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：本次未改前端，未重跑（历史基线 6.98 秒，退出码 0）。
-- 后端门禁 ruff + pytest 合计约 348 秒（5 分 48 秒），两个退出码全 0；本次只改后端，前端 lint/build 未跑。
-- 全量耗时记录：2026-12-27，A 股 + 港股代码表数据源改造，1019 passed，约 348 秒；前一次同日 A 股改造为 327 秒（1004 passed），本次新增 15 条港股回归测试。
-- §2 隔离实例冒烟：约 2.3 秒就绪；`/api/health` 200（`status: ok`）；`/` 200（标题 `stock-person-agent`）；`/healthz` 返回 `ok dev`。
-- 港交所官方名单实测（只读）：`https://www.hkex.com.hk/eng/services/trading/securities/securitieslists/ListOfSecurities.xlsx` 可从容器 / 服务器下载（HTTP 200，约 1.32 MB）。Excel 单表 16,784 行 × 18 列，字段含 Stock Code / Name of Securities / Category / Sub-Category / ISIN / Trading Currency 等，没有退市标记、中文名、价格与估值；只取 `Category=Equity` 为 2,817 只（Main Board 2,483、GEM 304、Investment Companies 22、Trading Only 6、Depositary Receipts 2），名称全英文。与新浪港股全表 2,807 只逐项对比：新浪全部落在 Equity 内，官方多出 10 只（0.36%，含 2 只 DRS、GEM 等）；因缺现有链路依赖的中文名 / 行情字段，不硬换主源，改为备源 + 交叉校验。
-- 港股代码表改造实测（隔离临时库，真实上游，IPv4 优先 shim）：`POST /api/securities/universe/sync` 200，耗时 58.66 秒，total 10231（A 股 5585、ETF 1762、B 股 77、港股 2807）；`GET /api/datasource/health?live=1` 200（12.96 秒），`status: ok`，港股三项为新浪港股（主源）2807 行通过、港交所港股（备源）2817 只通过、东财港股（加速）因 push2 限流失败不影响出数；A 股交易所主源 5585 只通过，新浪 A 股（备源）、东财 A 股（加速）失败不影响出数。
-- 真实浏览器：Chromium 1440 与 390 宽度打开设置页，「行情数据源」卡显示港股三个检查项与「全部正常」，390 宽度无横向滚动；临时截图 `/tmp/stock-agent-verify-hk-20261227/settings_1440.png`、`settings_390_full.png`（不入库）。
-- 试坏示例：一次性脚本 monkeypatch 新浪港股坏 JSON，真实港交所官方名单退回 2817 只（`00001 CKH HOLDINGS`）；新浪 + 港交所都挂且东财完整时 `fetch_hk_listing` 仍抛错，不用东财兜底成员；港股 loader 抛异常时整轮同步继续（total 3），旧港股 00700 保持启用。另实测复现港股新浪接口偶发坏 JSON：隔离实例启动体检日志出现 `datasource hk_sina_spot failed: Expecting value: line 1 column 1 (char 0)`，重试后恢复。
-- 没跑：§3 全站 / 手机浏览器全站走查（本次不是界面改动，只验了设置页数据源卡）；模型 / 飞书通知真实调用；前端 lint/build（未改前端）；真实部署（未 push、未合并、未上线）。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1033 passed in 340.58s (0:05:40)`（新增 14 条回归用例，上次基线 1019 passed / 344.30s）。
+- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0，`eslint .` 通过，`tsc -b && vite build` 通过（726ms，dist 构建完成）。
+- 全量耗时记录：2026-12-27，Bunny 式助手第 1 批，1033 passed，约 341 秒；前一次同日 A 股 + 港股代码表数据源改造 1019 passed，约 344 秒；再前一次同日 A 股改造 1004 passed，约 327 秒。
+- §2 隔离实例（临时库 + 本机假 OpenAI 兼容网关 `/v1/chat/completions`，`ARK_API_KEY=''`）：未配模型时 `/api/health` 的 `ark_configured=false`、`POST /api/assistant/chat` 400，Chromium 1440 页面 `.assistant-fab` 为 0 个；配置指向假网关的本地档案后 `ark_configured=true`、FAB 1 个。停用档案后 `/api/plans` 重新显示旧阻碍，再启用又隐藏。
+- 接口实测（假网关按片延迟）：正常工具调用 SSE 事件 `start → tool（到价提醒）→ delta×4 → done`（4.37s）；服务商 400 拒绝 `stream+tools` 后退回非流式并记住（0.15s，同档案后续直接走非流式）；工具轮 500 失败走 `_stream_content_with_retry` 兜底产出回答（该回答无工具轮工具事件）；中途断流事件 `start → delta×2 → error → done`，库中保留部分内容「这是流到一半的回答」。
+- 真实浏览器（本机 Chromium 149 CDP，1440×900 / 390×844 / 360×800）：桌面抽屉宽 420、手机两档占满视口且 `scrollWidth === innerWidth`（390 / 360）、输入框字号 16px、390 发送按钮高 44px；发「现在有哪些到价提醒」时 0.35s 出现「正在查：到价提醒…▍」，正文分片在 2.62s / 2.89s / 3.60s / 3.95s 逐段增长（7 → 16 → 23 → 33 字），完成后显示来源 2 项与操作按钮；重新打开历史仍见该会话；间隔 0.35s 连按两次 Enter 只新增 1 个会话、1 条用户消息 + 1 条回答；控制台零报错、零异常。截图 `/tmp/verify-bunny-batch1/desktop-1440-progress.png`、`desktop-1440-streaming.png`、`desktop-1440-final.png`、`desktop-1440-history.png`、`mobile-390-final.png`、`mobile-360-final.png`、`desktop-1440-no-model.png`（不入库）。
+- 阻碍过滤实测（临时库预置旧「还没有配置研究模型授权」阻碍）：`plans.list_open_blockers(db)` 不传 settings 仍返回旧阻碍，传 settings 为空；`kernel_tools.call(db, "list_plans", {}, settings)` 为空；`assistant._today_pack` 不传 settings 仍返回、传 settings 为空；`build_context(..., settings=settings)` 为空；`GET /api/plans` 配好模型为空、停用档案后重现、再启用又为空。
+- 先红后绿：14 条新增用例在改动前基线（临时 `git worktree HEAD`）全部失败（13 条批量运行 `13 failed, 80 deselected in 13.33s`，DSML 补丁用例单独 `1 failed, 45 deselected in 2.75s`），改后全量里全部通过。
+- 只读审查（独立 verifier）：PASS，无阻断问题；按其提示顺手修掉未闭合 DSML 收尾丢内容的边缘路径并补回归用例（导致上面较前一次全量多 1 条用例与 1 次重跑）。
+- 没跑：真实模型服务商 / 真实数据源 / 飞书 / 推送与上线部署；非假网关服务商的不同错误文案分支由单测覆盖。

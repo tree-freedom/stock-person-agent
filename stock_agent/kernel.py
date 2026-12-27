@@ -520,7 +520,7 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
     holdings = kernel_tools.call(db, "list_holdings", {}).get("items", [])
     watch = kernel_tools.call(db, "list_watchlist", {}).get("items", [])
     pending = kernel_tools.call(db, "list_signals", {"limit": 5}).get("items", [])
-    plan_data = kernel_tools.call(db, "list_plans", {})
+    plan_data = kernel_tools.call(db, "list_plans", {}, settings)
     agenda = [
         {
             "id": row.id,
@@ -641,7 +641,7 @@ def _execute_tool(
 ) -> dict[str, Any]:
     if name == "schedule_task":
         return _tool_schedule_task(db, args, ctx, settings)
-    result = kernel_tools.call(db, name, args)
+    result = kernel_tools.call(db, name, args, settings)
     if name == "scan_industries" and not result.get("error"):
         ctx["inspected"] = True
     return result

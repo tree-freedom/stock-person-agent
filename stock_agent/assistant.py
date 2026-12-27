@@ -681,7 +681,9 @@ def _focus_rollback(session: Session) -> None:
         pass
 
 
-def _today_pack(session: Session) -> tuple[dict[str, Any], list[str]]:
+def _today_pack(
+    session: Session, settings: Settings | None = None
+) -> tuple[dict[str, Any], list[str]]:
     """当前计划、待处理阻碍与今日推荐：助理回答「我现在有什么计划」时的事实来源。"""
     pack: dict[str, Any] = {}
     sources: list[str] = []
@@ -705,7 +707,7 @@ def _today_pack(session: Session) -> tuple[dict[str, Any], list[str]]:
         _focus_rollback(session)
         pack["plans"] = []
     try:
-        rows = plans.list_open_blockers(session)[:8]
+        rows = plans.list_open_blockers(session, settings)[:8]
         pack["blockers"] = [
             {
                 "id": row["id"],
@@ -751,6 +753,7 @@ def build_context(
     *,
     focus_type: str | None = None,
     focus_id: int | None = None,
+    settings: Settings | None = None,
 ) -> dict[str, Any]:
     """拼出这一轮给模型的工作台数据快照。"""
     focus_pack = _focus_pack(session, focus_type, focus_id)
@@ -769,7 +772,7 @@ def build_context(
     securities = securities[:MAX_SECURITIES]
 
     payload, sources, held, active_triggers = _global_pack(session)
-    today_pack, today_sources = _today_pack(session)
+    today_pack, today_sources = _today_pack(session, settings)
     payload = {"today": _today(), **payload, **today_pack}
     sources.extend(today_sources)
     if focus_pack:
@@ -1064,6 +1067,7 @@ def prepare_chat(
         question,
         focus_type=focus_type,
         focus_id=focus_id,
+        settings=settings,
     )
 
     if conversation is None:
@@ -1139,7 +1143,9 @@ def prepare_regenerate(
     if user_row is None:
         raise AssistantError("找不到这条回答对应的问题")
     question = validate_question(user_row.content, settings)
-    context = build_context(session, conversation.security_id, question)
+    context = build_context(
+        session, conversation.security_id, question, settings=settings
+    )
     prior = _history(session, conversation.id, before_id=user_row.id)
     resolved = resolve_llm(session, "assistant", settings)
     model = resolved.model
@@ -1264,6 +1270,10 @@ def _strip_dsml_events(events: Iterator[dict[str, Any]]) -> Iterator[dict[str, A
     buf = ""
     in_block = False
     for event in events:
+        if event.get("type") == "dsml_reset":
+            # 上一轮畸形 DSML 没闭合时，收尾流式前先清掉残留状态，避免吞掉干净回答
+            buf, in_block = "", False
+            continue
         if event.get("type") != "delta":
             if buf and not in_block:
                 yield {"type": "delta", "text": buf}
@@ -1303,6 +1313,47 @@ def _strip_dsml_events(events: Iterator[dict[str, Any]]) -> Iterator[dict[str, A
         yield {"type": "delta", "text": buf}
 
 
+def _wrap_up_events(
+    client: Any, turn: ChatTurn, messages: list[dict[str, Any]]
+) -> Iterator[dict[str, Any]]:
+    """不带工具再流式收尾：必须明说「不要再调用工具」，否则模型会把调用写成 DSML 原文。"""
+    for piece in client.chat_stream(
+        turn.system_prompt,
+        [*messages[1:], {"role": "user", "content": WRAP_UP_NOTE}],
+        max_tokens=MAX_TOKENS,
+    ):
+        yield {"type": "delta", "text": piece}
+
+
+def _fallback_answer_events(
+    client: Any,
+    turn: ChatTurn,
+    messages: list[dict[str, Any]],
+    *,
+    used_tool: bool,
+) -> Iterator[dict[str, Any]]:
+    """工具轮失败后的兜底：优先走带重试的流式收集，再退回普通流式。"""
+    retry = getattr(client, "_stream_content_with_retry", None)
+    if callable(retry):
+        fallback_messages = list(messages)
+        if used_tool:
+            fallback_messages.append({"role": "user", "content": WRAP_UP_NOTE})
+        content, _usage = retry(fallback_messages, MAX_TOKENS)
+        if content.strip():
+            yield {"type": "delta", "text": content}
+            return
+    stream = getattr(client, "chat_stream", None)
+    if not callable(stream):
+        raise RuntimeError("模型没有可用的流式回答方式")
+    history = (
+        [*messages[1:], {"role": "user", "content": WRAP_UP_NOTE}]
+        if used_tool
+        else turn.messages
+    )
+    for piece in stream(turn.system_prompt, history, max_tokens=MAX_TOKENS):
+        yield {"type": "delta", "text": piece}
+
+
 def _answer_events(
     client: Any, turn: ChatTurn, bind: Bind, settings: Settings | None = None
 ) -> Iterator[dict[str, Any]]:
@@ -1310,10 +1361,14 @@ def _answer_events(
 
     事件：{"type": "delta", "text"} / {"type": "tool", "name", "label"} /
     {"type": "proposal", "proposal"} / {"type": "permission_request", "request"}。
-    没有 tool_turn 的客户端（旧桩）退回普通流式。
+    有 stream_tool_turn 的客户端每轮都走流式（正文边收边下发，工具名一出现就先报进度）；
+    旧桩客户端没有 stream_tool_turn 时退回 tool_turn。工具轮失败但还没吐出正文时走
+    _stream_content_with_retry 兜底，不直接挂掉。
     """
+    stream_tool_turn = getattr(client, "stream_tool_turn", None)
     tool_turn = getattr(client, "tool_turn", None)
-    if not callable(tool_turn):
+    use_stream = callable(stream_tool_turn)
+    if not use_stream and not callable(tool_turn):
         for piece in client.chat_stream(turn.system_prompt, turn.messages, max_tokens=MAX_TOKENS):
             yield {"type": "delta", "text": piece}
         return
@@ -1323,33 +1378,64 @@ def _answer_events(
     ]
     used_tool = False
     for _ in range(MAX_TOOL_ROUNDS):
+        emitted_content = False
+        announced_indices: set[Any] = set()
+        message: Any = None
         try:
-            message = tool_turn(messages, assistant_tools.TOOL_SPECS)
+            if use_stream:
+                for event in stream_tool_turn(
+                    messages, assistant_tools.TOOL_SPECS, max_tokens=MAX_TOKENS
+                ):
+                    kind = event.get("type")
+                    if kind == "delta":
+                        text = str(event.get("text") or "")
+                        if text:
+                            emitted_content = True
+                            yield {"type": "delta", "text": text}
+                    elif kind == "tool_progress":
+                        name = str(event.get("name") or "")
+                        index = event.get("index")
+                        if index is not None:
+                            announced_indices.add(index)
+                        if name:
+                            yield {
+                                "type": "tool",
+                                "name": name,
+                                "label": assistant_tools.label(name),
+                            }
+                    elif kind == "message":
+                        message = event.get("message")
+            else:
+                message = tool_turn(messages, assistant_tools.TOOL_SPECS)
         except Exception as exc:  # noqa: BLE001
-            if used_tool:
+            if emitted_content:
+                # 已经流给用户的内容不能悄悄重来一遍；交给上层出 error，已生成部分照常落库
                 raise
-            # 还没用过工具就失败（例如接口不支持 tools）：退回普通流式，别让回答直接挂掉
-            logger.warning("助理工具轮失败，退回普通流式：%s", exc)
-            for piece in client.chat_stream(
-                turn.system_prompt, turn.messages, max_tokens=MAX_TOKENS
-            ):
-                yield {"type": "delta", "text": piece}
+            logger.warning("助理工具轮失败，改走兜底回答：%s", exc)
+            yield from _fallback_answer_events(client, turn, messages, used_tool=used_tool)
+            return
+        if message is None:
+            if emitted_content:
+                raise RuntimeError("模型流式输出没有返回完整消息")
+            logger.warning("助理工具轮没有返回消息，改走兜底回答")
+            yield from _fallback_answer_events(client, turn, messages, used_tool=used_tool)
             return
         tool_calls = list(getattr(message, "tool_calls", None) or [])
         content = str(getattr(message, "content", None) or "")
         if not tool_calls:
+            if emitted_content:
+                if DSML_START in content:
+                    # 模型把工具调用写成了 DSML 正文：正文增量已被外层剪掉，再补一轮干净的收尾流式
+                    logger.warning("模型把工具调用写成了 DSML 正文，改走收尾流式")
+                    yield {"type": "dsml_reset"}
+                    yield from _wrap_up_events(client, turn, messages)
+                return
             if content.strip() and DSML_START not in content:
                 yield {"type": "delta", "text": content}
                 return
             if content.strip():
-                # 模型把工具调用写成了 DSML 正文：不直出，改走带禁工具指令的收尾流式
                 logger.warning("模型把工具调用写成了 DSML 正文，改走收尾流式")
-                for piece in client.chat_stream(
-                    turn.system_prompt,
-                    [*messages[1:], {"role": "user", "content": WRAP_UP_NOTE}],
-                    max_tokens=MAX_TOKENS,
-                ):
-                    yield {"type": "delta", "text": piece}
+                yield from _wrap_up_events(client, turn, messages)
                 return
             for piece in client.chat_stream(
                 turn.system_prompt, turn.messages, max_tokens=MAX_TOKENS
@@ -1377,7 +1463,9 @@ def _answer_events(
         for tc in tool_calls:
             name = str(getattr(tc.function, "name", "") or "")
             args = _parse_tool_args(getattr(tc.function, "arguments", ""))
-            yield {"type": "tool", "name": name, "label": assistant_tools.label(name)}
+            index = getattr(tc, "index", None)
+            if index is None or index not in announced_indices:
+                yield {"type": "tool", "name": name, "label": assistant_tools.label(name)}
             result = _run_tool(bind, name, args, settings)
             proposal = result.get("proposal") if isinstance(result, dict) else None
             if isinstance(proposal, dict):
@@ -1397,13 +1485,7 @@ def _answer_events(
                 }
             )
     # 工具轮用完模型还没给正文：不带工具再流式收尾，保证一定有回答。
-    # 必须明说「不要再调用工具」：模型仍想调工具时会把调用写成 DSML 原文直接流出来。
-    for piece in client.chat_stream(
-        turn.system_prompt,
-        [*messages[1:], {"role": "user", "content": WRAP_UP_NOTE}],
-        max_tokens=MAX_TOKENS,
-    ):
-        yield {"type": "delta", "text": piece}
+    yield from _wrap_up_events(client, turn, messages)
 
 
 def stream_events(settings: Settings, turn: ChatTurn, bind: Bind) -> Iterator[dict[str, Any]]:

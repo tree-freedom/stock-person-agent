@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from openai import APIConnectionError
+from openai import APIConnectionError, APIError
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
@@ -1895,3 +1895,502 @@ def test_assistant_uses_assistant_role_profile(
     assert call["llm"].profile_id == assistant_profile_id
     assert call["llm"].base_url == "https://assistant.example.com/v1"
     assert call["llm"].api_key == "assistant-key"
+
+def test_assistant_streaming_dsml_wrap_up_survives_unclosed_block(
+    desk: Desk, monkeypatch
+) -> None:
+    """流式工具轮把 DSML 写到一半截断：收尾流式仍要把干净回答吐出来并落库。"""
+    dsml = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="list_triggers">'
+    seen = _install_stream_tool_client(
+        monkeypatch,
+        [
+            [
+                {"type": "delta", "text": "<｜｜DSML｜｜"},
+                {
+                    "type": "delta",
+                    "text": ' calls>\n<｜｜DSML｜｜ invoke name="list_triggers">',
+                },
+                {
+                    "type": "message",
+                    "message": SimpleNamespace(content=dsml, tool_calls=None),
+                },
+            ]
+        ],
+        stream_pieces=["现在还没拿到数据，换个问法再试。"],
+    )
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    text = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert text == "现在还没拿到数据，换个问法再试。"
+    assert "DSML" not in text
+    assert len(seen["stream_tool_turns"]) == 1
+    assert len(seen["streams"]) == 1
+    with desk.factory() as session:
+        saved = session.scalars(
+            select(AssistantMessage).where(AssistantMessage.role == "assistant")
+        ).all()
+        assert [row.content for row in saved] == ["现在还没拿到数据，换个问法再试。"]
+
+
+def _install_stream_tool_client(
+    monkeypatch,
+    rounds: list,
+    *,
+    retry_content: str | None = None,
+    stream_pieces: list[str] | None = None,
+):
+    """装一个支持流式工具调用的假客户端：按脚本产出 delta / tool_progress / message。"""
+    seen: dict[str, list] = {
+        "stream_tool_turns": [],
+        "streams": [],
+        "retries": [],
+    }
+
+    class StreamToolClient:
+        def __init__(
+            self, settings, event_sink=None, on_token=None, model=None, effort="", llm=None
+        ):
+            pass
+
+        def stream_tool_turn(self, messages, tools, max_tokens=2400):
+            seen["stream_tool_turns"].append(
+                {
+                    "messages": [dict(row) for row in messages],
+                    "tools": tools,
+                    "max_tokens": max_tokens,
+                }
+            )
+            if not rounds:
+                yield {
+                    "type": "message",
+                    "message": SimpleNamespace(content="", tool_calls=None),
+                }
+                return
+            script = rounds.pop(0)
+            if callable(script):
+                yield from script()
+                return
+            yield from script
+
+        def chat_stream(self, system, messages, max_tokens=2400):
+            seen["streams"].append({"system": system, "messages": messages})
+            yield from (
+                stream_pieces if stream_pieces is not None else ["流式兜底回答"]
+            )
+
+        def _stream_content_with_retry(self, messages, max_tokens):
+            seen["retries"].append(
+                {
+                    "messages": [dict(row) for row in messages],
+                    "max_tokens": max_tokens,
+                }
+            )
+            if retry_content is None:
+                raise RuntimeError("没有配置重试兜底内容")
+            return retry_content, {}
+
+    monkeypatch.setattr(assistant, "ArkResearchClient", StreamToolClient)
+    return seen
+
+
+def _stream_tool_call_round(
+    name: str,
+    args: str = "{}",
+    call_id: str = "call_1",
+    index: int = 0,
+    *,
+    progress: bool = True,
+) -> list[dict]:
+    events: list[dict] = []
+    if progress:
+        events.append({"type": "tool_progress", "name": name, "index": index})
+    events.append(
+        {
+            "type": "message",
+            "message": SimpleNamespace(
+                content="",
+                tool_calls=[
+                    SimpleNamespace(
+                        index=index,
+                        id=call_id,
+                        function=SimpleNamespace(name=name, arguments=args),
+                    )
+                ],
+            ),
+        }
+    )
+    return events
+
+
+def _stream_text_round(pieces: list[str]):
+    def script():
+        for piece in pieces:
+            yield {"type": "delta", "text": piece}
+        yield {
+            "type": "message",
+            "message": SimpleNamespace(content="".join(pieces), tool_calls=None),
+        }
+
+    return script
+
+
+class _BadRequestError(APIError):
+    def __init__(self, message: str = "streaming with tools is not supported") -> None:
+        super().__init__(
+            message,
+            request=httpx.Request("POST", "https://fake.example/v1/chat/completions"),
+            body=None,
+        )
+        self.status_code = 400
+
+
+class _AssistantCompletions:
+    """给真实 ArkResearchClient 喂预设响应（流式 / 非流式 / 抛错）。"""
+
+    def __init__(self, responses: list) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def _tool_delta_chunk(
+    name: str, args: str = "{}", call_id: str = "call_1", index: int = 0
+) -> SimpleNamespace:
+    delta = SimpleNamespace(
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                index=index,
+                id=call_id,
+                function=SimpleNamespace(name=name, arguments=args),
+            )
+        ],
+    )
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+
+def test_assistant_streams_tool_call_rounds_and_final_answer_in_order(
+    desk: Desk, monkeypatch
+) -> None:
+    """真流式工具循环：工具名一出现就报进度，最后一轮正文按分片顺序流给前端。"""
+    seen = _install_stream_tool_client(
+        monkeypatch,
+        [
+            _stream_tool_call_round("list_triggers", "{}", "call_1"),
+            _stream_text_round(["现在有 1 条", "到价提醒，", "目标价 60。"]),
+        ],
+    )
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == [
+        "start",
+        "tool",
+        "delta",
+        "delta",
+        "delta",
+        "done",
+    ]
+    assert events[1] == {"type": "tool", "name": "list_triggers", "label": "到价提醒"}
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == (
+        "现在有 1 条到价提醒，目标价 60。"
+    )
+    assert len(seen["stream_tool_turns"]) == 2
+    second_messages = seen["stream_tool_turns"][1]["messages"]
+    tool_message = next(message for message in second_messages if message.get("role") == "tool")
+    assert "60" in tool_message["content"]
+    assert seen["streams"] == []
+    detail = desk.client.get(
+        f"/api/assistant/conversations/{events[0]['conversation_id']}"
+    ).json()
+    assert detail["messages"][-1]["content"] == "现在有 1 条到价提醒，目标价 60。"
+
+
+def test_assistant_uses_real_client_stream_tool_turn(desk: Desk, monkeypatch) -> None:
+    from stock_agent.agent import clear_effort_support_cache
+
+    clear_effort_support_cache()
+    completions = _AssistantCompletions(
+        [
+            _FakeStream([_tool_delta_chunk("list_triggers")]),
+            _FakeStream([_chunk("现在有 1 条"), _chunk("到价提醒。")]),
+        ]
+    )
+
+    def factory(*args, **kwargs):
+        client = ArkResearchClient(*args, **kwargs)
+        client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        return client
+
+    monkeypatch.setattr(assistant, "ArkResearchClient", factory)
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == [
+        "start",
+        "tool",
+        "delta",
+        "delta",
+        "done",
+    ]
+    assert events[1]["label"] == "到价提醒"
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == (
+        "现在有 1 条到价提醒。"
+    )
+    assert completions.calls[0]["stream"] is True
+    assert "tools" in completions.calls[0]
+    assert completions.calls[1]["stream"] is True
+    assert "tools" in completions.calls[1]
+
+
+def test_assistant_falls_back_to_non_stream_when_stream_tools_rejected(
+    desk: Desk, monkeypatch
+) -> None:
+    from stock_agent.agent import clear_effort_support_cache
+
+    clear_effort_support_cache()
+    tool_message = SimpleNamespace(
+        content="",
+        tool_calls=[
+            SimpleNamespace(
+                id="call_1",
+                function=SimpleNamespace(name="list_triggers", arguments="{}"),
+            )
+        ],
+    )
+    final_message = SimpleNamespace(
+        content="回落非流式也能查：现在有 1 条到价提醒。", tool_calls=None
+    )
+    completions = _AssistantCompletions(
+        [
+            _BadRequestError(),
+            SimpleNamespace(choices=[SimpleNamespace(message=tool_message)]),
+            SimpleNamespace(choices=[SimpleNamespace(message=final_message)]),
+        ]
+    )
+
+    def factory(*args, **kwargs):
+        client = ArkResearchClient(*args, **kwargs)
+        client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        return client
+
+    monkeypatch.setattr(assistant, "ArkResearchClient", factory)
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == ["start", "tool", "delta", "done"]
+    assert events[1]["label"] == "到价提醒"
+    assert events[2]["text"] == final_message.content
+    assert len(completions.calls) == 3
+    assert completions.calls[0]["stream"] is True
+    assert "stream" not in completions.calls[1]
+    assert "stream" not in completions.calls[2]
+    detail = desk.client.get(
+        f"/api/assistant/conversations/{events[0]['conversation_id']}"
+    ).json()
+    assert detail["messages"][-1]["content"] == final_message.content
+
+
+def test_assistant_tool_round_failure_uses_retry_fallback(desk: Desk, monkeypatch) -> None:
+    """工具轮之后失败（还没吐正文）不直接 raise，改走 _stream_content_with_retry。"""
+
+    def failing_round():
+        raise RuntimeError("模型调用失败：timeout")
+        yield  # pragma: no cover
+
+    seen = _install_stream_tool_client(
+        monkeypatch,
+        [
+            _stream_tool_call_round("list_triggers", "{}", "call_1"),
+            failing_round,
+        ],
+        retry_content="根据查到的数据：现在有 1 条到价提醒。",
+    )
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == ["start", "tool", "delta", "done"]
+    assert events[2]["text"] == "根据查到的数据：现在有 1 条到价提醒。"
+    assert len(seen["retries"]) == 1
+    retry_messages = seen["retries"][0]["messages"]
+    assert any(message.get("role") == "tool" for message in retry_messages)
+    assert retry_messages[-1]["role"] == "user"
+    assert "不要再调用任何工具" in retry_messages[-1]["content"]
+    detail = desk.client.get(
+        f"/api/assistant/conversations/{events[0]['conversation_id']}"
+    ).json()
+    assert detail["messages"][-1]["content"] == "根据查到的数据：现在有 1 条到价提醒。"
+
+
+def test_assistant_real_client_tool_round_failure_uses_stream_retry(
+    desk: Desk, monkeypatch
+) -> None:
+    from stock_agent.agent import clear_effort_support_cache
+
+    clear_effort_support_cache()
+    completions = _AssistantCompletions(
+        [
+            _FakeStream([_tool_delta_chunk("list_triggers")]),
+            APIConnectionError(
+                request=httpx.Request("POST", "https://fake.example/v1/chat/completions")
+            ),
+            _FakeStream([_chunk("兜底"), _chunk("回答")]),
+        ]
+    )
+
+    def factory(*args, **kwargs):
+        client = ArkResearchClient(*args, **kwargs)
+        client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        return client
+
+    monkeypatch.setattr(assistant, "ArkResearchClient", factory)
+    response = desk.client.post(
+        "/api/assistant/chat", json={"message": "现在有哪些到价提醒"}
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == ["start", "tool", "delta", "done"]
+    assert events[2]["text"] == "兜底回答"
+    assert len(completions.calls) == 3
+    assert completions.calls[0]["stream"] is True and "tools" in completions.calls[0]
+    assert completions.calls[1]["stream"] is True and "tools" in completions.calls[1]
+    assert completions.calls[2]["stream"] is True and "tools" not in completions.calls[2]
+    assert completions.calls[2]["stream_options"] == {"include_usage": True}
+
+
+def test_streaming_tool_round_abort_saves_partial_reply(
+    desk: Desk, monkeypatch
+) -> None:
+    _install_stream_tool_client(
+        monkeypatch,
+        [
+            [
+                {"type": "delta", "text": "第一段"},
+                {"type": "delta", "text": "第二段"},
+                {
+                    "type": "message",
+                    "message": SimpleNamespace(
+                        content="第一段第二段", tool_calls=None
+                    ),
+                },
+            ],
+        ],
+    )
+    with desk.factory() as session:
+        turn = assistant.prepare_chat(
+            session, desk.settings, message="讲讲美的集团", security_id=desk.meidi_id
+        )
+    stream = assistant.stream_events(desk.settings, turn, desk.engine)
+    assert next(stream)["type"] == "start"
+    assert next(stream) == {"type": "delta", "text": "第一段"}
+    with desk.factory() as session:
+        rows = session.scalars(
+            select(AssistantMessage).where(AssistantMessage.role == "assistant")
+        ).all()
+        assert [row.content for row in rows] == ["第一段"]
+    assert next(stream) == {"type": "delta", "text": "第二段"}
+    stream.close()
+    with desk.factory() as session:
+        rows = session.scalars(
+            select(AssistantMessage).where(AssistantMessage.role == "assistant")
+        ).all()
+        assert [row.content for row in rows] == ["第一段第二段"]
+
+
+def test_regenerate_streams_tool_round_and_overwrites_last_answer(
+    desk: Desk, fake_model, monkeypatch
+) -> None:
+    fake_model.pieces = ["原来的回答。"]
+    first = _events(
+        desk.client.post(
+            "/api/assistant/chat",
+            json={"message": "现在有哪些到价提醒", "security_id": desk.meidi_id},
+        )
+    )
+    conversation_id = first[0]["conversation_id"]
+    message_id = first[-1]["message_id"]
+    seen = _install_stream_tool_client(
+        monkeypatch,
+        [
+            _stream_tool_call_round("list_triggers", "{}", "call_1"),
+            _stream_text_round(["重答第一段，", "重答第二段。"]),
+        ],
+    )
+    regenerated = desk.client.post(f"/api/assistant/messages/{message_id}/regenerate")
+    assert regenerated.status_code == 200
+    events = _events(regenerated)
+    assert [event["type"] for event in events] == [
+        "start",
+        "tool",
+        "delta",
+        "delta",
+        "done",
+    ]
+    assert events[-1]["message_id"] == message_id
+    assert "".join(event["text"] for event in events if event["type"] == "delta") == (
+        "重答第一段，重答第二段。"
+    )
+    assert seen["streams"] == []
+    detail = desk.client.get(f"/api/assistant/conversations/{conversation_id}").json()
+    assert detail["message_count"] == 2
+    assert detail["messages"][-1]["id"] == message_id
+    assert detail["messages"][-1]["content"] == "重答第一段，重答第二段。"
+
+
+def test_today_pack_and_tools_hide_stale_model_blocker_when_configured(desk: Desk) -> None:
+    from stock_agent import plans
+    from stock_agent.database import AgentBlocker
+
+    with desk.factory() as session:
+        now = datetime.now(UTC)
+        session.add(
+            AgentBlocker(
+                source="system",
+                kind="authorization",
+                title="还没有配置研究模型授权",
+                detail="未配置模型服务",
+                action_hint="去设置检查模型配置",
+                fingerprint=plans.MODEL_AUTH_FP,
+                status="open",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+
+        pack, sources = assistant._today_pack(session, desk.settings)
+        assert pack["blockers"] == []
+        assert "待处理阻碍" not in sources
+        context = assistant.build_context(
+            session, None, "我现在有什么计划", settings=desk.settings
+        )
+        assert context["payload"]["blockers"] == []
+        assert "待处理阻碍" not in context["sources"]
+        turn = assistant.prepare_chat(session, desk.settings, message="我现在有什么阻碍？")
+        assert "待处理阻碍" not in turn.sources
+        assert "还没有配置研究模型授权" not in turn.messages[-1]["content"]
+
+        tool_filtered = assistant_tools.call(session, "list_plans", {}, settings=desk.settings)
+        assert tool_filtered["blockers"] == []
+        tool_all = assistant_tools.call(session, "list_plans", {})
+        assert [row["title"] for row in tool_all["blockers"]] == [
+            "还没有配置研究模型授权"
+        ]
+
+        no_key = replace(desk.settings, ark_api_key="")
+        stale_pack, stale_sources = assistant._today_pack(session, no_key)
+        assert [row["title"] for row in stale_pack["blockers"]] == [
+            "还没有配置研究模型授权"
+        ]
+        assert "待处理阻碍" in stale_sources
