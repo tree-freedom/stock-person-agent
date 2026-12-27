@@ -9,6 +9,7 @@ import SettingsPage from './pages/SettingsPage'
 import SecurityPage from './pages/SecurityPage'
 import SimAccountView from './components/SimAccountView'
 import AssistantDrawer from './components/AssistantDrawer'
+import MobileNav from './components/MobileNav'
 import LoginPage from './pages/LoginPage'
 import { useAuth } from './auth'
 
@@ -113,6 +114,13 @@ export default function App() {
             ? '/'
             : null
 
+  const allNav = [...NAV, ACTIVITY_NAV]
+  const currentLabel = onSettings
+    ? '设置'
+    : location.pathname.startsWith('/security/')
+      ? '个股详情'
+      : allNav.find((item) => item.value === active)?.label ?? '今天'
+
   if (loading) {
     return (
       <div className="auth-splash">
@@ -124,6 +132,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <MobileNav items={allNav} active={active} onSettings={onSettings} pageTitle={currentLabel} />
       <aside className="rail">
         <button type="button" className="rail-brand" title="stock-person-agent · 投研终端" aria-label="stock-person-agent 投研终端，返回今天" onClick={() => navigate('/')}>
           <span className="rail-mark">S</span>
