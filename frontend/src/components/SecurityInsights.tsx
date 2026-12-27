@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { Table } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import { date, pct, signedPct } from '../format'
@@ -16,6 +16,21 @@ import type {
   StatCell,
   StatsData,
 } from '../types'
+
+const NARROW_QUERY = '(max-width: 1079px)'
+
+/** 窄屏检测：与 styles.css 窄屏层断点一致（<1080px）。 */
+function useNarrowScreen(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches)
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_QUERY)
+    const sync = () => setNarrow(query.matches)
+    sync()
+    query.addEventListener('change', sync)
+    return () => query.removeEventListener('change', sync)
+  }, [])
+  return narrow
+}
 
 /** 涨红跌绿（与全站 .sim-up / .sim-down 一致）；0 与空值不着色。 */
 function toneOf(value: number | null | undefined): string {
@@ -154,6 +169,9 @@ const RECENT_PERIODS = 6
 const SCROLL_OVER_PERIODS = 8
 const SCROLL_FIRST_WIDTH = 300
 const SCROLL_PERIOD_WIDTH = 120
+/** 窄屏：不管几期都固定列宽 + 横向滚动，首列与每期收窄，避免挤成不可读。 */
+const NARROW_FIRST_WIDTH = 128
+const NARROW_PERIOD_WIDTH = 104
 const FIN_SPANS: { key: FinSpan; label: string }[] = [
   { key: 'recent', label: '近 6 期' },
   { key: 'all', label: '全部' },
@@ -471,8 +489,11 @@ interface IndicatorTableRow {
 
 /** 主要指标分组表：组标题整行，值 + 同比小字；全部期数时固定列宽 + 首列冻结。 */
 function FinIndicatorTable({ view, scrollable }: { view: FinView; scrollable: boolean }) {
+  const narrow = useNarrowScreen()
   const periods = view.metrics
-  const scrolling = scrollable && periods.length > SCROLL_OVER_PERIODS
+  const scrolling = narrow ? periods.length > 0 : scrollable && periods.length > SCROLL_OVER_PERIODS
+  const firstWidth = narrow ? NARROW_FIRST_WIDTH : SCROLL_FIRST_WIDTH
+  const periodColWidth = narrow ? NARROW_PERIOD_WIDTH : SCROLL_PERIOD_WIDTH
   const rows: IndicatorTableRow[] = []
   view.indicator_groups.forEach((group) => {
     rows.push({ label: group.title, kind: 'money', values: [], group: true })
@@ -484,7 +505,7 @@ function FinIndicatorTable({ view, scrollable }: { view: FinView; scrollable: bo
     {
       title: '指标',
       dataIndex: 'label',
-      width: scrolling ? SCROLL_FIRST_WIDTH : '24%',
+      width: scrolling ? firstWidth : '24%',
       fixed: scrolling ? ('left' as const) : undefined,
       onCell: (row) => (row.group ? { colSpan: scrolling ? 1 : periods.length + 1 } : {}),
       render: (value: string, row: IndicatorTableRow) =>
@@ -497,7 +518,7 @@ function FinIndicatorTable({ view, scrollable }: { view: FinView; scrollable: bo
     ...periods.map((period, index) => ({
       title: <span title={period.report_date}>{period.period}</span>,
       key: period.report_date + '-' + index,
-      width: scrolling ? SCROLL_PERIOD_WIDTH : periodWidth(periods.length),
+      width: scrolling ? periodColWidth : periodWidth(periods.length),
       align: 'right' as const,
       onCell: (row: IndicatorTableRow) =>
         row.group ? { colSpan: scrolling ? (index === 0 ? periods.length : 0) : 0 } : {},
@@ -528,7 +549,7 @@ function FinIndicatorTable({ view, scrollable }: { view: FinView; scrollable: bo
       dataSource={rows}
       pagination={false}
       scroll={
-        scrolling ? { x: SCROLL_FIRST_WIDTH + periods.length * SCROLL_PERIOD_WIDTH } : undefined
+        scrolling ? { x: firstWidth + periods.length * periodColWidth } : undefined
       }
       rowClassName={(row) => (row.group ? 'security-fin-group-row' : '')}
     />
@@ -545,12 +566,15 @@ function FinStatementTable({
   periods: FinancialRow[]
   scrollable: boolean
 }) {
-  const scrolling = scrollable && periods.length > SCROLL_OVER_PERIODS
+  const narrow = useNarrowScreen()
+  const scrolling = narrow ? periods.length > 0 : scrollable && periods.length > SCROLL_OVER_PERIODS
+  const firstWidth = narrow ? NARROW_FIRST_WIDTH : SCROLL_FIRST_WIDTH
+  const periodColWidth = narrow ? NARROW_PERIOD_WIDTH : SCROLL_PERIOD_WIDTH
   const columns: ColumnsType<FinStatementRow> = [
     {
       title: '科目',
       dataIndex: 'label',
-      width: scrolling ? SCROLL_FIRST_WIDTH : '24%',
+      width: scrolling ? firstWidth : '24%',
       fixed: scrolling ? ('left' as const) : undefined,
       onCell: (row) => (row.section ? { colSpan: scrolling ? 1 : periods.length + 1 } : {}),
       render: (value: string, row: FinStatementRow) =>
@@ -563,7 +587,7 @@ function FinStatementTable({
     ...periods.map((period, index) => ({
       title: <span title={period.report_date}>{period.period}</span>,
       key: period.report_date + '-' + index,
-      width: scrolling ? SCROLL_PERIOD_WIDTH : periodWidth(periods.length),
+      width: scrolling ? periodColWidth : periodWidth(periods.length),
       align: 'right' as const,
       onCell: (row: FinStatementRow) =>
         row.section ? { colSpan: scrolling ? (index === 0 ? periods.length : 0) : 0 } : {},
@@ -588,7 +612,7 @@ function FinStatementTable({
       dataSource={rows}
       pagination={false}
       scroll={
-        scrolling ? { x: SCROLL_FIRST_WIDTH + periods.length * SCROLL_PERIOD_WIDTH } : undefined
+        scrolling ? { x: firstWidth + periods.length * periodColWidth } : undefined
       }
       rowClassName={(row) => (row.section ? 'security-fin-group-row' : '')}
     />
@@ -782,6 +806,7 @@ export function PeersTable({
   data: PeersData | null
   onOpen: (row: PeerRow) => void
 }) {
+  const narrow = useNarrowScreen()
   if (!data) return null
   const columns: ColumnsType<PeerRow> = [
     {
@@ -852,6 +877,7 @@ export function PeersTable({
             columns={columns}
             dataSource={data.items}
             pagination={false}
+            scroll={narrow ? { x: 820 } : undefined}
             onRow={(row) => ({ onClick: () => onOpen(row), className: 'security-peer-row' })}
           />
         ) : (

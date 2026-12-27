@@ -4036,7 +4036,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
    只在文件末尾追加，不重排、不删除上面的旧规则。
    ========================================================================== */
 
-.mobile-topbar, .mobile-nav-layer { display: none; }
+.mobile-topbar, .mobile-nav-layer, .security-outline-mobile { display: none; }
 
 @keyframes mobile-drawer-in {
   from { transform: translateX(-100%); }
@@ -4149,6 +4149,9 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .login-card { width: min(360px, 100%); padding: 24px 20px 20px; }
   .login-page .ant-btn { min-height: var(--touch-min); }
 
+  /* 窄屏弹窗：顶部留 16px，长表单可在弹窗层内滚动，避免整块弹窗顶出屏底 */
+  .ant-modal { top: 8px; }
+
   /* ---------- 触控下限：主要按钮 / 页签 / 切换器 / 输入框 ---------- */
   .app-shell .app-content .ant-btn,
   .login-page .ant-btn,
@@ -4184,7 +4187,19 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .ant-modal .ant-select .ant-select-selector {
     min-height: var(--touch-min);
   }
-  .app-shell .app-content .ant-input-number-input { height: calc(var(--touch-min) - 2px); }
+  .app-shell .app-content .ant-input-number-input,
+  .ant-modal .ant-input-number-input { height: var(--touch-min); }
+  .app-shell .app-content .ant-input-number .ant-input-number-actions,
+  .ant-modal .ant-input-number .ant-input-number-actions { display: none; }
+  .app-shell .app-content .ant-checkbox,
+  .ant-modal .ant-checkbox { position: relative; }
+  .app-shell .app-content .ant-checkbox-input,
+  .ant-modal .ant-checkbox-input {
+    top: -13px; left: -13px; right: auto; bottom: auto;
+    width: var(--touch-min); height: var(--touch-min);
+  }
+  .app-shell .app-content .ant-checkbox-wrapper,
+  .ant-modal .ant-checkbox-wrapper { display: inline-flex; align-items: center; min-height: var(--touch-min); }
 
   /* ---------- 输入字号：≥16px，避免 iOS 聚焦自动放大 ---------- */
   .app-shell .app-content .ant-input,
@@ -4225,4 +4240,261 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .app-shell .app-content .ant-select .ant-select-selection-placeholder {
     font-size: var(--mobile-input-fs);
   }
+
+  /* ---------- 通用：分页控件触控 44px ---------- */
+  .app-shell .app-content .ant-pagination .ant-pagination-item,
+  .app-shell .app-content .ant-pagination .ant-pagination-prev,
+  .app-shell .app-content .ant-pagination .ant-pagination-next {
+    min-width: var(--touch-min); height: var(--touch-min); line-height: calc(var(--touch-min) - 2px);
+  }
+  .app-shell .app-content .ant-pagination .ant-pagination-item a { line-height: calc(var(--touch-min) - 2px); }
+  .app-shell .app-content .ant-pagination .ant-pagination-item-link {
+    width: var(--touch-min); height: var(--touch-min);
+  }
+
+  /* ---------- 今天：单列 + 触控 44px ---------- */
+  .app-content .today-page { gap: 12px; }
+  .app-content .today-head { flex-direction: column; align-items: stretch; gap: 10px; }
+  .app-content .today-title { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .app-content .today-title strong { font-size: var(--fs-6); }
+  .app-content .today-breakdown { flex: 1 1 100%; white-space: normal; line-height: 1.5; }
+  .app-content .today-acts { flex-wrap: wrap; gap: 6px; }
+  .app-content .today-acts .todo-act { flex: 1 1 auto; min-height: var(--touch-min); padding: 0 10px; }
+  .app-content .today-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .app-content .today-side { position: static; top: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .app-content .today-side .today-block { flex: initial; padding: 12px 14px; }
+  .app-content .today-block-big { font-size: var(--fs-6); }
+  .app-content .today-plan-card { grid-column: 1 / -1; padding: 12px 14px; }
+  .app-content .today-plan-head { flex-wrap: wrap; gap: 4px 8px; }
+  .app-content .today-plan-acts { flex-wrap: wrap; gap: 4px 12px; }
+  .app-content .today-link { display: inline-flex; align-items: center; min-height: var(--touch-min); }
+  .app-content .todo-head-act { min-height: var(--touch-min); padding: 0 8px; }
+  .app-content .today-main .todo-card { padding: 14px 14px 14px 16px; gap: 10px; }
+  .app-content .today-main .todo-card::before { top: 14px; bottom: 14px; }
+  .app-content .todo-group-head { padding: 8px 14px; flex-wrap: wrap; gap: 6px 10px; }
+  .app-content .today-main .todo-company-title { flex-wrap: wrap; gap: 2px 8px; flex: 1 1 auto; }
+  .app-content .today-main .todo-company-card .todo-event { flex-direction: column; align-items: stretch; gap: 8px; }
+  .app-content .today-main .todo-acts { flex-wrap: wrap; justify-content: flex-start; gap: 4px; }
+  .app-content .today-main .todo-act,
+  .app-content .today-main .todo-event-acts .todo-act { min-height: var(--touch-min); padding: 0 10px; }
+  .app-content .todo-feedback-bar { flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; }
+  .app-content .todo-feedback-text { white-space: normal; overflow: visible; }
+  .app-content .todo-more > summary { min-height: var(--touch-min); }
+  .app-content .today-main .todo-feed-card .todo-acts,
+  .app-content .today-main .today-blocker-card .todo-acts { justify-content: flex-start; }
+  .app-content .today-main .today-blocker-card .todo-head { flex-wrap: wrap; }
+  .app-content .today-main .todo-alert { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 14px; }
+  .app-content .today-main .todo-card.todo-alert { padding-top: 10px; padding-bottom: 10px; }
+  .app-content .todo-alert-main { flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .app-content .todo-alert-main strong { max-width: 100%; flex: 0 1 auto; }
+  .app-content .todo-alert-title {
+    flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .app-content .todo-alert .todo-acts { justify-content: flex-start; }
+  .app-content .todo-alert-toggle { min-height: var(--touch-min); padding: 0 10px; }
+  .app-content .todo-alert-items { padding: 0 14px 8px 16px; }
+  .app-content .todo-alert-item { flex-wrap: wrap; gap: 4px 8px; padding: 8px 0; }
+  .app-content .todo-alert-item-title { flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; }
+  .app-content .todo-alert-item .todo-alert-item-act { min-height: var(--touch-min); padding: 0 10px; }
+
+  /* ---------- 个股详情：页头换行 / 目录浮层 / 单列 / 表格容器内横滚 ---------- */
+  .app-content .security-head { margin-bottom: 12px; }
+  .app-content .security-head-row { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; }
+  .app-content .security-head-row .ant-space { flex: 1 1 100%; flex-wrap: wrap; row-gap: 8px; }
+  .app-content .security-head-row .ant-space-item { flex: none; }
+  .app-content .security-head .back-button { margin-left: -8px; }
+  .app-content .security-outline { display: none; }
+  .security-outline-mobile { display: flex; justify-content: flex-end; position: relative; margin-top: 10px; }
+  .security-outline-toggle {
+    display: inline-flex; align-items: center; gap: 6px; min-height: var(--touch-min); padding: 0 12px;
+    border: 1px solid var(--hairline); border-radius: var(--radius-s); background: var(--sheen);
+    color: var(--ink); font: inherit; font-size: var(--fs-3); font-weight: 600; cursor: pointer;
+  }
+  .security-outline-toggle svg { font-size: 15px; color: var(--muted); }
+  .security-outline-toggle[aria-expanded="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+  .security-outline-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .security-outline-pop {
+    position: absolute; top: calc(100% + 6px); right: 0; z-index: 50;
+    width: min(280px, 100%); max-height: min(56vh, 360px); overflow-y: auto; padding: 6px;
+    border: 1px solid var(--hairline); border-radius: var(--radius-m);
+    background: var(--surface-2); box-shadow: var(--shadow-float);
+  }
+  .security-outline-pop-title {
+    padding: 6px 10px 4px; font-family: var(--font-mono); font-size: var(--fs-1);
+    letter-spacing: .04em; color: var(--muted);
+  }
+  .security-outline-pop .security-outline-subs,
+  .security-outline-pop .security-outline-foot { display: block; }
+  .security-outline-pop .security-outline-row {
+    justify-content: space-between; gap: 8px; height: auto; min-height: var(--touch-min);
+    padding: 0 10px; border-radius: 8px; font-size: var(--fs-4); color: var(--ink-2);
+  }
+  .security-outline-pop .security-outline-label {
+    flex: 1 1 auto; margin-right: 0; text-align: left; white-space: normal; opacity: 1;
+  }
+  .security-outline-pop .security-outline-row.active,
+  .security-outline-pop .security-outline-row.active:hover { background: var(--accent-soft); color: var(--accent-ink); }
+  .security-outline-pop .security-outline-sub {
+    height: auto; min-height: var(--touch-min); padding: 0 10px 0 26px;
+    line-height: 1.3; text-align: left; white-space: normal; font-size: var(--fs-3);
+  }
+  .security-outline-pop .security-outline-sub.active,
+  .security-outline-pop .security-outline-sub.active:hover { color: var(--accent-ink); }
+  .security-outline-pop .security-outline-top {
+    height: auto; min-height: var(--touch-min); padding: 0 10px; line-height: 1.3; text-align: left;
+  }
+  .security-outline-pop .security-outline-foot { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--hairline-soft); }
+
+  .app-content .security-title { gap: 2px 10px; }
+  .app-content .security-title .security-name.ant-typography { font-size: var(--fs-6); }
+  .app-content .security-quote { margin-left: 0; padding-left: 0; gap: 8px; flex-wrap: wrap; }
+  .app-content .security-price { font-size: var(--fs-6); }
+  .app-content .security-mine { gap: 4px 16px; }
+  .app-content .security-mine-note { flex: 1 1 100%; align-items: flex-start; }
+  .app-content .security-mine-note > strong {
+    max-width: none; white-space: normal; overflow-wrap: anywhere; text-overflow: clip;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .app-content .security-quote-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .app-content .security-side { display: flex; flex-direction: column; gap: 10px; }
+  .app-content .security-chart-card { padding: 10px 12px 12px; }
+  .app-content .security-chart-card::before { left: 16px; right: 16px; }
+  .app-content .security-chart-bar { gap: 6px; }
+  .app-content .security-chart-source { margin-left: 0; white-space: normal; }
+  .app-content .security-chart-body { min-height: 280px; }
+  .app-content .security-side-head { padding: 0 14px; }
+  .app-content .security-side-body { padding: 8px 14px 10px; }
+  .app-content .security-side-cells { gap: 2px 12px; }
+  .app-content .security-insights { gap: 12px; }
+  .app-content .security-insight-head { padding: 0 14px; }
+  .app-content .security-insight-body { padding: 8px 14px 12px; }
+  .app-content .security-stats-row { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; padding: 10px 0; }
+  .app-content .security-stats-title { grid-column: 1 / -1; }
+  .app-content .security-fin-nav { flex-wrap: wrap; gap: 4px; margin: 2px 0 10px; }
+  .app-content .security-fin-nav-tabs { width: 100%; justify-content: space-between; gap: 4px; }
+  .app-content .security-fin-nav-tab {
+    flex: 1 1 auto; min-height: var(--touch-min); padding: 10px 2px;
+    text-align: center; font-size: var(--fs-2);
+  }
+  .app-content .security-fin-controls { width: 100%; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding-bottom: 6px; }
+  .app-content .security-fin-window { padding-right: 0; border-right: 0; }
+  .app-content .security-fin-view-tab {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: auto; min-height: var(--touch-min); padding: 0 14px;
+  }
+  .app-content .security-fin-tabs { gap: 2px; }
+  .app-content .security-fin-tab {
+    display: inline-flex; align-items: center; height: auto; min-height: var(--touch-min);
+    padding: 0 10px; font-size: var(--fs-2);
+  }
+  .app-content .security-fin-table .ant-table-thead > tr > th { padding: 6px 8px !important; }
+  .app-content .security-fin-table .ant-table-tbody > tr > td { padding: 6px 8px !important; line-height: 1.45; }
+  .app-content .security-fin-table .ant-table-thead > tr > th:first-child,
+  .app-content .security-fin-table .ant-table-tbody > tr > td:first-child { padding-left: 8px !important; }
+  .app-content .security-fin-table .ant-table-thead > tr > th:last-child,
+  .app-content .security-fin-table .ant-table-tbody > tr > td:last-child { padding-right: 8px !important; }
+  .app-content .security-peer-link { display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 2px; }
+  .app-content .security-peer-name { gap: 6px; }
+
+  .app-content .research-tabs { margin-bottom: 12px; }
+  .app-content .research-tabs > .ant-tabs-nav { margin-bottom: 12px; padding: 0; }
+  .app-content .research-tabs > .ant-tabs-nav .ant-tabs-nav-list { gap: 8px; width: 100%; justify-content: space-between; }
+  .app-content .research-tabs > .ant-tabs-nav .ant-tabs-tab {
+    flex: 1 1 auto; justify-content: center; margin: 0 !important; padding: 10px 0; font-size: var(--fs-2);
+  }
+  .app-content .research-tabs > .ant-tabs-nav .ant-tabs-extra-content { display: none; }
+  .app-content .research-tabs .ant-card-head { padding: 0 14px; min-height: var(--touch-min); }
+  .app-content .research-tabs .ant-card .ant-card-body { padding: 14px; }
+  .app-content .claim-panel .ant-card-body { padding: 8px 14px 14px; }
+  .app-content .checkpoint-panel .ant-card-body { padding: 6px 14px 10px; }
+  .app-content .security-docs .ant-card-head { padding: 0 14px; min-height: var(--touch-min); }
+  .app-content .security-docs .ant-card-body { padding: 8px 14px 4px; }
+  .app-content .research-run-card > .ant-card-body { padding: 14px; }
+  .app-content .report-lead { padding: 12px; margin: 12px 0; }
+  .app-content .report-disclaimer { flex-wrap: wrap; }
+  .app-content .report-disclaimer strong { flex: 0 0 100%; }
+  .app-content .item-cols { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .app-content .target-note { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .app-content .target-range { font-size: var(--fs-6); }
+
+  /* ---------- 交易：自选 / 图表 / 下单 / 持仓卡单列堆叠与触控 ---------- */
+  .app-content .sim-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .app-content .sim-stat-card .ant-card-body { padding: 10px 12px 12px; }
+  .app-content .sim-stat-main { font-size: var(--fs-5); }
+  .app-content .sim-stat-facts { gap: 2px 8px; }
+  .app-content .sim-stat-grid { gap: 3px 8px; }
+  .app-content .trade-main,
+  .app-content .trade-main-solo {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "watch" "chart" "side";
+    gap: 12px;
+  }
+  .app-content .trade-watch-card { position: static; top: auto; max-height: 340px; }
+  .app-content .trade-watch-head { padding: 0 12px; }
+  .app-content .trade-watch-add-btn { min-height: var(--touch-min); padding: 0 4px; }
+  .app-content .trade-watch-add { padding: 8px 12px; }
+  .app-content .trade-watch-sort { padding: 6px 12px; }
+  .app-content .trade-watch-updated { padding: 4px 12px; }
+  .app-content .trade-watch-pick { min-height: var(--touch-min); padding: 6px 4px 6px 12px; }
+  .app-content .trade-watch-remove {
+    width: var(--touch-min); height: var(--touch-min); margin-right: 2px; font-size: 18px; opacity: .75;
+  }
+  .app-content .trade-watch-row:hover .trade-watch-remove,
+  .app-content .trade-watch-row:focus-within .trade-watch-remove { opacity: .9; }
+  .app-content .trade-center { gap: 12px; }
+  .app-content .trade-chart-card .ant-card-head { padding: 0 12px; }
+  .app-content .trade-chart-card .ant-card-body { padding: 8px 12px 12px; }
+  .app-content .trade-chart-card.ant-card::before { left: 16px; right: 16px; }
+  .app-content .trade-chart-updated { margin-right: 0; }
+  .app-content .trade-chart-body { min-height: 280px; }
+  .app-content .sim-side,
+  .app-content .trade-side { position: static; top: auto; gap: 10px; }
+  .app-content .sim-order-card .ant-card-body { padding: 10px 12px 12px; }
+  .app-content .sim-quick { flex-wrap: wrap; gap: 6px; }
+  .app-content .sim-quick button { flex: 1 1 40px; min-height: var(--touch-min); padding: 0 4px; }
+  .app-content .sim-quick-sep { display: none; }
+  .app-content .sim-submit { height: auto; min-height: 48px; }
+  .app-content .sim-tag { display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 12px; }
+  .app-content .sim-more-toggle { min-height: var(--touch-min); align-items: center; }
+  .app-content .sim-confirm-row { flex-wrap: wrap; }
+  .app-content .sim-confirm-hint { white-space: normal; }
+  .app-content .sim-book-card .ant-card-head { padding: 6px 12px; min-height: 0; }
+  .app-content .sim-book-card .ant-card-head-title { padding: 4px 0; white-space: normal; }
+  .app-content .sim-book-card .ant-card-body { padding: 0 12px 8px; }
+  .app-content .sim-book-head { flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+  .app-content .sim-book-left { flex: 1 1 100%; flex-wrap: wrap; gap: 4px 8px; }
+  .app-content .sim-book-meta { flex: 1 1 100%; max-width: 100%; }
+  .app-content .sim-book-head > .sim-book-acts { width: 100%; justify-content: flex-end; gap: 4px; }
+  .app-content .sim-book-act { height: auto; min-height: var(--touch-min); padding: 0 10px; font-size: var(--fs-3); }
+  .app-content .sim-book-summary { gap: 2px 10px; }
+  .app-content .sim-book-list { max-height: 260px; }
+  .app-content .sim-book-card.open .sim-book-list { max-height: 360px; }
+  .app-content .sim-book-row { flex-wrap: wrap; gap: 4px 8px; }
+  .app-content .sim-book-tags { flex-wrap: wrap; row-gap: 2px; }
+  .app-content .sim-book-acts .my-act { min-height: var(--touch-min); padding: 0 10px; }
+  .app-content .sim-summary > .ant-collapse-item > .ant-collapse-header { padding: 10px 12px; }
+  .app-content .sim-summary > .ant-collapse-item > .ant-collapse-panel > .ant-collapse-body { padding: 10px 12px 12px; }
+  .app-content .sim-summary-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .app-content .sim-rule { flex-wrap: wrap; }
+  .app-content .sim-rule-title-row { flex-wrap: wrap; }
+  .app-content .sim-rule-acts .my-act { min-height: var(--touch-min); padding: 0 10px; }
+  .app-content .pick-row { min-height: var(--touch-min); }
+  .app-content .pick-row .my-act { min-height: var(--touch-min); }
+  .app-content .sim-setup { margin: 8px auto 0; }
+  .app-content .sim-setup .ant-card-body { padding: 14px; }
+  .app-content .trade-setup.sim-setup { margin: 0; }
+  .ant-modal .trade-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .ant-modal .trade-form-grid.sim-two { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .ant-modal .trade-amount { flex-wrap: wrap; gap: 4px 12px; }
+  .ant-modal .pick-row { min-height: var(--touch-min); }
+  .ant-modal .trade-pick-link { min-height: var(--touch-min); display: inline-flex; align-items: center; }
+
+  /* ---------- 图表图例 / 行内文字按钮 / 侧栏展开：触控 44px ---------- */
+  .app-content .kline-legend-row { align-items: center; row-gap: 4px; }
+  .app-content .kline-legend button.kline-ma { display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 4px; }
+  .app-content .kline-zoom-btn { width: var(--touch-min); height: var(--touch-min); }
+  .app-content .sim-link { display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 4px; }
+  .app-content .security-side-head { min-height: var(--touch-min); }
+  .app-content .security-side-toggle { min-height: var(--touch-min); padding: 0 8px; display: inline-flex; align-items: center; }
 }

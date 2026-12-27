@@ -1369,7 +1369,7 @@ export default function SecurityPage() {
       <div className="security-head">
         <div className="security-head-row">
           <Button type="text" icon={<ArrowLeftOutlined />} onClick={goBack} className="back-button">返回</Button>
-          <Space size={8}>
+          <Space size={8} wrap>
             <Button icon={<ReloadOutlined />} onClick={() => { void load(); void loadProgress(); void loadPositions(); setRefreshTick((value) => value + 1) }}>刷新</Button>
             <Button loading={watchBusy} onClick={() => void toggleWatch()}>{data.watchlist ? '移出自选' : '加自选'}</Button>
             <Button onClick={() => setTriggerOpen(true)}>设提醒</Button>
@@ -1406,8 +1406,8 @@ export default function SecurityPage() {
           </span>
         </div>
         {hasMine ? <MineStrip watch={data.watchlist} mine={mine} triggers={liveTriggers} /> : null}
+        {insightsReady ? <SecurityOutline nodes={outlineNodes} activeChild={researchTab} onPickChild={setResearchTab} resetKey={String(security.id)} /> : null}
       </div>
-      {insightsReady ? <SecurityOutline nodes={outlineNodes} activeChild={researchTab} onPickChild={setResearchTab} resetKey={String(security.id)} /> : null}
       {/* 没配模型时不展示研究任务卡：免得一条旧失败记录把人往「去配模型」上引 */}
       {progress && showRunCard && modelReady !== false ? (
         <ResearchRunCard status={progress} elapsed={elapsed} onRetry={research} onCancel={cancelResearch} onOpenSettings={() => navigate('/settings?tab=model')} retrying={researching} cancelling={cancelling} />

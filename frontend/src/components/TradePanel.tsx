@@ -264,6 +264,7 @@ export default function TradePanel() {
               size="small"
               tableLayout="fixed"
               pagination={false}
+              scroll={{ x: 640 }}
               dataSource={preview.preview.slice(0, 10)}
               columns={[
                 { title: '日期', dataIndex: 'trade_date', width: 104 },
