@@ -252,6 +252,13 @@ export default function PreferencePanel() {
 
   return (
     <div className="memory-doc">
+      <div className="memory-doc-sections" role="list" aria-label="记忆固定分区">
+        {['关于我', '偏好与纠正', '研究约定', '不碰什么'].map((name) => (
+          <span key={name} role="listitem" className="memory-doc-section">
+            {name}
+          </span>
+        ))}
+      </div>
       <Input.TextArea
         className="memory-doc-input"
         value={content}

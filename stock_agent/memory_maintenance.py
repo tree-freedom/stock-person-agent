@@ -34,8 +34,12 @@ from stock_agent.database import (
 from stock_agent.framework_events import SIDE_LABELS
 from stock_agent.memory_document import (
     MAX_CHARS,
+    SECTIONS,
     MemoryConflict,
+    ensure_sections,
+    fit_sections,
     get_document,
+    is_sectioned,
     save_document,
 )
 from stock_agent.preferences import rule_lines
@@ -306,8 +310,11 @@ def refresh_memory(
         summary = _clip(getattr(result, "change_summary", ""), 200)
         if not new_content and base.strip():
             raise MemoryMaintenanceError("模型返回了空的记忆文档，这次没有改动")
+        # 按四块保留：文档已有分区或模型输出带小标题时，补全成四个固定小标题
+        if is_sectioned(base) or any(f"## {name}" in new_content for name in SECTIONS):
+            new_content = ensure_sections(new_content)
         if len(new_content) > MAX_CHARS:
-            new_content = new_content[:MAX_CHARS].rstrip()
+            new_content = fit_sections(new_content, MAX_CHARS)
             summary = summary or "自动整理"
         if new_content == base.strip():
             _set_digest(db, digest)

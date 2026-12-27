@@ -36,7 +36,7 @@ from stock_agent.database import (
     Watchlist,
     utcnow,
 )
-from stock_agent.memory_document import effective_content
+from stock_agent.memory_document import effective_content, prioritized_content
 from stock_agent.models import ResearchPoint, ResearchReport
 from stock_agent.prompts import assistant_system_prompt
 from stock_agent.repository import (
@@ -784,8 +784,8 @@ def build_context(
         logger.warning("助理取记忆失败：%s", exc)
         memory = ""
     if memory:
-        if len(memory) > MEMORY_CONTEXT_CHARS:
-            memory = memory[: MEMORY_CONTEXT_CHARS - 1].rstrip() + "…"
+        memory = prioritized_content(memory, MEMORY_CONTEXT_CHARS)
+    if memory:
         payload["memory"] = memory
         sources.append("我的记忆")
     if securities:

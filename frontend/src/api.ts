@@ -302,6 +302,12 @@ export const api = {
       `/api/preferences/document/revisions/${id}/restore`,
       { method: 'POST' },
     ),
+  // 记忆纠正确认卡点「确认写入」：写进「偏好与纠正」并留历史版本可回滚
+  memoryCorrection: (payload: { quote: string; content: string; date: string }) =>
+    request<MemoryDocument & { added?: boolean; section?: string }>(
+      '/api/preferences/document/correction',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
   // 停用或恢复一条我说过的话：留着，只是不再采用
   preferenceNoteActive: (id: number, active: boolean) =>
     request<PreferenceNote>(`/api/preferences/notes/${id}`, {

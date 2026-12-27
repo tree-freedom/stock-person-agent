@@ -101,6 +101,7 @@ TOOL_LABELS: dict[str, str] = {
     "update_today_item": "处理今日推荐",
     "resolve_checkpoint": "判定判断点",
     "add_memory_note": "记进记忆",
+    "propose_memory_correction": "生成记忆纠正确认卡",
 }
 
 BRIEF_FIELDS = (
@@ -537,6 +538,28 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"text": {"type": "string"}},
                 "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_memory_correction",
+            "description": (
+                "用户在对话里纠正你之前的说法或偏好（例如「以后别这样」「记错了」「不是这样」）时调用："
+                "只生成一张「记忆纠正确认卡」，不写记忆、不直接修改文档。"
+                "传 quote（用户这次说的原话，原样保留）和 content（纠正后要长期记住的一句话，"
+                "尽量沿用用户说法）。"
+                "系统会自动带上今天日期；调用后必须告诉用户点卡片上的「确认写入」才会写进「偏好与纠正」，"
+                "没点确认前不能声称已经改好。不要把进展、待办写进记忆。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "quote": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["quote", "content"],
             },
         },
     },
@@ -1472,6 +1495,35 @@ def _add_memory_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _propose_memory_correction(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """只生成记忆纠正确认卡（带日期和用户原话），绝不直接改记忆文档。"""
+    quote = str(args.get("quote") or "").strip()
+    content = " ".join(str(args.get("content") or "").split())
+    if not quote:
+        return {"error": "quote 要给用户这次说的原话"}
+    if not content:
+        return {"error": "content 要给纠正后要记住的一句话"}
+    if len(quote) > memory_document.MAX_NOTE_CHARS:
+        quote = quote[: memory_document.MAX_NOTE_CHARS]
+    if len(content) > memory_document.MAX_NOTE_CHARS:
+        return {"error": f"content 最多 {memory_document.MAX_NOTE_CHARS} 字"}
+    proposal = {
+        "action": "correct_memory",
+        "section": memory_document.SECTION_PREFERENCES,
+        "date": memory_document.today_beijing(),
+        "quote": quote,
+        "content": content,
+    }
+    return {
+        "ok": True,
+        "proposal": proposal,
+        "message": (
+            "已生成记忆纠正确认卡，等用户在卡片上点「确认写入」后才会写进「偏好与纠正」；"
+            "没点确认前不要对用户说已经改好。"
+        ),
+    }
+
+
 _HANDLERS = {
     "get_security_brief": _get_security_brief,
     "get_security_financials": _get_security_financials,
@@ -1493,6 +1545,7 @@ _HANDLERS = {
     "update_today_item": _update_today_item,
     "resolve_checkpoint": _resolve_checkpoint,
     "add_memory_note": _add_memory_note,
+    "propose_memory_correction": _propose_memory_correction,
 }
 
 

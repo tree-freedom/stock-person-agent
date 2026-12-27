@@ -2,7 +2,7 @@
 
 > 本文说明「个人偏好记忆」模块的现状：真源在哪、页面上哪看、哪些模块读取、写入与撤销各走哪里；尚未实现的能力见 §5。
 >
-> 一句话：设置页（`/settings`）是一屏分区：左列 **「记忆」** 与「研究模型」，右列「系统」。「记忆」是一个可点击编辑的文档文本域（`memory_documents` 单行文本，接口 `GET/PUT /api/preferences/document`；没保存过时用原来的训练场规则 / 我说过的 / 不碰的行业预填，之后以保存的文档为准），底部有「历史 / 立即整理」。后台每半小时检查持仓、交易、自选、反馈、口径、训练规则、画像、判断点等事实，事实变化时自动整篇更新文档并保留历史版本可回滚；助理、深度研究、推荐卡也把这份记忆当背景读取。原三块记忆的真源仍是几张业务表，`stock_agent/framework.py` 把它们编译成只读快照 **「我的框架」**（我的 → 框架）；记忆文档不参与框架编译。设置里已经没有「我的口径」页签。
+> 一句话：设置页（`/settings`）是一屏分区：左列 **「记忆」** 与「研究模型」，右列「系统」。「记忆」是一个可点击编辑的文档文本域（`memory_documents` 单行文本，接口 `GET/PUT /api/preferences/document`），固定分 **「关于我」「偏好与纠正」「研究约定」「不碰什么」** 四块，编辑区顶部有四个固定小标题；没保存过时用原来的训练场规则 / 我说过的 / 不碰的行业预填（保留旧小标题文字，放进对应新分区），之后以保存的文档为准。启动时自动给旧格式文档加四个小标题，加之前先留一份「修改前」历史版本，旧内容原样保留；退回旧代码后旧格式仍按普通文本可读。底部有「历史 / 立即整理」。后台每半小时检查持仓、交易、自选、反馈、口径、训练规则、画像等事实，事实变化时按四块自动整理并保留历史版本可回滚，不把进展和待办写进记忆；助理读记忆时先读「偏好与纠正」「研究约定」再读其余部分（4000 字上限先保住重点）；对话里的纠正要经带日期和原话的确认卡点「确认写入」才写进「偏好与纠正」。深度研究、推荐卡也把这份记忆当背景读取。原三块记忆的真源仍是几张业务表，`stock_agent/framework.py` 把它们编译成只读快照 **「我的框架」**（我的 → 框架）；记忆文档不参与框架编译。设置里已经没有「我的口径」页签。
 >
 > **「今天 = 推荐信息」**：今天页主区顶部是「今日推荐」（智能体按记忆从每日候选池里挑，每条写「为什么推给你」）+「待处理阻碍」+ 原有触发 / 判断点 / 估值 / 重要公告待办，右侧新增「当前计划」卡；每条推荐 / 计划 / 阻碍都能点「问助理」把该条带进 AI 助理对话。后台每半小时按顺序跑记忆整理（:05 / :35）→ 计划与阻碍（:10 / :40）→ 今日推荐（:20 / :50）。所有生成只做事实整理与建议，不自动下单、不预测涨跌、不给买卖建议。计划 / 阻碍 / 今日推荐数据不参与框架编译，也不是记忆真源（见 §1.1.2）。今天页所有需要表态的条目（今日推荐非公告、待处理阻碍、到价 / 判断点 / 估值）统一为「知道了 · 已处理 / 这次不动」与「不用了」：`不用了` 打开可选理由 + 可选原话的拒绝弹窗，统一记录到 `todo_feedback`，带理由或原话时以 `source=todo` 追加 `preference_notes`（进入偏好原话 / 记忆整理 / 框架「边界与沟通」），页头反馈条提供「撤销」；重要公告保持轻量（只有「知道了 / 标已处理」，不收集拒绝理由）。
 
@@ -18,7 +18,7 @@
 | 问某一条助理 | 今天页推荐 / 阻碍 / 计划卡「问助理」打开右侧抽屉并带入该条；`POST /api/assistant/chat` 接受 `focus_type`（`today_item / plan / blocker`）+ `focus_id` |
 | 改选股口径 | 设置里已无「我的口径」入口；界面只剩 我的 → 框架 的待确认建议、模拟 / 复盘助手采纳 `target=criterion` 训练场规则；接口仍为 `PATCH /api/criteria/{criterion_id}` |
 | 看当前生效的四层规则与版本 | 我的 → 框架：`/me?tab=framework` |
-| 记忆文档接口 | `GET /api/preferences/document`（读；没保存过返回预填，带 `updated_by / auto_updated_at / revision_count`）、`PUT /api/preferences/document`（手动保存，≤20000 字）、`POST /api/preferences/document/refresh`（立即整理）、`GET /api/preferences/document/revisions`（历史列表）、`GET /api/preferences/document/revisions/{id}`（版本全文）、`POST /api/preferences/document/revisions/{id}/restore`（恢复到该版本） |
+| 记忆文档接口 | `GET /api/preferences/document`（读；没保存过返回带四个固定小标题的预填，带 `updated_by / auto_updated_at / revision_count`）、`PUT /api/preferences/document`（手动保存，≤20000 字）、`POST /api/preferences/document/refresh`（立即整理）、`POST /api/preferences/document/correction`（纠正确认卡点确认后写进「偏好与纠正」）、`GET /api/preferences/document/revisions`（历史列表）、`GET /api/preferences/document/revisions/{id}`（版本全文）、`POST /api/preferences/document/revisions/{id}/restore`（恢复到该版本） |
 | 记忆档案接口 | `GET /api/preferences/profile`（原结构不变，仍供复盘等使用；设置页不再调用） |
 | 框架数据接口 | `GET /api/framework`、`GET /api/framework/insight` |
 | 真源表 | `criteria`、`training_rules`、`style_profiles`、`preference_notes`、`sentinel_feedback` |
@@ -30,7 +30,8 @@
 
 设置 → 记忆（`/settings` 左列，`frontend/src/components/PreferencePanel.tsx`）只有**一个可点击编辑的文本域**（`Input.TextArea`，15 行，无卡片、无条目操作）：
 
-1. **读取**：`GET /api/preferences/document`。`memory_documents` 表有行（`id=1`）就返回 `content` 与 `updated_at`；没有行时返回按现有三块记忆拼出的初始文字，**不写库**：
+0. **固定四块**：文档固定分 `## 关于我`、`## 偏好与纠正`、`## 研究约定`、`## 不碰什么` 四块（顺序固定，设置页编辑区顶部也显示这四个固定小标题）。应用启动时 `memory_document.migrate_legacy_document` 会给旧格式文档加小标题：先在 `memory_revisions` 留一份 `source=baseline`（来源标签「修改前」）的原文版本，再把旧内容按旧小标题（训练场规则 → 研究约定、我说过的 → 偏好与纠正、我不碰的行业 → 不碰什么；其他正文原样放进关于我）放进四个分区并记一条「加分区标题」版本；旧内容一个字都不丢，已分区的文档不重复迁移，数据库表结构不变（退回旧代码时按普通文本照样可读）。
+1. **读取**：`GET /api/preferences/document`。`memory_documents` 表有行（`id=1`）就返回 `content` 与 `updated_at`；没有行时返回按现有三块记忆拼出的带四个固定小标题的预填文字，**不写库**：
    - 训练场规则：`training_rules` 里 `target=preference` 且 `status=adopted` 的原文（`adopted_preference_rules`）；
    - 我说过的：`preference_notes` 里 `active=true` 的原话（`text` 为空时退回理由标签），带标的 / 理由标签；
    - 我不碰的行业：30 天窗口内 `sentinel_feedback(reason=sector)` 的行业（`profile.blocked_industries`）。
@@ -39,7 +40,7 @@
    - **历史**：弹层按时间倒序列出版本（时间、来源标签、改动说明、预览），点一行展开全文（单独取 `GET /api/preferences/document/revisions/{id}`）；每行有「恢复」，把该版本内容复制成一条新的「恢复历史」版本（旧版本本身不删），成功后关闭弹层并更新文本域。
    - **立即整理**：先把未保存的编辑保存掉，再调 `POST /api/preferences/document/refresh`（请求同步等模型返回）；成功后文本域换成整理后的新版并提示改动说明，没有新变化提示「没有新变化需要整理」；未配模型密钥 / 正在整理 / 整理期间被手动改过返回 409 并提示。
    - **自动同步**：页面闲置时每 60 秒、窗口重新聚焦时，只要没有未保存的改动就静默拉取最新文档，自动整理写进来后文本域会跟着更新。
-4. **后台自动整理**：调度器任务 `memory_maintenance` 每半小时（每小时 :05 / :35，`Asia/Shanghai`）跑一次：读当前持仓、近 30 笔实盘交易、生效自选与理由、生效原话与不碰行业、启用口径、已采纳偏好规则、画像摘要、未结判断点等事实，算一个摘要存 `app_settings.memory_facts_digest`（不含当天日期）；摘要没变就跳过、不调模型；变了就调模型把当前文档与事实合并成完整新版（`MemoryUpdate {content, change_summary}`）；保存前比对基准内容，期间有人手动保存则本次放弃（conflict）不覆盖；成功写一条「自动整理」版本；无模型密钥安静跳过；同一时刻只允许一个整理任务。
+4. **后台自动整理**：调度器任务 `memory_maintenance` 每半小时（每小时 :05 / :35，`Asia/Shanghai`）跑一次：读当前持仓、近 30 笔实盘交易、生效自选与理由、生效原话与不碰行业、启用口径、已采纳偏好规则、画像摘要等事实，算一个摘要存 `app_settings.memory_facts_digest`（不含当天日期）；摘要没变就跳过、不调模型；变了就调模型把当前文档与事实合并成完整新版（`MemoryUpdate {content, change_summary}`），输出必须按「关于我 / 偏好与纠正 / 研究约定 / 不碰什么」四块保留内容，不把进展、待办、今日计划写进记忆（那些归事项简报与计划模块）；保存前比对基准内容，期间有人手动保存则本次放弃（conflict）不覆盖；成功写一条「自动整理」版本；无模型密钥安静跳过；同一时刻只允许一个整理任务。
 5. **不再展示的旧三卡**：原「训练场规则（N）」「我说过的（N）」「我不碰的行业」三张卡以及 `停用 / 不再采用 / 恢复` 按钮都从设置页移除；对应接口（`POST /api/training/rules/{rule_id}/dismiss`、`PATCH /api/preferences/notes/{note_id}`）仍保留，复盘、模拟、框架等仍在使用。
 
 **不在这里展示的**：选股口径（`rules`，来自 `criteria` 的规则文案）、纠正率（`stats`）、画像（`style`）、证据（`evidence`）、灰度（`replay`）。设置里已没有「我的口径」页签（`CriteriaPanel.tsx` 保留文件但不再挂载）；`GET /api/preferences/profile` 仍照旧返回 `rules / stats / style / evidence / replay`，设置页已不再调用，复盘页等仍读取（详见 §1.4）。
@@ -65,9 +66,9 @@
 | 表（模型） | 存什么 | 页面 | 谁写入 |
 | --- | --- | --- | --- |
 | `memory_documents`（`MemoryDocument`） | 设置页「记忆」文档：单行 `id=1`、`content`（Text）、`updated_at`；没有行时读取按 §0 的三块现有记忆拼预填；接口里的 `updated_by / updated_by_label / auto_updated_at / revision_count` 由最新版本推导 | 设置 → 记忆（`GET/PUT /api/preferences/document`） | 用户编辑后自动保存（`PUT`，≤20000 字）；后台定时记忆整理（`memory_maintenance`）、手动「立即整理」、助理「记进记忆」、恢复历史版本 |
-| `memory_revisions`（`MemoryRevision`） | 记忆文档历史版本：`content`、`summary`、`source`（`prefill` / `baseline` / `manual` / `auto` / `assistant` / `restore`）、`created_at` | 设置 → 记忆「历史」弹层（列表 / 展开全文 / 恢复） | 每次真正的内容变化由 `memory_document.save_document` 追加；手动连续输入 5 分钟内合并成一条；恢复只复制成新版本、不删旧版本 |
+| `memory_revisions`（`MemoryRevision`） | 记忆文档历史版本：`content`、`summary`、`source`（`prefill` / `baseline` / `manual` / `auto` / `assistant` / `restore` / `migrate` / `correction`）、`created_at` | 设置 → 记忆「历史」弹层（列表 / 展开全文 / 恢复） | 每次真正的内容变化由 `memory_document.save_document` 追加；启动迁移前留 `baseline`「修改前」版本；手动连续输入 5 分钟内合并成一条；恢复只复制成新版本、不删旧版本 |
 
-记忆文档**不参与** `framework.py` 编译与找股扫描排序：改文档不会改选股口径、排序或框架版本。它作为只读背景被五处读取：AI 助理上下文（`payload.memory`，截 4000 字，来源 chip「我的记忆」）、深度研究 `user_context.my_rules.memory`（截 4000 字；只有记忆、没有规则时也返回）、推荐卡一句话 `brief.my_context.my_memory`（截 2000 字）、计划引擎 `plans.collect_plan_facts`（截 6000 字）、今日推荐 `today_feed.collect_pool`（截 4000 字）。旧三块业务表的写入与读取路径保持不变。
+记忆文档**不参与** `framework.py` 编译与找股扫描排序：改文档不会改选股口径、排序或框架版本。它作为只读背景被五处读取：AI 助理上下文（`payload.memory`，截 4000 字；读取前通过 `memory_document.prioritized_content` 把「偏好与纠正」「研究约定」排到最前，再排「关于我」「不碰什么」，避免重点被截掉，来源 chip「我的记忆」）、深度研究 `user_context.my_rules.memory`（截 4000 字；只有记忆、没有规则时也返回）、推荐卡一句话 `brief.my_context.my_memory`（截 2000 字）、计划引擎 `plans.collect_plan_facts`（截 6000 字）、今日推荐 `today_feed.collect_pool`（截 4000 字）。旧三块业务表的写入与读取路径保持不变。
 
 ### 1.1.2 计划、阻碍与今日推荐（不编译进「我的框架」）
 
@@ -118,14 +119,14 @@
   - **原有待办**：触发 / 判断点 / 估值 / 重要公告卡片（见 §6.4）；触发与判断点有 `知道了` / `不用了`，估值有 `这次不动` / `不用了`（`不用了` 打开拒绝弹窗，都走 `POST /api/todo/feedback`，可填可选理由与一句原话），重要公告只有 `标已处理`（批量 / 逐条仍走 `PATCH /api/alerts/{id}`，保持轻量不收集拒绝理由）。
   - **当前计划**（右侧栏持仓 / 自选下方）：卡头「当前计划 N」+「刷新计划」，最多 8 条，逐条显示标题、证券、「detail / reason」、「问助理 / 看个股」；空态「还没有计划」。
   - 「问助理」通过 `window.dispatchEvent(new CustomEvent('sa-assistant-open', { detail: { type, id, securityId, label, prompt } }))` 联动全局助理抽屉，预填问题并带 `focus_type / focus_id`（见 §3 AI 助理）。
-- **设置**：`/settings`（`SettingsPage.tsx`）是一屏单页、无页签：左列「记忆」（`PreferencePanel.tsx`，一个可点击编辑的文本域，接口 `GET/PUT /api/preferences/document`；停手 / 失焦自动保存，没保存过时按现有三块记忆预填；底部状态 +「历史 N / 立即整理」）与「研究模型」（`ModelSettings.tsx`），右列「系统」（`TasksPage.tsx`，后台任务列表新增 `agent_plan`「计划与阻碍」与 `today_feed`「今日推荐」）。旧 `?tab=criteria|preference|model|system` 都打开这同一页；`?tab=trades` 仍重定向到 `/me?tab=trades`。
+- **设置**：`/settings`（`SettingsPage.tsx`）是一屏单页、无页签：左列「记忆」（`PreferencePanel.tsx`，顶部显示「关于我 / 偏好与纠正 / 研究约定 / 不碰什么」四个固定小标题，下面一个可点击编辑的文本域，接口 `GET/PUT /api/preferences/document`；停手 / 失焦自动保存，没保存过时按现有三块记忆预填；底部状态 +「历史 N / 立即整理」）与「研究模型」（`ModelSettings.tsx`），右列「系统」（`TasksPage.tsx`，后台任务列表新增 `agent_plan`「计划与阻碍」与 `today_feed`「今日推荐」）。旧 `?tab=criteria|preference|model|system` 都打开这同一页；`?tab=trades` 仍重定向到 `/me?tab=trades`。
 - **改选股口径**：设置里已没有「我的口径」页签（`CriteriaPanel.tsx` 保留但不再挂载）。界面只剩 我的 → 框架「待确认建议」采纳口径建议（`POST /api/framework/suggestions/{suggestion_id}/adopt`），或在 我的 → 模拟 / 复盘实盘助手 采纳 `target=criterion` 的训练场规则；接口 `GET/PATCH /api/criteria` 仍在。
 - **我的 → 框架**：`/me?tab=framework`（`FrameworkPanel.tsx`，接口 `GET /api/framework`）：四层当前生效规则（选股口径 / 交易纪律 / 研究标准 / 边界与沟通）、版本 `框架 vN` 与生成时间、待确认建议（`待确认建议 N`，弹层里 `采纳` / `不要`）、近 90 天回看。
 - **我的 → 自选**：`/me?tab=watchlist`：加自选、改备注（`thesis_note`）、移出。
 - **复盘**：`/review`（`ReviewPage.tsx`）：第三行「你上次说的」只取最近一条生效原话（不再用「最近口径」兜底），`改掉` 只停用该原话；确认过之后 7 天内显示「最近说的都确认过了」，没有说话记录时显示「还没说过什么」，空态不再有「去设置定口径」按钮。下方是差距卡（口径 / 偏好原话 / 训练规则条数、熟悉度指标）与「实盘 · 复盘助手」规则草案（`source=real`）。完整的记忆仍在设置页，复盘页不展示全部。
 - **我的 → 模拟**：`/me?tab=sim`（`SimAccountView showOverview`，有模拟账户时）：训练小结与规则草案（`source=sim`），可生成 / 采纳 / 不要 / 停用。
 - **找股**：`/discover`（`SentinelTodayPage.tsx`）：候选卡上「深研 / 不对 + 理由（可补一句原话）」→ `POST /api/sentinel/feedback`；被否的票 30 天不再出现，选「行业不想碰」会把该行业往后排，原话写进 `preference_notes`（记忆文档还没保存过时会出现在预填里）。
-- **AI 投资助理**：全局右侧抽屉（`AssistantDrawer.tsx`）：上下文自动带当前框架、用户上下文、记忆文档（`payload.memory`）、当前计划 / 待处理阻碍 / 今日推荐（各最多 8 条）以及点「问助理」带进来的条目（`today_focus`），回答会按「框架 vN · 编号（标题）」引用；顶部上下文条显示「工作台全局 / 个股名 / 今日推荐：… / 当前计划：… / 待处理阻碍：…」，条目焦点时旁边有「清除」；每条回答下「记进框架」存为待确认候选，「记进记忆」弹小表单把一句话追加进记忆文档。
+- **AI 投资助理**：全局右侧抽屉（`AssistantDrawer.tsx`）：上下文自动带当前框架、用户上下文、记忆文档（`payload.memory`，先读「偏好与纠正」「研究约定」）、当前计划 / 待处理阻碍 / 今日推荐（各最多 8 条）以及点「问助理」带进来的条目（`today_focus`），回答会按「框架 vN · 编号（标题）」引用；顶部上下文条显示「工作台全局 / 个股名 / 今日推荐：… / 当前计划：… / 待处理阻碍：…」，条目焦点时旁边有「清除」；对话里纠正助理时显示带日期和用户原话的「记忆纠正确认卡」（`确认写入 / 忽略`，确认后才写进「偏好与纠正」）；每条回答下「记进框架」存为待确认候选，「记进记忆」弹小表单把一句话追加进记忆文档。
 - **单账号登录（可选）**：项目已移除访客模式与示例库，只保留一个可选的单账号登录（`AUTH_ENABLED` 默认关闭，本机直接使用；公网部署时设 `AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）。开启后所有读写接口（登录 / 退出 / 当前账号 / 数据源体检除外）都要求先登录，同一个账号拥有全部功能；设置页不再重定向。
 
 ## 3. 哪些模块读取
@@ -134,7 +135,7 @@
 | --- | --- | --- |
 | 计划引擎（`plans.refresh_plans` → `ArkResearchClient.update_plans`） | 记忆文档（`effective_content`，截 6000 字）；事实快照：持仓、最近 10 笔实盘交易、生效自选与理由（30）、未结判断点（20）、未处理告警（10）、未到价事件（5）、找股最新候选（每市场 4）、数据新鲜度、今天日期；当前 active 计划与 open 的 `source=agent` 阻碍 | 模型整批给出最新 `plans`（带 id 更新 / 不带 id 新建 / done·dropped 归档）与 `blockers`（只许 `operation` / `info`，需用户确认、写明不自动下单）；系统类阻碍（缺密钥 / 数据源 down / iFinD 额度与凭据）不走模型，由 `collect_system_blockers` 确定性产生。模型只引用 facts 里出现过的股票（含仅在找股候选里、未建档 Security 的股票，`security_id` 可为空） |
 | 今日推荐（`today_feed.refresh_today_feed` → `ArkResearchClient.select_today_items`） | 记忆文档（截 4000 字）；确定性候选池：当前 active 计划（≤8）、open 阻碍（≤8）、未处理 critical / important 公告（≤12）、估值信号（≤5）、判断点提醒（≤5）、到价事件（≤5）、找股最新候选（每市场 4） | 模型只能按候选 `key` 挑 0–10 条、写 `why` 与 `priority`（1..5）；校验非法 key / 空 why / 重复并丢弃；`why` 必须结合记忆或候选事实；不给买卖建议、不预测涨跌、不写目标价 |
-| AI 投资助理（`assistant.build_context` → `user_context.build_user_context`） | 框架四层 `framework.context_pack`（最多 40 条 / 1200 字，单条详情截 180 字）；`user_context`：`framework`、`insight`（差距 / 熟悉度 / 待确认）、`actions`（近 90 天最近 8 条）、`focus`（该股 `thesis_note`、持仓、近 90 天交易与原话）；最近事件 8 条；记忆文档 `payload.memory`（截 4000 字，预填也算）；当前计划 / 待处理阻碍 / 今日推荐（各最多 8 条，`payload.plans / blockers / today_items`）；点「问助理」带进来的条目 `payload.today_focus`（`type` / `label` / 标题 / why 或 detail / security 等，自动把关联个股纳入个股上下文） | 提示词第 6 条要求涉及口径 / 纪律 / 偏好 / 我要求记住的事时引用「框架 vN · 编号（标题）」或 memory 里实际存在的内容；存在 `today_focus` 时先围绕它解释、只引用实际字段，操作意见只是需用户确认的记录；来源 chip 追加「我的框架 vN」「近 90 天差距与熟悉度」「我的记忆」「当前计划」「待处理阻碍」「今日推荐」与条目焦点标签，去重后最多 14 个 |
+| AI 投资助理（`assistant.build_context` → `user_context.build_user_context`） | 框架四层 `framework.context_pack`（最多 40 条 / 1200 字，单条详情截 180 字）；`user_context`：`framework`、`insight`（差距 / 熟悉度 / 待确认）、`actions`（近 90 天最近 8 条）、`focus`（该股 `thesis_note`、持仓、近 90 天交易与原话）；最近事件 8 条；记忆文档 `payload.memory`（先按「偏好与纠正」「研究约定」优先排序再截 4000 字，预填也算）；当前计划 / 待处理阻碍 / 今日推荐（各最多 8 条，`payload.plans / blockers / today_items`）；点「问助理」带进来的条目 `payload.today_focus`（`type` / `label` / 标题 / why 或 detail / security 等，自动把关联个股纳入个股上下文） | 提示词第 6 条要求涉及口径 / 纪律 / 偏好 / 我要求记住的事时引用「框架 vN · 编号（标题）」或 memory 里实际存在的内容；存在 `today_focus` 时先围绕它解释、只引用实际字段，操作意见只是需用户确认的记录；来源 chip 追加「我的框架 vN」「近 90 天差距与熟悉度」「我的记忆」「当前计划」「待处理阻碍」「今日推荐」与条目焦点标签，去重后最多 14 个 |
 | 深度研究（`services.run_deep_research`） | `user_context.my_rules` 的子集：`criteria:*`（≤20）、`pref:*`（≤10）、`training:*`（≤10）；记忆文档非空时附带 `memory`（截 4000 字）；不含 `style:summary`、`stats:*`、`research:*` | 作为 `my_rules` 传给 `ArkResearchClient.deep_research`，提示词里只作「我的标准」背景、不作公司事实证据；另带该股 + 全局最近框架事件 6 条 |
 | 推荐卡 / 初判（`brief.my_context`） | 启用的 `criteria`（`my_criteria`）、最近实盘买入（`i_bought`）、最近 5 条生效 `preference_notes`（`i_dismissed`）、`style_profiles` 摘要、已采纳偏好规则（`my_training_rules`）、近 90 天差距事实（`my_recent_90d`）、记忆文档 `my_memory`（截 2000 字） | 生成候选卡「一句话」与初判上下文（`brief.refresh_briefs`；模型只负责解释，不改排名） |
 | 找股 / 哨兵扫描（`criteria.scan_candidates`） | 启用的 `criteria`（打分）；`sentinel_feedback` 的 30 天窗口（否掉的票剔除、`sector` 行业后置）；`style_profiles` 的样本与负样本（负样本来自 `source=candidate` 且 `active` 的 `preference_notes` 快照） | 每日哨兵扫描 / 手动重扫 / 改口径后重扫；扫描末尾保存新画像。`/api/screener/filter` 筛股也读 `criteria` 与风格画像打分 |
@@ -155,7 +156,8 @@
 | 自动整理记忆 | 调度器 `memory_maintenance`（每小时 :05 / :35，`Asia/Shanghai`）；服务 `stock_agent/memory_maintenance.py` | 读持仓 / 近 30 笔实盘交易 / 生效自选与理由 / 生效原话与不碰行业 / 启用口径 / 已采纳偏好规则 / 画像摘要 / 未结判断点；摘要存 `app_settings.memory_facts_digest`，变了才调模型重写整篇文档并留「自动整理」版本；无密钥跳过；模型生成期间被手动改过则放弃本次不覆盖 | 打开「历史」恢复整理前的版本 |
 | 立即整理记忆 | 设置 → 记忆「立即整理」；`POST /api/preferences/document/refresh` | 先保存未提交编辑，再立刻跑一次自动整理；无模型密钥 / 正在整理 / 期间被修改返回 409 | 打开「历史」恢复整理前的版本 |
 | 恢复历史版本 | 设置 → 记忆「历史」弹层每行「恢复」；`POST /api/preferences/document/revisions/{revision_id}/restore` | 把该版本内容复制成一条新的「恢复历史」版本并写回文档；旧版本不删；内容已相同返回 `restored=false` 不加版本 | 再恢复到其它版本即可 |
-| 助理记进记忆 | 助理回答下「记进记忆」弹小表单（预填上一句，≤500 字）；`POST /api/assistant/messages/{message_id}/memory` | 把一句话作为 `- …` 追加到文档末尾并留「助理记入」版本；完全相同的一行不重复追加（`added=false`）；只允许对 `role=assistant` 的消息记 | 打开「历史」恢复到记入前的版本，或手动删掉这一行 |
+| 助理记进记忆 | 助理回答下「记进记忆」弹小表单（预填上一句，≤500 字）；`POST /api/assistant/messages/{message_id}/memory` | 把一句话作为 `- …` 追加到文档（已分区文档写进「偏好与纠正」，旧格式文档仍追加到末尾）并留「助理记入」版本；完全相同的一行不重复追加（`added=false`）；只允许对 `role=assistant` 的消息记 | 打开「历史」恢复到记入前的版本，或手动删掉这一行 |
+| 记忆纠正确认卡 | 用户在对话里说「以后别这样」「记错了」这类纠正：助理调用 `propose_memory_correction` 只生成带日期和用户原话的确认卡，不写记忆；用户点「确认写入」才调 `POST /api/preferences/document/correction`（`quote / content / date`） | 把 `- 日期：纠正内容（原话：…）` 追加进「偏好与纠正」并留「纠正确认」历史版本；未点确认 / 点忽略不写任何内容；空文档也会落成完整四分区 | 打开「历史」恢复到写入前的版本 |
 | 刷新计划与阻碍 | 今天页「刷新计划」；`POST /api/plans/refresh`；调度器 `agent_plan`（每小时 :10 / :40，`Asia/Shanghai`）；服务 `stock_agent/plans.py` | 先同步系统类阻碍（缺模型密钥 / 数据源 down / iFinD 额度与凭据），再按记忆与事实让模型整批重写 `agent_plans`（最多 8 条 active；未返回的旧 active → `dropped`）与模型类 `agent_blockers`（只 `operation` / `info`；旧操作意见未返回 → `done`；模型未给任何计划 / 阻碍 → `no-change` 不清空并写 digest；已有阻碍被用户处理 24h 内不重开）；无密钥 409、正在跑 409、模型失败 502；结果返回最新 `plans / blockers / change_summary / stats` | 没有手动编辑 / 删除计划的入口；等下一次模型重写（旧计划未返回自动 `dropped`）或手动再刷新；模型失败不改动已有计划 |
 | 处理阻碍（知道了 / 不用了） | 今天页阻碍卡按钮；`POST /api/todo/feedback`（`target_type=blocker`，`action=handled` / `dismissed`，可带 `reason` + `text`；旧 `PATCH /api/blockers/{id}` 保留兼容）；`不用了` 打开拒绝弹窗 | 更新 `agent_blockers.status` 与 `resolved_at`，成功后从待办移除；写 `todo_feedback`（不删行）；`dismissed` 且带理由或原话时追加 `preference_notes(source=todo, active=true)`（有效理由原样存，未知理由有原话或只有原话归 `other`；都空不建）；不写 `sentinel_feedback`、不改口径 / 规则、不自动 30 天屏蔽。模型类阻碍 24 小时内不因同一事实指纹重开；系统类阻碍处理 24 小时后若条件仍成立会重新 `open`；授权类阻碍通过修复配置（缺密钥 / 数据源 / iFinD 凭据与额度）由下一次系统检查自动 `done` | 页头反馈条「撤销」→ `POST /api/todo/feedback/{feedback_id}/undo`：本次 feedback 与关联 `preference_note` 置 `active=false`（不删行）、阻碍恢复 `open` / `resolved_at=null`（同目标已有更新 active 反馈时只停用本次）；或等冷却 / 24h 后仍成立再出现 |
 | 刷新今日推荐 | 今天页「刷新推荐」；`POST /api/today/refresh`；调度器 `today_feed`（每小时 :20 / :50，`Asia/Shanghai`）；服务 `stock_agent/today_feed.py` | 收集候选池 + 记忆，调模型挑 0–10 条并写 `why` / `priority`；同日 `(date, fingerprint=key)` upsert；未选中的 active → `expired`；`handled` / `dismissed` 不重推；无候选返回 `no-candidates`；非强制时候选池摘要不变跳过（`unchanged`）；无密钥 409、正在跑 409、模型失败或全部 key 非法 502，失败不写 digest、不动现有推荐 | 手动刷新（`force=True`）可重算；过期条目不删除；被表态的条目当天不重推 |

@@ -118,7 +118,9 @@ from stock_agent.memory_document import add_assistant_note as add_assistant_memo
 from stock_agent.memory_document import get_document as read_memory_document
 from stock_agent.memory_document import get_revision as get_memory_revision
 from stock_agent.memory_document import list_revisions as list_memory_revisions
+from stock_agent.memory_document import migrate_legacy_document as migrate_memory_document
 from stock_agent.memory_document import restore_revision as restore_memory_revision
+from stock_agent.memory_document import save_correction as save_memory_correction
 from stock_agent.memory_document import save_document as save_memory_document
 from stock_agent.memory_maintenance import MemoryMaintenanceError, refresh_memory
 from stock_agent.models import ResearchReport
@@ -390,12 +392,15 @@ async def lifespan(_: FastAPI):
         try:
             created = backfill_checkpoints(db)
             repaired = repair_due_dates(db)
+            migrated_memory = migrate_memory_document(db)
         finally:
             db.close()
         if created:
             logger.info("已为存量研报补出 %s 条跟踪项", created)
         if repaired:
             logger.info("已修正 %s 条离谱的到期日", repaired)
+        if migrated_memory:
+            logger.info("旧记忆文档已加上四个固定分区小标题（改前版本已留历史）")
     except Exception:  # noqa: BLE001 - 回填失败不能挡住服务启动
         logger.warning("回填跟踪项失败", exc_info=True)
     ensure_universe_async()
@@ -1810,6 +1815,26 @@ def preferences_note_update(note_id: int, payload: PreferenceNoteIn, db: DbSessi
 
 class MemoryDocumentIn(BaseModel):
     content: str = ""
+
+
+class MemoryCorrectionIn(BaseModel):
+    quote: str = ""
+    content: str = ""
+    date: str = ""
+
+
+@app.post("/api/preferences/document/correction")
+def preferences_document_correction(payload: MemoryCorrectionIn, db: DbSession):
+    """记忆纠正确认卡点「确认写入」：把纠正写进「偏好与纠正」并留历史可回滚。"""
+    try:
+        return save_memory_correction(
+            db,
+            quote=payload.quote,
+            content=payload.content,
+            date=payload.date,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/preferences/document")

@@ -1683,6 +1683,17 @@ export interface TriggerProposal {
   note: string
 }
 
+/** AI 投资助理：一张记忆纠正确认卡（带日期和用户原话，点确认才写进「偏好与纠正」）。 */
+export interface MemoryCorrectionProposal {
+  action: 'correct_memory'
+  section: string
+  date: string
+  quote: string
+  content: string
+}
+
+export type AssistantProposal = TriggerProposal | MemoryCorrectionProposal
+
 /** AI 投资助理：一张权限申请卡（用户点「允许，长期有效」后才生效）。 */
 export interface PermissionRequest {
   permission: string
@@ -1712,7 +1723,7 @@ export type AssistantEvent =
       source_items?: AssistantSource[]
     }
   | { type: 'tool'; name: string; label: string }
-  | { type: 'proposal'; proposal: TriggerProposal }
+  | { type: 'proposal'; proposal: AssistantProposal }
   | { type: 'permission_request'; request: PermissionRequest }
 
 /** 我的框架：一条生效的只读规则。 */

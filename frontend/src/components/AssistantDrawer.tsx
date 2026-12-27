@@ -6,7 +6,9 @@ import { api, ApiError } from '../api'
 import type {
   AssistantConversation,
   AssistantMessageItem,
+  AssistantProposal,
   AssistantSource,
+  MemoryCorrectionProposal,
   PermissionRequest,
   TriggerProposal,
 } from '../types'
@@ -17,7 +19,7 @@ import AssistantSources from './AssistantSources'
 type ChatMessage = AssistantMessageItem & {
   pending?: boolean
   tools?: string[]
-  proposals?: TriggerProposal[]
+  proposals?: AssistantProposal[]
   permissionRequests?: PermissionRequest[]
 }
 
@@ -207,6 +209,67 @@ function TriggerProposalCard({ proposal }: { proposal: TriggerProposal }) {
               onClick={() => void confirm()}
             >
               {saving ? '创建中…' : '确认创建提醒'}
+            </button>
+            <button
+              type="button"
+              className="assistant-proposal-ignore"
+              onClick={() => setIgnored(true)}
+            >
+              忽略
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 助理的记忆纠正确认卡：带日期和用户原话，只有点「确认写入」才写进「偏好与纠正」。 */
+function MemoryCorrectionCard({ proposal }: { proposal: MemoryCorrectionProposal }) {
+  const { message } = App.useApp()
+  const [saving, setSaving] = useState(false)
+  const [written, setWritten] = useState(false)
+  const [ignored, setIgnored] = useState(false)
+  const section = proposal.section || '偏好与纠正'
+  const confirm = async () => {
+    setSaving(true)
+    try {
+      await api.memoryCorrection({
+        quote: proposal.quote,
+        content: proposal.content,
+        date: proposal.date,
+      })
+      setWritten(true)
+      message.success(`已写进「${section}」`)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '写入失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+  if (ignored) return null
+  return (
+    <div className="assistant-proposal assistant-memory-correction">
+      <div className="assistant-proposal-head">
+        <span className="assistant-proposal-title">记忆纠正确认 · 写入「{section}」</span>
+        <span className="assistant-proposal-side">{proposal.date}</span>
+      </div>
+      <div className="assistant-proposal-rule">你说：{proposal.quote}</div>
+      <div className="assistant-proposal-rule">记为：{proposal.content}</div>
+      <div className="assistant-proposal-actions">
+        {written ? (
+          <span className="assistant-proposal-done">
+            已写入「{section}」，可在设置 → 记忆里查看或恢复历史
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="assistant-proposal-confirm"
+              disabled={saving}
+              onClick={() => void confirm()}
+            >
+              {saving ? '写入中…' : '确认写入'}
             </button>
             <button
               type="button"
@@ -1029,12 +1092,19 @@ export default function AssistantDrawer() {
                       </div>
                       {item.role === 'assistant' && (item.proposals?.length ?? 0) > 0 && (
                         <div className="assistant-proposals">
-                          {item.proposals!.map((proposal, proposalIndex) => (
-                            <TriggerProposalCard
-                              key={`${item.id}-${proposalIndex}`}
-                              proposal={proposal}
-                            />
-                          ))}
+                          {item.proposals!.map((proposal, proposalIndex) =>
+                            proposal.action === 'create_trigger' ? (
+                              <TriggerProposalCard
+                                key={`${item.id}-${proposalIndex}`}
+                                proposal={proposal}
+                              />
+                            ) : (
+                              <MemoryCorrectionCard
+                                key={`${item.id}-${proposalIndex}`}
+                                proposal={proposal}
+                              />
+                            ),
+                          )}
                         </div>
                       )}
                       {item.role === 'assistant' && (item.permissionRequests?.length ?? 0) > 0 && (

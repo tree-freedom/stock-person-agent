@@ -4922,3 +4922,26 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .app-content .conn-profile .conn-actions .ant-btn { padding: 0 10px; }
   .app-content .settings-grid > .settings-section:last-child .conn-llm .conn-row { padding: 8px 0 4px; }
 }
+
+/* ---------- Bunny 助手第 2 批：记忆四分区小标题与纠正确认卡 ---------- */
+.memory-doc-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 0 2px 2px;
+}
+.memory-doc-section {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-ghost);
+  color: var(--ink-2);
+  font-size: var(--fs-2);
+  font-weight: 600;
+  line-height: 1.7;
+}
+.assistant-memory-correction .assistant-proposal-side {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

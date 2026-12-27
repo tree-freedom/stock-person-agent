@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -25,6 +26,8 @@ from stock_agent.database import (
     Base,
     Checkpoint,
     Document,
+    MemoryDocument,
+    MemoryRevision,
     PriceTrigger,
     Security,
     SecurityUniverse,
@@ -1273,6 +1276,7 @@ def test_assistant_tool_loop_fetches_realtime_data(desk: Desk, monkeypatch) -> N
         "update_today_item",
         "resolve_checkpoint",
         "add_memory_note",
+        "propose_memory_correction",
     ]
     assert first["messages"][0]["role"] == "system"
     second = seen["tool_turns"][1]["messages"]
@@ -2394,3 +2398,97 @@ def test_today_pack_and_tools_hide_stale_model_blocker_when_configured(desk: Des
             "还没有配置研究模型授权"
         ]
         assert "待处理阻碍" in stale_sources
+
+def test_assistant_memory_prioritizes_preferences_and_rules(
+    desk: Desk, fake_model
+) -> None:
+    """记忆超过 4000 字时，先读「偏好与纠正」「研究约定」，重点不被截掉。"""
+    content = (
+        "## 关于我\n\n" + ("长期背景资料" * 1200) + "\n\n"
+        "## 偏好与纠正\n\n- 别一上来推票\n\n"
+        "## 研究约定\n\n- 只看现金流\n\n"
+        "## 不碰什么\n\n- 不碰有色"
+    )
+    saved = desk.client.put("/api/preferences/document", json={"content": content})
+    assert saved.status_code == 200
+    response = desk.client.post("/api/assistant/chat", json={"message": "按我的偏好说说"})
+    assert response.status_code == 200
+    payload = _payload_of(fake_model.calls[-1]["messages"])
+    memory = payload["memory"]
+    assert len(memory) <= assistant.MEMORY_CONTEXT_CHARS
+    assert memory.startswith("## 偏好与纠正")
+    assert "别一上来推票" in memory
+    assert "只看现金流" in memory
+    assert memory.index("## 偏好与纠正") < memory.index("## 研究约定") < memory.index("## 关于我")
+
+
+def test_assistant_proposes_memory_correction_card_without_writing(
+    desk: Desk, monkeypatch, fake_model
+) -> None:
+    """对话里的纠正只出确认卡（带日期和原话），点确认前不写记忆。"""
+    prompt = assistant_system_prompt("2026-12-28")
+    assert "propose_memory_correction" in prompt
+    assert "确认写入" in prompt
+    _install_tool_client(
+        monkeypatch,
+        [
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "propose_memory_correction",
+                    json.dumps(
+                        {
+                            "quote": "以后别这样，别一上来就推票",
+                            "content": "不要一上来推票",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "call_1",
+                ),
+            ),
+            SimpleNamespace(
+                content="点卡片上的「确认写入」才会记进「偏好与纠正」。",
+                tool_calls=None,
+            ),
+        ],
+    )
+    response = desk.client.post(
+        "/api/assistant/chat",
+        json={"message": "以后别这样，别一上来就推票"},
+    )
+    events = _events(response)
+    assert [event["type"] for event in events] == [
+        "start",
+        "tool",
+        "proposal",
+        "delta",
+        "done",
+    ]
+    proposal = events[2]["proposal"]
+    assert proposal["action"] == "correct_memory"
+    assert proposal["section"] == "偏好与纠正"
+    assert proposal["quote"] == "以后别这样，别一上来就推票"
+    assert proposal["content"] == "不要一上来推票"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", proposal["date"])
+    with desk.factory() as session:
+        assert session.scalars(select(MemoryDocument)).all() == []
+        assert session.scalars(select(MemoryRevision)).all() == []
+
+    confirmed = desk.client.post(
+        "/api/preferences/document/correction",
+        json={
+            "quote": proposal["quote"],
+            "content": proposal["content"],
+            "date": proposal["date"],
+        },
+    )
+    assert confirmed.status_code == 200
+    body = confirmed.json()
+    assert "## 偏好与纠正" in body["content"]
+    assert proposal["quote"] in body["content"]
+    assert proposal["date"] in body["content"]
+    assert proposal["content"] in body["content"]
+    assert body["updated_by"] == "correction"
+    with desk.factory() as session:
+        revisions = session.scalars(select(MemoryRevision)).all()
+        assert any(row.source == "correction" for row in revisions)
