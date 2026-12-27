@@ -49,7 +49,7 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - AkShare 免费行情与估值快照
 - 最近三年年报、最新财报与重大公告的自动下载和本地缓存
 - 通用、银行、保险、券商、地产行业分析模板
-- Ark Coding Plan OpenAI 兼容接口
+- 多家模型服务商 OpenAI 兼容接口，支持多模型档案与按功能选模型（内置火山方舟 / DeepSeek / 通义千问 / Moonshot / OpenRouter / 本地 Ollama 预设）
 - JSON Schema 提示、Pydantic 校验和失败修复
 - 年报页码引用与来源清单校验
 - 价值低估、价值陷阱、催化剂和 bull/base/bear 情景
@@ -78,9 +78,10 @@ corepack pnpm run build
 cd ..
 ```
 
-编辑 `.env`：
+编辑 `.env`（模型服务也可以在启动后到界面里配置；下面的 `ARK_*` 只在没有可用模型档案时兜底）：
 
 ```dotenv
+# 可选：模型服务环境变量（没有模型档案时兜底）
 ARK_API_KEY=你的Key
 ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/coding/v3
 ARK_MODEL=ark-code-latest
@@ -90,7 +91,7 @@ FEISHU_WEBHOOK_URL=
 FEISHU_SIGNING_SECRET=
 ```
 
-不想先改 `.env` 也可以：启动后到「设置 → 系统 → 连接」里配模型服务、通知渠道与 iFinD，连接中心优先于环境变量。
+不想先改 `.env` 也可以：启动后到「设置 → 系统 → 连接」里配模型服务、通知渠道与 iFinD，连接中心优先于环境变量。没有可用模型时，「今天」页与设置页顶部会固定提示「还没有可用的模型服务」，点「去配置」直达「设置 → 连接 → 模型服务」。
 
 启动：
 
@@ -120,10 +121,29 @@ python app.py
 打开「设置 → 系统 → 连接」，可以直接在界面里配置所有外部服务，不用改 `.env`：
 
 - **通知渠道**：飞书（扫码连接应用机器人，或填群自定义机器人 Webhook）、企业微信群机器人、通用 Webhook（通知时 POST `{source, title, body, link}` 的 JSON）。可以同时配多个，通知会一起发，任意一个成功即算发出。
-- **模型服务**：任意 OpenAI 兼容接口，填 Base URL、API Key 与默认模型；保存后清空模型缓存，「研究模型」下拉会重新向网关拉模型列表。
+- **模型服务**：任意 OpenAI 兼容接口，可保存多条模型档案（名称、接口地址、默认模型、API Key、启停）。弹窗内置服务商预设，选中自动填地址与模型名；本机地址（`localhost` / `127.0.0.1`）可留空 Key。保存不会自动发请求，点该档案的「测试」才发一条最小对话确认能通（同一档案 5 秒冷却）。默认档案会显示在「连接」主行的「当前默认」摘要里。
+- **按功能选模型与运行参数**：在「设置 → 模型设置」里，默认所有功能（研究 / 助理 / 后台整理 / 复盘草案 / 评测）跟随研究模型；也可以给某个功能单独指定另一条档案与模型名（该功能的数据就发给对应服务商，见 `PRIVACY.md`）。同处可调运行参数：超时时间、失败重试次数、研究材料上限（未设置时取 `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` / `RESEARCH_CONTEXT_CHARS`）。
 - **iFinD（同花顺）**：填访问令牌即可启用行业分类等增强数据；测试只确认令牌已保存，不发起真实调用，避免消耗当日额度。
 
-连接保存在本机 `data/connections.json`（`0600` 权限），界面只显示「是否已设置」，不回显密钥明文，留空保存不会覆盖已存密钥；位置可用 `CONNECTIONS_FILE` 覆盖。优先级是**连接中心 > 环境变量**：删掉连接就回退到 `.env`，老部署零改动。
+连接保存在本机 `data/connections.json`（`0600` 权限），界面只显示「是否已设置」，不回显密钥明文（编辑已有档案时留空表示不改），留空保存不会覆盖已存密钥；位置可用 `CONNECTIONS_FILE` 覆盖。优先级是**模型档案 > 环境变量**：删除或停用档案就回退到默认档案或 `.env`，老部署零改动。
+
+### 常见服务商怎么填
+
+打开「设置 → 系统 → 连接 → 模型服务 → 添加模型」，在「服务商」下拉选预设会自动填入接口地址与默认模型；预设只是填表辅助，保存的仍是地址、模型名与 Key，模型名可以自己改（以服务商控制台为准）。
+
+| 服务商 | 接口地址（Base URL） | 默认模型 | API Key | 官方文档 |
+| --- | --- | --- | --- | --- |
+| 火山方舟 | `https://ark.cn-beijing.volces.com/api/coding/v3` | `ark-code-latest` | 必填 | 火山方舟控制台 |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-v4-pro` | 必填 | <https://api-docs.deepseek.com/> |
+| 通义千问（DashScope 兼容模式） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` | 必填 | <https://help.aliyun.com/en/model-studio/openai-compatible-batch-chat> |
+| Moonshot（月之暗面） | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | 必填 | <https://platform.moonshot.cn/docs/guide/kimi-k3-1-pro-quickstart> |
+| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-5-mini` | 必填 | <https://openrouter.ai/docs/quickstart> |
+| 本地 Ollama | `http://localhost:11434/v1` | `llama3.2` | 可留空 | <https://docs.ollama.com/api/openai-compatibility> · <https://ollama.com/library/llama3.2> |
+| 自定义 | 自己填写 | 自己填写 | 本机地址可留空，其他必填 | 任意 OpenAI 兼容网关 |
+
+- 以上地址与默认模型按各服务商官方文档于 2026-12 核对；服务商调整接口或弃用模型时以官方控制台为准，选「自定义」可手填任意地址与模型名。
+- 「测试」会向该档案的接口发一条最小对话探活（`只回复 OK`，最多 32 token），不包含你的持仓、研报或个人数据；同一档案 5 秒内最多测一次。
+- 使用 `.env` 兜底时对应变量是 `ARK_BASE_URL` / `ARK_MODEL` / `ARK_API_KEY`。
 
 ## 飞书机器人
 
@@ -239,13 +259,15 @@ cd frontend && corepack pnpm run lint && corepack pnpm run build
 
 首批评测实现位于 `stock_agent/evaluation/`，采用冻结 Case 和行情快照，不访问实时免费数据源，也不写自选股、正式研究报告、告警或飞书消息。每次执行保存模型原始响应、Schema 修复、上下文选择、引用清理和身份纠正证据。
 
-设置 `ARK_API_KEY` 后运行 8 个 Golden Cases，每例默认重复 3 次：
+在「设置 → 连接 → 模型服务」配好模型（或设置 `ARK_API_KEY`）后运行 8 个 Golden Cases，每例默认重复 3 次：
 
 ```bash
 stock-agent-eval \
   --dataset evaluation_assets/v1/datasets/golden/manifest.json \
   --repeat 3
 ```
+
+评测默认跟随研究模型；在「设置 → 模型设置 → 按功能选模型 → 评测」可单独指定档案与模型，命令行的 `--model <模型名>` 可再临时覆盖。
 
 原始响应按 SHA-256 保存到 `data/evaluation/artifacts/`，JSON 与 Markdown 报告保存到 `data/evaluation/reports/`。解析失败等评测基础设施问题单独记为 `inconclusive`，不会混入业务错误数量。
 

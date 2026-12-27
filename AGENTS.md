@@ -57,6 +57,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 - 测试用 `tmp_path` 临时库，**不要**指向 `data/stock_agent.db`。
 - 测试统一置空 `FEISHU_*` 与 `ARK_API_KEY`，避免读到本机 `.env` 真的往外发消息。
 - 需要固定 settings 时用 `monkeypatch.setattr(web, "settings", replace(...))`，例见 `tests/test_auth.py`。
+- 模型服务测试与验证不要连真实服务商：自动化用 mock 或本机假网关；前端预设常量在 `frontend/src/components/modelPresets.ts`，改预设要同步 `README.md`「常见服务商怎么填」并通过 `tests/test_compliance_docs.py`。
 
 ## 验证闭环（verify）
 
@@ -66,7 +67,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 2. **试着弄坏它**：至少试两个边界——空态、异常 / 超大输入、重复点击、开关关掉。
 3. **说实况**：写清命令、退出码、通过数、截图或量测数字；失败贴错误，没跑写「没跑」。
 
-隔离红线：验证只用临时数据库和临时目录，用显式环境变量覆盖 `.env`（`ENABLE_SCHEDULER=false`、`ENABLE_KERNEL=false`、`AUTH_ENABLED=false`，`FEISHU_*` / `ARK_API_KEY` 置空）；不读 `data/` 真数据，不触发真实外部调用。
+隔离红线：验证只用临时数据库和临时目录，用显式环境变量覆盖 `.env`（`ENABLE_SCHEDULER=false`、`ENABLE_KERNEL=false`、`AUTH_ENABLED=false`，`FEISHU_*` / `ARK_API_KEY` 置空）；不读 `data/` 真数据，不触发真实外部调用（模型配置 / 连通测试用本机假网关与假 Key）。
 
 ## 验收标准（怎么算改好了）
 

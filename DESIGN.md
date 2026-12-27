@@ -18,7 +18,7 @@
 
 | 路由 | 名称 | 回答的问题 | 首屏主体 |
 | --- | --- | --- | --- |
-| `/` | 今天 | 今天有什么要处理 / 智能体按记忆推了什么 | 头部「待办 · N 件」+ 阻碍/触发/判断点/估值/重要公告明细 + `搜一只 / 记录交易 / 设提醒 / 去筛股`；左侧主区「今日推荐」组（标签 / 标题 / 为什么推给你 / 问助理 · 看个股 · 知道了 · 不用了（公告类无不用了）/ 刷新推荐）+「待处理阻碍」组（授权 · 操作意见 · 待补充 / detail · action_hint / 去设置 · 问助理 · 知道了 · 不用了 · 看个股）+ 原有按公司合并的待办卡（重要公告折叠可展开；到价 / 判断点 / 估值卡有 知道了 · 这次不动 / 不用了）+ 页头下方可撤销反馈条 `.todo-feedback-bar`；右侧 sticky 持仓/自选摘要 +「当前计划」卡（最多 8 条，问助理 / 看个股 / 刷新计划），见 §6.4 |
+| `/` | 今天 | 今天有什么要处理 / 智能体按记忆推了什么 | 未配置模型时顶部 sticky 提示「还没有可用的模型服务」+「去配置」；头部「待办 · N 件」+ 阻碍/触发/判断点/估值/重要公告明细 + `搜一只 / 记录交易 / 设提醒 / 去筛股`；左侧主区「今日推荐」组（标签 / 标题 / 为什么推给你 / 问助理 · 看个股 · 知道了 · 不用了（公告类无不用了）/ 刷新推荐）+「待处理阻碍」组（授权 · 操作意见 · 待补充 / detail · action_hint / 去设置 · 问助理 · 知道了 · 不用了 · 看个股）+ 原有按公司合并的待办卡（重要公告折叠可展开；到价 / 判断点 / 估值卡有 知道了 · 这次不动 / 不用了）+ 页头下方可撤销反馈条 `.todo-feedback-bar`；右侧 sticky 持仓/自选摘要 +「当前计划」卡（最多 8 条，问助理 / 看个股 / 刷新计划），见 §6.4 |
 | `/notices` | 自选资讯 | 自选股最近有什么公告 / 资讯 | 头部「自选资讯 · N 条」+ 公司筛选；一张面板按时间倒序列全部公告（名称 / 代码 / 级别标签 / 原文链接 / 时间 / 看个股），20 条/页 |
 | `/discover` | 找股 | 系统筛出来的先看哪只；也能自己按条件筛，或看市场榜单 | 搜索条 + 三视图 Segmented（按口径排名 / 自定义筛选 `?mode=filter` / 市场榜单 `?mode=movers`）：默认排名卡片 9 张/页或列表 20 条/页；自定义筛选是预设/行业/条件面板 + 30 条结果；市场榜单是 A/港股 + 6 榜单 + 9 列表格（见 §6.5） |
 | `/trade` | 交易 | 我的自选现在什么走势；模拟买 / 卖一只 | 三列主区（自选列表 / 日 K 图 + 五档盘口 / 模拟下单面板 + 持仓成交委托卡）；不放资产卡（四卡在 我的 · 模拟）与训练小结折叠条（只在 我的 · 模拟，见 §6.12） |
@@ -26,7 +26,7 @@
 | `/review` | 复盘 | 之前说的兑现了没有 | 「上次推的」「你否掉的」两个大数字 + 「你上次说的」横跨一行 |
 | `/activity` | 活动 | 智能体在做什么、有没有按预期跑 | 头部标题 + 时间范围（24 小时 / 7 天）+「显示静默」开关 + 摘要筛选项（全部 / 有产出 / 已跳过 / 失败 / 不符合，点「已跳过」自动开静默）；「自主运行」面板（内核状态：常驻中 / 已暂停 / 运行中 / 最近失败 / 未配置模型 + 下次醒来 / 上次醒来 + 今日醒来 n/上限 +「常驻」开关 +「立即唤醒」；当前行程任务行：类型标签 / 标题 / 理由 / 状态，空态「没有排队的任务」）；「节奏」面板 6 类智能体（记忆整理 / 计划与阻碍 / 今日推荐 / 判断复核 / 估值信号扫描 / 深度研究，状态 + 上次运行 + 上次有产出 + 近 N 天有产出 / 静默 / 失败 / 共）；「时间线」按天分组（含自主醒来 / 自主任务），默认只列有产出 / 失败 / 手动 / 运行中 / 已暂停轮次，静默折叠；每条可展开看完整 detail、关联产出（可点跳转）与「符合预期 / 不符合（备注 ≤200 字）」 |
 | `/security/:id` | 个股详情 | 这一只的完整论证与操作 | 返回 + 标的名 + 页头实时现价 / 涨跌（涨红跌绿）；行情区（左 分时 / 日K / 周K / 月K 图卡 + 右 行情数据 / 估值与回报 / 周期表现 三卡两列；页头下「我的」信息条）；三块增量信息（关键统计 / 财务摘要 / 同行比较）；研报结论条；判断点 + 我的判断；研究摘要 / 基本面 / 多视角对账 / 证据与材料 |
-| `/settings` | 设置 | 记忆、研究模型、系统（一屏单页，无页签） | 左列「记忆」（单个可点击编辑的文本域，停手 / 失焦自动保存，底部状态 +「历史 N / 立即整理」；`GET/PUT /api/preferences/document` 与历史 / 立即整理接口，没保存过时按现有记忆预填）+「研究模型」，右列「系统」；宽屏两栏（约 0.65fr / 1.35fr），≤1300px 单列；旧 `?tab=criteria|preference|model|system` 都打开同一页，`?tab=trades` 跳 `/me?tab=trades`；已无「我的口径」入口 |
+| `/settings` | 设置 | 记忆、研究模型、系统（一屏单页，无页签） | 未配置模型时顶部 sticky 提示 +「去配置」；左列「记忆」（单个可点击编辑的文本域，停手 / 失焦自动保存，底部状态 +「历史 N / 立即整理」；`GET/PUT /api/preferences/document` 与历史 / 立即整理接口，没保存过时按现有记忆预填）+「研究模型」（模型 / 推理等级 / 按功能选模型 / 运行参数），右列「系统」；宽屏两栏（约 0.65fr / 1.35fr），≤1300px 单列；旧 `?tab=criteria|preference|model|system` 都打开同一页，`?tab=trades` 跳 `/me?tab=trades`；已无「我的口径」入口 |
 
 规则：
 
@@ -68,6 +68,7 @@
 - **布局**：内容区 padding 16px + 安全区（`--safe-*`）；两栏 / 三栏页面在窄屏单列堆叠（今天、交易、复盘、设置、个股目录收成「目录」按钮 + 下拉浮层）；长表格只在表格容器内横向滚动；弹窗 `top: 8px` 且宽度不超出视口；Popover / 候选与历史浮层改为贴底浮层并收在屏内；弹窗内容可滚动。
 - **触控下限**：主要按钮、页签、行内操作、筛选 chip、开关元素盒、弹窗 / 抽屉关闭按钮高度 ≥44px（`--touch-min`）；表格分页与下拉选项同高 44px。
 - **输入字号**：输入框、文本域、数字框、下拉选项字号 ≥16px（`--mobile-input-fs`），避免 iOS 聚焦自动放大。
+- **悬浮按钮**：窄屏在 `/settings` 隐藏右下角「AI 助理」悬浮按钮（`.assistant-fab--settings { display: none }`），避免滚动时压住「推理等级」等下拉与输入控件；其他页面仍显示。
 - **必保视口与验收**：390×844、360×800 必保可用；768×1024 只作过渡（无横向滚动、主要页面可操作）；1440×900 桌面回归不回归。所有路由要求 `document.documentElement.scrollWidth === window.innerWidth`、无可见元素越界、console / pageerror 为 0。
 
 ## 3. 色彩
@@ -266,9 +267,9 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
   - 交易：`TradePanel` 四张卡：我的画像（卡头只留「刷新」）/ 导入券商流水 / 当前持仓 / 交易记录（卡头主按钮「记录交易」，弹窗见 6.11）；交易表 9 列：日期 · 标的 · 动作 · 价格 · 股数 · 金额 · 手续费 · 理由 · 操作（8 条/页，`scroll x 920`，手续费空值显示 `—`）；操作列只在手动来源（`source` 以 `manual` 开头）显示 `修改` / `删除`，导入的流水显示 `—`；日期用 `date()`；画像百分比用 `pct()` 直接带 `%`（不再另加 suffix 空格）。
   - 模拟（`SimAccountView` + `TradeOrderPanel`）：训练场模拟账户，与 `/trade` 交易页渲染同一个组件并传 `showOverview`（多出顶部四张资产总览卡；`/trade` 不放四卡，结构见 §6.12）；实盘页签与 `TradePanel` 不动。`?tab=sim` 仍可直达。
 - 交易页 / 模拟规则口径：A 股 100 股整数倍、T+1（当日买入不可卖，按 `trade_date` 重放，补记历史按当时日期算）、自动算费（买 0.025% / 卖 0.075%，写入 `fee`、不计入成本价，简化不掉最低 5 元与过户费）；港股 1 股起、T+0，费用同一简化费率；模拟交易日期不能晚于今天；改 / 删后按日期重放校验（资金 / 100 股 / T+1），违规拒绝并说明卡在哪一笔；模拟记录不写实盘画像与判断快照；实盘所有读取点过滤 `account="real"`，CSV 导入认领排除 sim。
-- 设置（一屏单页，无页签，2026-12-21 改记忆为单文档）：`/settings` 顶部只留「返回今天」与账号 / 退出；下面 `.settings-grid` 两栏（`.settings-page` / `.settings-col` / `.settings-section`，`minmax(400px, 0.65fr) minmax(0, 1.35fr)`，间距 18/20，≤1300px 单列）。左列「记忆」+「研究模型」，右列「系统」。
+- 设置（一屏单页，无页签，2026-12-21 改记忆为单文档）：`/settings` 顶部只留「返回今天」与账号 / 退出；下面 `.settings-grid` 两栏（`.settings-page` / `.settings-col` / `.settings-section`，`minmax(400px, 0.65fr) minmax(0, 1.35fr)`，间距 18/20，≤1300px 单列）。未配置模型时页面顶部显示 sticky 提示条（`ModelSetupNotice`：「还没有可用的模型服务」+「去配置」；已在设置页时直接滚动定位 `#connection-llm` 并加 2.4 秒高亮，其他页跳 `/settings?focus=connection-llm`）。左列「记忆」+「研究模型」，右列「系统」。
   - 记忆（`PreferencePanel.tsx`，2026-12-21 改为单个可点击编辑的文档 + 自动维护）：只有一个 `Input.TextArea`（`.memory-doc-input`，15 行，`--radius-m`、`--surface` 底、`--fs-4` / 1.75 行高、`resize: none`；无卡片、无列表项、无说明文字），点击聚焦即可编辑；停手 800ms、失焦、离开页面自动保存，`PUT /api/preferences/document`，空文档 placeholder「点这里写…」。底部 `.memory-doc-foot` 左侧小字显示「保存中… / 已保存 / 自动整理 YYYY-MM-DD HH:mm / 手动编辑 …」，右侧两个小号文字按钮「历史 N」与「立即整理」；页面闲置每 60 秒 / 聚焦时若无未保存改动静默同步最新文档。数据存 `memory_documents` 单行（id=1，≤20000 字）+ `memory_revisions` 历史版本；没保存过时 `GET /api/preferences/document` 用现有三块记忆（已采纳训练场规则 / 生效原话 / 30 天不碰行业）拼出预填文字、不写库，保存一次（含空串）后以文档为准。「历史」弹层（宽 600，`.memory-history-*`）按时间倒序列出时间、来源标签、改动说明与两行预览，点一行展开全文，每行「恢复」把旧内容复制成新版本（旧版本不删）；「立即整理」先 flush 未保存编辑再调 `POST /api/preferences/document/refresh`（同步等结果，409 提示无密钥 / 正在整理 / 期间被改），空闲时 `POST /api/assistant/messages/{id}/memory` 也能从助理回答追加一条。后台调度任务 `memory_maintenance` 每半小时（:05 / :35，Asia/Shanghai）按 `memory_facts_digest` 判断事实是否变化，变化时调模型重写整篇文档并留「自动整理」版本（保存前比对基准内容，被手动改过则跳过），无密钥跳过。原「训练场规则 / 我说过的 / 我不碰的行业」三张卡与 `停用 / 不再采用 / 恢复` 按钮不再展示（`PATCH /api/preferences/notes/{id}`、`POST /api/training/rules/{id}/dismiss` 接口仍保留给复盘 / 模拟 / 框架）；原「我按什么挑」卡、四张统计卡、设置里的「我的口径」页签均已移除（`CriteriaPanel.tsx` 保留文件但未挂载），`GET /api/preferences/profile` 字段仍保留（复盘页仍用）。
-  - 研究模型（`ModelSettings.tsx`）：放在一张卡片里，「模型」「推理等级」两个字段横向并排、窄列自动换行（`.settings-fields` flex wrap，字段 flex 1 1 150px / max-width 320px，Select 占满字段宽）；改完对下一个研究任务生效。
+  - 研究模型（`ModelSettings.tsx`）：放在一张卡片里。未配置时显示 Alert「研究模型未配置」（文案「在「系统 → 连接 → 模型服务」里添加一条模型档案（接口地址 / 默认模型 / API Key），保存后点「测试」确认能通；也可以用 ARK_API_KEY 环境变量。」，不写方位词）；已配置时依次是「模型」「推理等级」两个字段横向并排（`.settings-fields` flex wrap，字段 flex 1 1 150px / max-width 320px，Select 占满字段宽；改完对下一个任务生效）、「按功能选模型」5 行（研究 / 助理 / 后台整理 / 复盘草案 / 评测；默认选项「跟随研究模型（默认）」，选某条档案自动带出该档案默认模型并显示可改的模型名输入，改映射 / 失焦改模型名即 `PATCH /api/settings` 的 `model_roles`，失效档案显示警告并回退）、「运行参数」3 个 `InputNumber`（超时 1–3600 秒 / 失败重试 0–10 次 / 研究材料上限 500–500000 字符）+「保存运行参数」（`llm_runtime`）；文案「默认全部跟随研究模型；只有手动给某功能指定别的档案，该功能的数据才发给那家服务商。」模型 / 推理等级 / 角色 / 运行参数保存后派发 `sa-settings-changed`，`TasksPage` 顶部「研究模型」状态卡（`.status-sub` 显示「推理等级：低/中/高/默认」）与「连接」默认行同步刷新。
   - 系统：复用 `TasksPage`（三张状态卡 / 行情数据源 / 数据库备份 / 后台任务 / 飞书连接提示）；设置页内把右列卡体 padding 收紧到 `16px 20px`、`.bottom-row` / `.integration-hint` 上边距 10px、`.ds-row` 纵向 8px，保证后台任务 8 条 + 数据源有值时 1920×1014 也能一屏放下（≤1300px 单列时仍可纵向滚动）。后台任务名新增 `agent_plan`「计划与阻碍」（每小时 :10 / :40）与 `today_feed`「今日推荐」（每小时 :20 / :50），与 `memory_maintenance`「记忆整理」（:05 / :35）同为 `Asia/Shanghai`。
   - 复盘页第三行「你上次说的」只取最近一条生效原话（不再用「最近口径」兜底），`改掉` 只停用该原话；空态不再有「去设置定口径」按钮（没说过显示「还没说过什么」，确认过显示「最近说的都确认过了」）。
 
@@ -383,7 +384,7 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 ### 6.13 AI 投资助理（右侧抽屉）
 
 - **背景与边界**（2026-12-17 新增）：只读问答，只依据工作台已有数据整理事实与研报内容，**不给买卖建议**；不写业务表、不改口径 / 阈值 / 权重、不代操作（不加自选、不下单、不改判断点）；对话记录存本地库（`assistant_conversations` / `assistant_messages` 两表，`create_all` 自动建，旧表未改）。窄屏 <1080px 时抽屉占满视口宽，历史 / 记进框架 / 记进记忆浮层改为贴底浮层并收在屏内，入口与行内按钮触控 ≥44px。模型与强度沿用「设置」里的研究模型 / 强度。
-- **入口** `.assistant-fab`：全局悬浮按钮（`position: fixed; right: 24px; bottom: 24px; z-index: 35`、高 40、圆角 999、`--grad-accent` 渐变底白字 + sparkle 内联 svg +「AI 助理」），**只在 `GET /api/health` 的 `ark_configured` 为真时渲染**——没配模型就没有入口（health 取不到 / 非 JSON 视为不可用）。1440×900 rect [1318,836,99,40]、1080×768 [958,704,99,40]；今天 / 交易 / 我的 / 复盘 / 设置页 `elementsFromPoint` 不压交互控件；找股页 1440 压到一张 `.sentinel-card` 右下角（卡片可滚动，接受）。
+- **入口** `.assistant-fab`：全局悬浮按钮（`position: fixed; right: 24px; bottom: 24px; z-index: 35`、高 40、圆角 999、`--grad-accent` 渐变底白字 + sparkle 内联 svg +「AI 助理」），**只在 `GET /api/health` 的 `ark_configured` 为真时渲染**——没配模型就没有入口（health 取不到 / 非 JSON 视为不可用）；监听 `sa-connections-changed` / `sa-settings-changed` 刷新。窄屏（<1080px）在 `/settings` 隐藏按钮（`.assistant-fab--settings`），桌面与其余页面仍显示。1440×900 rect [1318,836,99,40]、1080×768 [958,704,99,40]；今天 / 交易 / 我的 / 复盘 / 设置页（桌面）`elementsFromPoint` 不压交互控件；找股页 1440 压到一张 `.sentinel-card` 右下角（卡片可滚动，接受）。
 - **抽屉**：antd `Drawer placement="right" size={420} rootClassName="assistant-drawer"`（v6 用 `size`，`width` 已弃用会报控制台告警）；标题「AI 投资助理」，`extra` 两个文字按钮「新对话」「历史」；`.ant-drawer-section` 背景走 sunface token（v6 类名不是 `.ant-drawer-content`），header 高 52、title 14/700；body `display: flex; overflow: hidden`（消息区滚动、composer 固定底部）；1440×900 抽屉 [1020,0,420,900]、1080×768 [660,0,420,768]。顶部上下文条 `.assistant-context` 显示当前带入的数据范围（如「美的集团」「工作台全局」或条目焦点「今日推荐：… / 当前计划：… / 待处理阻碍：…」，带焦点时右侧有「清除」按钮 `.assistant-context-clear`，点击移除条目焦点并隐藏上下文条）；底部 `.assistant-note`「默认只读 · 操作需授权 · 不构成投资建议」；发送 / 停止按钮在输入框下方右侧（文字按钮，发送为渐变底白字主按钮，停止为默认按钮）。
 - **上下文带入**：路由 `/security/:id` 时自动带当前 `securityId`，打开抽屉时调 `api.brief(securityId)` 取名称显示；全局页不带。加载历史会话时显示服务端 `context_label`（多股提及按「、」拼接）。空态「问工作台里的数据」+ 快捷问题：个股页 4 条（总结这只票的最新研报 / 它现在的估值在什么位置 / 研报里的失效条件是什么 / 最近有哪些公告），全局 3 条（我现在持仓怎么样 / 自选里有哪些还没深研 / 现在有哪些到价提醒）。
 - **条目焦点**（2026-12-21）：`AssistantDrawer` 监听 `sa-assistant-open` 事件（detail `{type, id, securityId, label, prompt}`），保存 focus、打开抽屉并预填 prompt；换路由、点「新对话」、打开历史会话时清空 focus；发送 `POST /api/assistant/chat` 带 `focus_type`（`today_item` / `plan` / `blocker`）与 `focus_id`，`security_id` 页面没有时回退 `focus.securityId`。后端 `assistant.build_context` 取 `_focus_pack`：`today_item` 读 `today_feed.get_today_item`（`kind_label` / `title` / `why` / `payload` / 关联证券）、`plan` 读 `plans.get_plan`（`title` / `detail` / `reason` / `status` / 关联证券）、`blocker` 读 `plans.get_blocker`（`kind_label` / `title` / `detail` / `action_hint` / `status` / 关联证券），输出 `payload.today_focus` 并自动把关联证券加入个股上下文（页面未带 `securityId` 时）；id 不存在或类型未知时忽略并回退全局；`_today_pack` 固定带 `payload.plans / blockers / today_items`（各最多 8 条）并追加 sources「当前计划」「待处理阻碍」「今日推荐」，焦点标签（`今日推荐` / `当前计划` / `待处理阻碍`）也入 sources；上下文 `label` 在有条目焦点时为 `{label}：{标题截 22 字}`。提示词要求存在 `today_focus` 时先围绕它解释、只引用实际字段，操作意见只是需用户确认的记录，不能替用户执行。
@@ -437,6 +438,15 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - 后端 `GET /api/notices?page=1&page_size=20&security_id=`（公开只读，访客可用）：取 `Alert.document_id IS NOT NULL` 的全部公告告警（估值信号 / 判断点 document_id 为空，天然排除），含已处理；返回 `{items, total, important_total, security_count, page, page_size, securities:[{security_id, security_name, security_symbol, notice_count}]}`；`items` 按 `created_at DESC, id DESC`，`page_size` 收敛 1..100，`securities` 始终是未筛选的全量公司（按最近一条公告时间倒序）；`items` 复用 `_alert_json`（带 `level` / `source_url` / `handled`）。
 - `GET /api/dashboard` 的 `alerts` 在最近 50 条外额外补取未处理 checkpoint 与未处理 critical/important 公告（`AlertAck` 不存在），其他消费方（我的·提醒）不变；不改数据库 schema、`monitor_security` 的公告评估 / Alert 生成 / 飞书推送口径。
 
+### 6.16 模型配置与服务商预设（2026-12-27）
+
+- **顶部提示条** `ModelSetupNotice.tsx`：`/api/health` 的 `ark_configured` 为 false 时在「今天」页与设置页顶部显示 sticky Alert「还没有可用的模型服务」（手机避让顶部栏），主按钮「去配置」跳 `/settings?focus=connection-llm` 并滚动居中高亮 `#connection-llm`（`.conn-row-focus` 2.4 秒）；监听 `sa-connections-changed` / `sa-settings-changed` 自动刷新隐藏。配置成功或停用全部档案后提示条随 `ark_configured` 出现 / 消失；旧「还没有配置研究模型授权」阻碍卡在 `list_open_blockers(db, settings)` 读取时按当前 `llm_configured` 过滤隐藏。
+- **连接中心模型档案**（`ConnectionsPanel.tsx`）：模型服务主行 `#connection-llm` 显示标题、连接状态、「当前默认：名称 · 模型」与「添加模型」；下面每条档案子行显示名称 /「默认」徽标 / 状态、`base_url · 显示模型`、操作「测试 / 配置 / 停用|启用 / 删除（Popconfirm）」；空档案时给提示。「默认（环境变量）」虚拟行只提供「配置覆盖」（默认且已配置时可测试，无删除），无档案时状态显示未配置。切换研究模型 / 保存档案后默认摘要与 `researchModel` 同步。
+- **模型服务弹窗**（`ConnectionModal.tsx` 的 `llm-new` / `llm-edit`）：服务商下拉 7 项（火山方舟默认 / DeepSeek / 通义千问（DashScope 兼容模式）/ Moonshot（月之暗面）/ OpenRouter / 本地 Ollama / 自定义），选中预设自动填名称、接口地址与默认模型（自定义清空名称 / 地址 / 模型）；接口地址、默认模型、API Key 三项必填提示（inline 红字，本机 `localhost` / `127.0.0.1` / `::1` 地址可免 Key，显示提示）；编辑时已保存 Key 留空不改（placeholder「已保存，留空不改」）；保存成功 toast「模型服务已保存，点「测试」确认能通」，**不自动发测试请求**，弹窗关闭。
+- **服务商预设常量**（`modelPresets.ts`）：7 项地址 / 模型按 2026-12 官方文档核对；改预设同步 `README.md`「常见服务商怎么填」并由 `tests/test_compliance_docs.py` 校验。
+- **按功能选模型与运行参数**：见 §6.6「研究模型」；`/api/settings` 返回 `model_roles` / `profile_options` / `default_profile_id` / `llm_runtime`，校验与默认回退在后端 `app_settings.py`。
+- **验证**（2026-12-27）：隔离临时实例 + 本机假网关（`/v1/models` 与 `/v1/chat/completions`）走查未配置提示 / 直达定位 / 预设填表 / 三项必填 / 保存不自动测试 / 测试连通 / 档案增删改停启用 / 按功能选模型 / 运行参数 / 切换研究模型与推理等级同步 / 配置后旧阻碍卡消失；1440×900、768×1024、390×844、360×800 无横向溢出，390 / 360 设置页悬浮按钮隐藏且不压下拉，输入字号 16px。
+
 ## 7. 文案与格式
 
 - 唯一格式化入口 `frontend/src/format.ts`：`pct()` / `signedPct()` / `date()` / `dateTime()` / `normalizePct()` / `alertHeadline()`（公告标题取最后一个全角冒号后的事项）。页面不再自己 `toFixed` 拼 `%`，也不再用 `dayjs` 手写日期格式。
@@ -483,3 +493,5 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 ## 11. 变更记录
 
 界面变更随代码提交记录维护。
+
+- 2026-12-27：模型接入改为多档案 + 服务商预设 + 按功能选模型 + 运行参数；新增未配置模型提示条与设置页模型配置交互（§6.16），窄屏设置页隐藏 AI 助理悬浮按钮。
