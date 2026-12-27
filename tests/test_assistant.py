@@ -46,16 +46,20 @@ def fake_model(monkeypatch):
         error: Exception | None = None
         calls: list[dict] = []
 
-        def __init__(self, settings, event_sink=None, on_token=None, model=None, effort=""):
+        def __init__(
+            self, settings, event_sink=None, on_token=None, model=None, effort="", llm=None
+        ):
             self.settings = settings
             self.model = model
             self.effort = effort
+            self.llm = llm
 
         def chat_stream(self, system, messages, max_tokens=2400):
             FakeArkClient.calls.append(
                 {
                     "model": self.model,
                     "effort": self.effort,
+                    "llm": self.llm,
                     "system": system,
                     "messages": messages,
                     "max_tokens": max_tokens,
@@ -1169,7 +1173,9 @@ def _install_tool_client(
     seen: dict[str, list] = {"tool_turns": [], "streams": []}
 
     class ToolClient:
-        def __init__(self, settings, event_sink=None, on_token=None, model=None, effort=""):
+        def __init__(
+            self, settings, event_sink=None, on_token=None, model=None, effort="", llm=None
+        ):
             pass
 
         def tool_turn(self, messages, tools):
@@ -1836,3 +1842,56 @@ def test_assistant_tool_turn_dsml_content_falls_back_to_plain_stream(
             select(AssistantMessage).where(AssistantMessage.role == "assistant")
         ).all()
         assert [row.content for row in saved] == [text]
+
+
+def test_assistant_uses_assistant_role_profile(
+    desk: Desk, tmp_path, monkeypatch, fake_model
+) -> None:
+    """助理角色指定了档案与模型：实际请求要用那个地址、Key、模型和推理等级。"""
+    from stock_agent import app_settings, connections
+
+    settings = replace(
+        desk.settings,
+        ark_api_key="",
+        connections_file=tmp_path / "connections.json",
+    )
+    monkeypatch.setattr(web, "settings", settings)
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "主力",
+            "base_url": "https://default.example.com/v1",
+            "model": "default-model",
+            "api_key": "default-key",
+        },
+        settings,
+    )
+    created = connections.save_llm_profile(
+        None,
+        {
+            "name": "助理专用",
+            "base_url": "https://assistant.example.com/v1",
+            "model": "assistant-default",
+            "api_key": "assistant-key",
+        },
+        settings,
+    )
+    assistant_profile_id = created["profiles"][1]["id"]
+    with desk.factory() as session:
+        app_settings.set_model_roles(
+            session,
+            {"assistant": {"profile": assistant_profile_id, "model": "assistant-model"}},
+            settings,
+        )
+        app_settings.set_research_effort(session, "high")
+
+    response = desk.client.post("/api/assistant/chat", json={"message": "按我的偏好说说"})
+
+    assert response.status_code == 200
+    call = fake_model.calls[-1]
+    assert call["model"] == "assistant-model"
+    assert call["effort"] == "high"
+    assert call["llm"] is not None
+    assert call["llm"].profile_id == assistant_profile_id
+    assert call["llm"].base_url == "https://assistant.example.com/v1"
+    assert call["llm"].api_key == "assistant-key"

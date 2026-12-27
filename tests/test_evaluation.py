@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -344,3 +345,171 @@ def test_citation_allows_page_less_document_without_page_number():
     result = {c.check_id: c for c in _citation_checks(case, output)}
     assert result["citation_truthfulness"].status == "passed"
     assert result["citation_location_coverage"].status == "passed"
+
+
+def _eval_model_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        ark_api_key="",
+        ark_base_url="https://env.example.com/v1",
+        ark_model="env-model",
+        connections_file=tmp_path / "connections.json",
+        feishu_webhook_url="",
+        feishu_signing_secret="",
+        feishu_credential_file=tmp_path / "feishu.json",
+    )
+
+
+def test_evaluation_role_profile_and_cli_model_override(tmp_path: Path, monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from stock_agent import app_settings, connections
+    from stock_agent.database import Base
+    from stock_agent.evaluation.execution import _resolve_evaluation_llm
+
+    settings = _eval_model_settings(tmp_path)
+    engine = create_engine(f"sqlite:///{tmp_path / 'eval.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory() as session:
+        connections.save_llm_profile(
+            None,
+            {
+                "name": "主力",
+                "base_url": "https://default.example.com/v1",
+                "model": "default-model",
+                "api_key": "default-key",
+            },
+            settings,
+        )
+        created = connections.save_llm_profile(
+            None,
+            {
+                "name": "评测专用",
+                "base_url": "https://eval.example.com/v1",
+                "model": "eval-default",
+                "api_key": "eval-key",
+            },
+            settings,
+        )
+        eval_id = created["profiles"][1]["id"]
+        app_settings.set_model_roles(
+            session,
+            {"evaluation": {"profile": eval_id, "model": "eval-role-model"}},
+            settings,
+        )
+    monkeypatch.setattr("stock_agent.database.SessionLocal", factory)
+
+    resolved = _resolve_evaluation_llm(settings)
+    assert resolved.profile_id == eval_id
+    assert resolved.base_url == "https://eval.example.com/v1"
+    assert resolved.api_key == "eval-key"
+    assert resolved.model == "eval-role-model"
+    assert _resolve_evaluation_llm(settings, "cli-model").model == "cli-model"
+
+
+def test_evaluation_llm_falls_back_to_env_when_db_unavailable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from stock_agent.evaluation.execution import _resolve_evaluation_llm
+
+    settings = replace(_eval_model_settings(tmp_path), ark_api_key="env-key")
+
+    def no_db():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr("stock_agent.database.SessionLocal", no_db)
+
+    resolved = _resolve_evaluation_llm(settings)
+    assert resolved.source == "env"
+    assert resolved.configured is True
+    assert resolved.model == "env-model"
+    assert _resolve_evaluation_llm(settings, "cli-model").model == "cli-model"
+
+
+def test_default_evaluation_client_factory_forwards_resolved_config(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from stock_agent.app_settings import ResolvedLlm
+    from stock_agent.evaluation import execution
+
+    resolved = ResolvedLlm(
+        role="evaluation",
+        api_key="eval-key",
+        base_url="https://eval.example.com/v1",
+        model="eval-model",
+        source="connection",
+        profile_id="eval",
+        profile_name="评测专用",
+        configured=True,
+        timeout_seconds=120.0,
+        max_retries=2,
+        research_context_chars=20000,
+        effort="high",
+    )
+    calls: dict = {}
+
+    def fake_resolve(settings, model_override=None):
+        calls["resolved"] = (settings, model_override)
+        return resolved
+
+    class FakeClient:
+        def __init__(self, settings, event_sink=None, model=None, effort="", llm=None):
+            calls.update(model=model, effort=effort, llm=llm, event_sink=event_sink)
+
+    monkeypatch.setattr(execution, "_resolve_evaluation_llm", fake_resolve)
+    monkeypatch.setattr(execution, "ArkResearchClient", FakeClient)
+    settings = _eval_model_settings(tmp_path)
+    sink = lambda event: None  # noqa: E731
+
+    client = execution._default_client_factory(settings, sink, model_override="cli-model")
+
+    assert isinstance(client, FakeClient)
+    assert calls["resolved"] == (settings, "cli-model")
+    assert calls["model"] == "eval-model"
+    assert calls["effort"] == "high"
+    assert calls["llm"] is resolved
+    assert calls["event_sink"] is sink
+
+
+def test_evaluation_cli_passes_optional_model_override(tmp_path: Path, monkeypatch) -> None:
+    from stock_agent.evaluation import cli
+
+    captured: dict = {}
+
+    class FakeStore:
+        def __init__(self, path):
+            captured["artifact_path"] = path
+
+    class FakeAdapter:
+        def __init__(self, settings, artifact_store, model_override=None):
+            captured["model_override"] = model_override
+            captured["adapter_store"] = artifact_store
+
+    class FakeReport:
+        def model_dump_json(self, indent=2):
+            return "{}"
+
+    monkeypatch.setattr(cli, "get_settings", lambda: Settings())
+    monkeypatch.setattr(cli, "load_dataset", lambda path: ("ds", []))
+    monkeypatch.setattr(cli, "ArtifactStore", FakeStore)
+    monkeypatch.setattr(cli, "FixtureExecutionAdapter", FakeAdapter)
+    monkeypatch.setattr(
+        cli,
+        "run_dataset",
+        lambda dataset_id, cases, adapter, repeat_runs=3: FakeReport(),
+    )
+    monkeypatch.setattr(cli, "render_markdown", lambda report: "# report")
+
+    out = tmp_path / "out"
+    cli.main(
+        ["--dataset", str(tmp_path / "manifest.json"), "--output", str(out), "--model", "cli-model"]
+    )
+
+    assert captured["model_override"] == "cli-model"
+    assert len(list(out.glob("*.json"))) == 1
+    assert len(list(out.glob("*.md"))) == 1
+
+    out2 = tmp_path / "out2"
+    cli.main(["--dataset", str(tmp_path / "manifest.json"), "--output", str(out2)])
+    assert captured["model_override"] is None

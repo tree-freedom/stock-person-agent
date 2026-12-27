@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from stock_agent import style
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import resolve_llm
 from stock_agent.config import Settings, get_settings
 from stock_agent.connections import llm_configured
 from stock_agent.criteria import FEEDBACK_REASONS, active_feedback
@@ -274,7 +274,8 @@ def refresh_memory(
     no-key / busy / unchanged / no-change / conflict。
     """
     settings = settings or get_settings()
-    if client is None and not llm_configured(settings):
+    resolved = resolve_llm(db, "background", settings) if client is None else None
+    if client is None and not resolved.configured:
         return {"updated": False, "skipped": "no-key", "document": get_document(db)}
     if not _lock.acquire(blocking=False):
         return {"updated": False, "skipped": "busy", "document": get_document(db)}
@@ -293,8 +294,9 @@ def refresh_memory(
 
             client = ArkResearchClient(
                 settings,
-                model=research_model(db, settings),
-                effort=research_effort(db, settings),
+                model=resolved.model,
+                effort=resolved.effort,
+                llm=resolved,
             )
         try:
             result = client.update_memory({"current_memory": base, "facts": facts})

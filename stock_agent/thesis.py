@@ -19,7 +19,6 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     Alert,
@@ -512,7 +511,7 @@ def _auto_judge(
     返回（成立, 推翻, 证据不足, 调用失败的批次数）。没配模型（settings 缺省或没有
     key）就整段跳过：定时任务会传 settings，测试和手工调用不传，行为保持原样。
     """
-    if settings is None or not llm_configured(settings):
+    if settings is None:
         return 0, 0, 0, 0
 
     groups: dict[int, list[Checkpoint]] = {}
@@ -524,12 +523,16 @@ def _auto_judge(
         return 0, 0, 0, 0
 
     from stock_agent.agent import ArkResearchClient
-    from stock_agent.app_settings import research_effort, research_model
+    from stock_agent.app_settings import resolve_llm
 
+    resolved = resolve_llm(session, "background", settings)
+    if not resolved.configured:
+        return 0, 0, 0, 0
     client = ArkResearchClient(
         settings,
-        model=research_model(session, settings),
-        effort=research_effort(session, settings),
+        model=resolved.model,
+        effort=resolved.effort,
+        llm=resolved,
     )
     confirmed = broken = insufficient = failed = 0
     for security_id, items in groups.items():

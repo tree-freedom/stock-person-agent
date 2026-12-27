@@ -26,9 +26,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from stock_agent import industry_scan, kernel_tools
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import resolve_llm
 from stock_agent.config import Settings, get_settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ActivityFeedback,
     AgentTask,
@@ -768,8 +767,7 @@ def wake(
             db.commit()
             run_id = run.id
             active_client = client
-            model = research_model(db, settings)
-            effort = research_effort(db, settings)
+            resolved = resolve_llm(db, "background", settings)
             payload = build_state_payload(db, settings, current)
         finally:
             db.close()
@@ -779,12 +777,17 @@ def wake(
         result: dict[str, Any] = {}
         next_minutes = settings.kernel_idle_minutes
         try:
-            if not llm_configured(settings) and active_client is None:
+            if not resolved.configured and active_client is None:
                 raise RuntimeError("未配置模型密钥")
             if active_client is None:
                 from stock_agent.agent import ArkResearchClient
 
-                active_client = ArkResearchClient(settings, model=model, effort=effort)
+                active_client = ArkResearchClient(
+                    settings,
+                    model=resolved.model,
+                    effort=resolved.effort,
+                    llm=resolved,
+                )
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},

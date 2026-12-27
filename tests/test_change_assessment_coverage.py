@@ -18,8 +18,17 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from stock_agent import services
+from stock_agent.app_settings import MODEL_KEY
 from stock_agent.config import Settings
-from stock_agent.database import Alert, Analysis, Base, Document, Security, Watchlist
+from stock_agent.database import (
+    Alert,
+    Analysis,
+    AppSetting,
+    Base,
+    Document,
+    Security,
+    Watchlist,
+)
 
 
 class FakeAssessment:
@@ -63,18 +72,18 @@ def env(tmp_path, monkeypatch):
         added_at=datetime.now(UTC) - timedelta(days=30),
     )
     session.add(item)
+    session.add(AppSetting(key=MODEL_KEY, value="test-model"))
     session.commit()
 
     client = FakeClient()
     monkeypatch.setattr(
         services,
         "ArkResearchClient",
-        lambda settings, model=None, effort="": client,
+        lambda settings, model=None, effort="", llm=None: client,
     )
     monkeypatch.setattr(services, "collect_documents", lambda *a, **k: ([], []))
     # 补下载正文会真的去连公告地址：这里不测下载，别让每条用例等连接超时
     monkeypatch.setattr(services, "backfill_material_text", lambda *a, **k: (0, []))
-    monkeypatch.setattr(services, "research_model", lambda session, settings: "test-model")
     monkeypatch.setattr(
         services, "build_notifier", lambda settings: type("N", (), {"configured": False})()
     )
@@ -365,3 +374,61 @@ def test_window_falls_back_to_added_at_without_report(env) -> None:
     services.monitor_security(session, Settings(ark_api_key="k"), item)
 
     assert client.seen == ["贵州茅台:关于股份回购进展公告甲"], "没有报告时锚点没退回加入自选的时间"
+
+
+def test_monitor_security_uses_research_role_profile(env, tmp_path, monkeypatch) -> None:
+    """研究角色单独指定档案与模型时，公告评估要用解析后的配置构造客户端。"""
+    from stock_agent import app_settings, connections
+
+    session, item, fake_client = env
+    settings = Settings(
+        ark_api_key="",
+        ark_base_url="https://env.example.com/v1",
+        ark_model="env-model",
+        connections_file=tmp_path / "connections.json",
+        feishu_webhook_url="",
+        feishu_signing_secret="",
+        feishu_credential_file=tmp_path / "feishu.json",
+    )
+    connections.save_llm_profile(
+        None,
+        {
+            "name": "主力",
+            "base_url": "https://default.example.com/v1",
+            "model": "default-model",
+            "api_key": "default-key",
+        },
+        settings,
+    )
+    created = connections.save_llm_profile(
+        None,
+        {
+            "name": "研究专用",
+            "base_url": "https://research.example.com/v1",
+            "model": "research-default",
+            "api_key": "research-key",
+        },
+        settings,
+    )
+    research_profile_id = created["profiles"][1]["id"]
+    app_settings.set_model_roles(
+        session,
+        {"research": {"profile": research_profile_id, "model": "research-model"}},
+        settings,
+    )
+    app_settings.set_research_effort(session, "low")
+    captured: dict = {}
+
+    def fake_constructor(settings_arg, **kwargs):
+        captured.update(kwargs)
+        return fake_client
+
+    monkeypatch.setattr(services, "ArkResearchClient", fake_constructor)
+
+    services.monitor_security(session, settings, item)
+
+    assert captured["llm"].profile_id == research_profile_id
+    assert captured["llm"].base_url == "https://research.example.com/v1"
+    assert captured["llm"].api_key == "research-key"
+    assert captured["model"] == "research-model"
+    assert captured["effort"] == "low"

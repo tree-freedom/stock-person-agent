@@ -511,3 +511,70 @@ def test_save_connection_llm_keeps_extra_profiles(conn_settings: Settings) -> No
         connections.save_llm_profile("env", {"base_url": "https://x.test/v1"}, settings)
     with pytest.raises(connections.ConnectionConfigError):
         connections.remove_llm_profile("env", settings)
+
+
+def test_api_llm_profiles_crud_and_test(conn_settings: Settings, monkeypatch) -> None:
+    monkeypatch.setattr(web, "settings", conn_settings)
+    app_settings._test_last_attempt.clear()
+    try:
+        client = TestClient(web.app)
+        created = client.post(
+            "/api/connections/llm/profiles",
+            json={
+                "name": "主力",
+                "base_url": "https://a.example.com/v1",
+                "model": "m-a",
+                "api_key": "key-profile-1",
+            },
+        )
+        assert created.status_code == 200
+        body = created.json()["item"]
+        assert body["profiles"][0]["name"] == "主力"
+        assert body["profiles"][0]["is_default"] is True
+        assert "key-profile-1" not in json.dumps(body, ensure_ascii=False)
+        profile_id = body["profiles"][0]["id"]
+
+        # 远程地址缺 Key 拒绝；本机 Ollama 免 Key
+        missing_key = client.post(
+            "/api/connections/llm/profiles",
+            json={"name": "远程", "base_url": "https://b.example.com/v1", "model": "m-b"},
+        )
+        assert missing_key.status_code == 400
+        local = client.post(
+            "/api/connections/llm/profiles",
+            json={"name": "Ollama", "base_url": "http://localhost:11434/v1", "model": "llama3.2"},
+        )
+        assert local.status_code == 200
+        assert local.json()["item"]["profiles"][1]["connected"] is True
+        assert local.json()["item"]["profiles"][1]["secrets"] == {"api_key": False}
+
+        calls: list[str] = []
+        monkeypatch.setattr(
+            app_settings,
+            "_chat_completion_probe",
+            lambda llm: (calls.append(llm.profile_id) or True, "连接成功，模型已响应"),
+        )
+        tested = client.post(f"/api/connections/llm/profiles/{profile_id}/test")
+        assert tested.status_code == 200
+        assert tested.json()["ok"] is True
+        assert calls == [profile_id]
+        assert client.post("/api/connections/llm/profiles/missing/test").status_code == 400
+
+        updated = client.put(
+            f"/api/connections/llm/profiles/{profile_id}",
+            json={"name": "主力改名", "model": "m-a2", "api_key": ""},
+        )
+        assert updated.status_code == 200
+        assert connections.get_llm_profile(profile_id, conn_settings).api_key == "key-profile-1"
+        assert "key-profile-1" not in json.dumps(updated.json(), ensure_ascii=False)
+
+        deleted = client.delete(f"/api/connections/llm/profiles/{profile_id}")
+        assert deleted.status_code == 200
+        assert [p["name"] for p in deleted.json()["item"]["profiles"]] == ["Ollama"]
+        assert client.delete("/api/connections/llm/profiles/env").status_code == 400
+        assert (
+            client.put("/api/connections/llm/profiles/missing", json={"model": "m"}).status_code
+            == 400
+        )
+    finally:
+        app_settings._test_last_attempt.clear()

@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from stock_agent import assistant_tools, plans, today_feed, user_context
 from stock_agent.agent import ArkResearchClient
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import ResolvedLlm, resolve_llm
 from stock_agent.config import Settings
 from stock_agent.connections import llm_configured
 from stock_agent.database import (
@@ -167,6 +167,7 @@ class ChatTurn:
     user_message_id: int
     source_items: list[dict[str, Any]] = field(default_factory=list)
     replace_message_id: int | None = None
+    llm: ResolvedLlm | None = None
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -1086,8 +1087,9 @@ def prepare_chat(
     session.commit()
     session.refresh(user_message)
 
-    model = research_model(session, settings)
-    effort = research_effort(session, settings)
+    resolved = resolve_llm(session, "assistant", settings)
+    model = resolved.model
+    effort = resolved.effort
     rendered = (
         f"当前页面：{context['label']}\n"
         f"工作台数据（JSON）：\n{json.dumps(context['payload'], ensure_ascii=False)}\n\n"
@@ -1104,6 +1106,7 @@ def prepare_chat(
         system_prompt=assistant_system_prompt(_today()),
         messages=[*prior, {"role": "user", "content": rendered}],
         user_message_id=user_message.id,
+        llm=resolved,
     )
 
 
@@ -1138,8 +1141,9 @@ def prepare_regenerate(
     question = validate_question(user_row.content, settings)
     context = build_context(session, conversation.security_id, question)
     prior = _history(session, conversation.id, before_id=user_row.id)
-    model = research_model(session, settings)
-    effort = research_effort(session, settings)
+    resolved = resolve_llm(session, "assistant", settings)
+    model = resolved.model
+    effort = resolved.effort
     rendered = (
         f"当前页面：{context['label']}\n"
         f"工作台数据（JSON）：\n{json.dumps(context['payload'], ensure_ascii=False)}\n\n"
@@ -1157,6 +1161,7 @@ def prepare_regenerate(
         messages=[*prior, {"role": "user", "content": rendered}],
         user_message_id=user_row.id,
         replace_message_id=message.id,
+        llm=resolved,
     )
 
 
@@ -1425,7 +1430,12 @@ def stream_events(settings: Settings, turn: ChatTurn, bind: Bind) -> Iterator[di
     saved_at = 0.0
     try:
         try:
-            client = ArkResearchClient(settings, model=turn.model, effort=turn.effort)
+            client = ArkResearchClient(
+                settings,
+                model=turn.model,
+                effort=turn.effort,
+                llm=getattr(turn, "llm", None),
+            )
             for event in _strip_dsml_events(
                 _answer_events(client, turn, bind, settings)
             ):

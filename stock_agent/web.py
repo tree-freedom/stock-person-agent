@@ -38,10 +38,16 @@ from stock_agent import (
 from stock_agent.app_settings import (
     EFFORT_LEVELS,
     available_models,
+    llm_runtime,
+    model_roles,
     research_effort,
     research_model,
+    role_profile_options,
+    set_llm_runtime,
+    set_model_roles,
     set_research_effort,
     set_research_model,
+    test_llm_connection,
 )
 from stock_agent.backup import latest_backup, run_backup
 from stock_agent.claims import (
@@ -2792,13 +2798,25 @@ def datasource_health(db: DbSession, live: bool = False):
 class SettingsUpdate(BaseModel):
     research_model: str | None = None
     research_effort: str | None = None
+    model_roles: dict[str, Any] | None = None
+    llm_runtime: dict[str, Any] | None = None
+
+
+def _runtime_payload(runtime: Any) -> dict[str, Any]:
+    return {
+        "timeout_seconds": runtime.timeout_seconds,
+        "max_retries": runtime.max_retries,
+        "research_context_chars": runtime.research_context_chars,
+    }
 
 
 @app.get("/api/settings")
 def read_settings(db: DbSession) -> dict:
-    """研究模型设置。模型清单来自网关，网关不可达时退回兜底清单。"""
+    """研究模型、按功能选模型与运行参数。模型清单来自网关，失败时退回兜底。"""
     models = available_models(settings)
     current = research_model(db, settings)
+    default_profile = connections.default_llm_profile(settings)
+    runtime = llm_runtime(db, settings)
     return {
         "research_model": current,
         "env_default_model": settings.ark_model,
@@ -2807,12 +2825,23 @@ def read_settings(db: DbSession) -> dict:
         "research_effort": research_effort(db, settings),
         "efforts": ["", *EFFORT_LEVELS],
         "undervalued_threshold_pct": settings.undervalued_threshold_pct,
+        "model_roles": model_roles(db),
+        "profile_options": role_profile_options(settings),
+        "default_profile_id": (
+            default_profile.id if default_profile else connections.LLM_ENV_PROFILE_ID
+        ),
+        "llm_runtime": _runtime_payload(runtime),
     }
 
 
 @app.patch("/api/settings")
 def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
-    if payload.research_model is None and payload.research_effort is None:
+    if (
+        payload.research_model is None
+        and payload.research_effort is None
+        and payload.model_roles is None
+        and payload.llm_runtime is None
+    ):
         raise HTTPException(400, "没有要改的设置")
     if payload.research_model is not None:
         name = payload.research_model.strip()
@@ -2827,9 +2856,22 @@ def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
             set_research_effort(db, payload.research_effort)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    if payload.model_roles is not None:
+        try:
+            set_model_roles(db, payload.model_roles, settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if payload.llm_runtime is not None:
+        try:
+            set_llm_runtime(db, payload.llm_runtime, settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    runtime = llm_runtime(db, settings)
     return {
         "research_model": research_model(db, settings),
         "research_effort": research_effort(db, settings),
+        "model_roles": model_roles(db),
+        "llm_runtime": _runtime_payload(runtime),
         "ok": True,
     }
 
@@ -2905,6 +2947,46 @@ def delete_connection(kind: str) -> dict:
     except connections.ConnectionConfigError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True, "item": item}
+
+
+@app.post("/api/connections/llm/profiles")
+def create_llm_profile(
+    payload: Annotated[dict[str, Any] | None, Body()] = None,
+) -> dict:
+    try:
+        item = connections.save_llm_profile(None, payload or {}, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.put("/api/connections/llm/profiles/{profile_id}")
+def update_llm_profile(
+    profile_id: str,
+    payload: Annotated[dict[str, Any] | None, Body()] = None,
+) -> dict:
+    try:
+        item = connections.save_llm_profile(profile_id, payload or {}, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.delete("/api/connections/llm/profiles/{profile_id}")
+def delete_llm_profile(profile_id: str) -> dict:
+    try:
+        item = connections.remove_llm_profile(profile_id, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/connections/llm/profiles/{profile_id}/test")
+def test_llm_profile(profile_id: str) -> dict:
+    ok, message = test_llm_connection(settings, profile_id=profile_id)
+    if not ok:
+        raise HTTPException(400, message)
+    return {"ok": True, "message": message}
 
 
 @app.post("/api/connections/{kind}/test")

@@ -209,6 +209,7 @@ class FakeModelClient:
         on_token=None,
         model=None,
         effort="",
+        llm=None,
     ) -> None:
         self.flow = flow
         self.settings = settings
@@ -344,8 +345,8 @@ def flow(tmp_path, monkeypatch) -> Flow:
     monkeypatch.setattr(
         services,
         "ArkResearchClient",
-        lambda s, event_sink=None, on_token=None, model=None, effort="": FakeModelClient(
-            current, s, event_sink, on_token, model, effort
+        lambda s, event_sink=None, on_token=None, model=None, effort="", llm=None: FakeModelClient(
+            current, s, event_sink, on_token, model, effort, llm
         ),
     )
     monkeypatch.setattr(triggers, "fetch_quote", fake_quote)

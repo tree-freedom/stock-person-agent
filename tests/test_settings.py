@@ -619,3 +619,76 @@ def test_resolve_llm_falls_back_to_env_when_no_connection(tmp_path) -> None:
     missing = app_settings.resolve_llm(session, "research", no_key)
     assert missing.configured is False
     assert missing.source == "none"
+
+
+def test_settings_api_exposes_roles_runtime_and_profile_options(
+    client, tmp_path, monkeypatch
+) -> None:
+    conn_settings = replace(
+        web.settings,
+        ark_api_key="",
+        connections_file=tmp_path / "connections.json",
+        feishu_credential_file=tmp_path / "feishu.json",
+    )
+    monkeypatch.setattr(web, "settings", conn_settings)
+
+    initial = client.get("/api/settings").json()
+    assert initial["default_profile_id"] == "env"
+    assert initial["model_roles"] == {
+        role: {"profile": "", "model": ""} for role in app_settings.ROLE_KEYS
+    }
+    assert initial["profile_options"] == []
+    assert initial["llm_runtime"] == {
+        "timeout_seconds": float(conn_settings.llm_timeout_seconds),
+        "max_retries": conn_settings.llm_max_retries,
+        "research_context_chars": conn_settings.research_context_chars,
+    }
+
+    created = client.post(
+        "/api/connections/llm/profiles",
+        json={
+            "name": "主力",
+            "base_url": "https://a.example.com/v1",
+            "model": "m-a",
+            "api_key": "secret-key-a",
+        },
+    )
+    assert created.status_code == 200
+    assert "secret-key-a" not in created.text
+    profile_id = created.json()["item"]["profiles"][0]["id"]
+
+    payload = client.get("/api/settings").json()
+    assert payload["default_profile_id"] == profile_id
+    assert payload["profile_options"] == [
+        {"id": profile_id, "name": "主力", "model": "m-a", "is_default": True}
+    ]
+    assert "secret-key-a" not in json.dumps(payload, ensure_ascii=False)
+
+    patched = client.patch(
+        "/api/settings",
+        json={
+            "model_roles": {"assistant": {"profile": profile_id, "model": "m-a2"}},
+            "llm_runtime": {
+                "timeout_seconds": 200,
+                "max_retries": 2,
+                "research_context_chars": 41000,
+            },
+        },
+    )
+    assert patched.status_code == 200
+    assert patched.json()["model_roles"]["assistant"] == {
+        "profile": profile_id,
+        "model": "m-a2",
+    }
+    assert patched.json()["model_roles"]["research"] == {"profile": "", "model": ""}
+    after = client.get("/api/settings").json()
+    assert after["llm_runtime"] == {
+        "timeout_seconds": 200.0,
+        "max_retries": 2,
+        "research_context_chars": 41000,
+    }
+    assert after["model_roles"]["assistant"] == {"profile": profile_id, "model": "m-a2"}
+
+    assert client.patch("/api/settings", json={"model_roles": {"nope": {}}}).status_code == 400
+    invalid_runtime = client.patch("/api/settings", json={"llm_runtime": {"timeout_seconds": 0}})
+    assert invalid_runtime.status_code == 400

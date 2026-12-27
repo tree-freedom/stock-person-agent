@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 
 from stock_agent import repository
 from stock_agent.config import Settings, get_settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     AgentBlocker,
@@ -520,7 +519,12 @@ def refresh_today_feed(
             "items": list_today_items(db),
         }
     try:
-        if client is None and not llm_configured(settings):
+        resolved = None
+        if client is None:
+            from stock_agent.app_settings import resolve_llm
+
+            resolved = resolve_llm(db, "background", settings)
+        if client is None and not resolved.configured:
             return {
                 "updated": False,
                 "skipped": "no-key",
@@ -557,12 +561,12 @@ def refresh_today_feed(
         }
         if client is None:
             from stock_agent.agent import ArkResearchClient
-            from stock_agent.app_settings import research_effort, research_model
 
             client = ArkResearchClient(
                 settings,
-                model=research_model(db, settings),
-                effort=research_effort(db, settings),
+                model=resolved.model,
+                effort=resolved.effort,
+                llm=resolved,
             )
         try:
             selection = client.select_today_items(payload)
