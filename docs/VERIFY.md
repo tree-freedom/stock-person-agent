@@ -77,7 +77,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`995 passed in 320.77s (0:05:20)`。
 - `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0（有 chunk >500 kB 的 Vite 提示，不阻断）。
 - 全量门禁合计约 333 秒（5 分 33 秒），三个退出码全 0。
-- 全量耗时记录：2026-12-27，commit `8545de4`，995 passed，约 333 秒；上次同日在 `4661971` 为 350.6 秒，未涨。
+- 全量耗时记录：2026-12-27，commit `8545de4`，995 passed，约 333 秒；上次同日在 `5b289ce` 为 350.6 秒，未涨。
 - §2 隔离实例冒烟：约 2.3 秒就绪；`/api/health` 200（`status: ok`）；`/` 200（标题 `stock-person-agent`）；`/healthz` 返回 `ok dev`。
 - 试坏示例：临时探针验证 `tests/conftest.py` 的外网闸门，`1 passed in 0.16s`（探针已删除，不入库）。
 - 没跑：§3 浏览器试坏（本次不是界面改动）；真实外部数据源 / 模型 / 飞书通知；真实部署。
