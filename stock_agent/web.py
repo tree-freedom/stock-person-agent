@@ -687,7 +687,7 @@ def dashboard(db: DbSession):
     # 目标价空间：现价与目标区间的距离。取价失败就少一只，不影响整页。
     spaces = watchlist_spaces(db)
     active_plans = plans.list_plans(db)
-    open_blockers = plans.list_open_blockers(db)
+    open_blockers = plans.list_open_blockers(db, settings)
     today_items = today_feed.list_today_items(db)
     return {
         "status": {
@@ -2560,7 +2560,7 @@ class TodayItemStatusUpdate(BaseModel):
 @app.get("/api/plans")
 def get_plans(db: DbSession):
     """当前计划与待处理阻碍：今天页 / 设置页读取。"""
-    return {"items": plans.list_plans(db), "blockers": plans.list_open_blockers(db)}
+    return {"items": plans.list_plans(db), "blockers": plans.list_open_blockers(db, settings)}
 
 
 @app.post("/api/plans/refresh")

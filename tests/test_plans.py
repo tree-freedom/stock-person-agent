@@ -696,3 +696,38 @@ def test_plans_refresh_api_returns_result_and_handles_errors(api_client, monkeyp
         plans, "refresh_plans", lambda *a, **k: {"updated": False, "skipped": "busy"}
     )
     assert api.post("/api/plans/refresh").status_code == 409
+
+
+def test_configured_model_hides_stale_authorization_blocker(tmp_path, monkeypatch) -> None:
+    """配置好模型服务后，旧的「还没有配置研究模型授权」阻碍卡不再返回给页面。"""
+    factory = _factory()
+    with factory() as session:
+        plans._sync_system_blockers(session, _settings(key=""))
+        rows = plans.list_open_blockers(session)
+        assert [row["title"] for row in rows] == ["还没有配置研究模型授权"]
+
+        configured = replace(
+            _settings(key="test-key"),
+            connections_file=tmp_path / "connections.json",
+        )
+        assert plans.list_open_blockers(session, configured) == []
+        assert [
+            row["title"] for row in plans.list_open_blockers(session, _settings(key=""))
+        ] == ["还没有配置研究模型授权"]
+
+        web.app.dependency_overrides[get_db] = lambda: session
+        try:
+            monkeypatch.setattr(web, "settings", configured)
+            api = TestClient(web.app)
+            assert api.get("/api/plans").json()["blockers"] == []
+            assert api.get("/api/dashboard").json()["blockers"] == []
+            assert api.get("/api/dashboard").json()["metrics"]["blocker_count"] == 0
+
+            monkeypatch.setattr(web, "settings", _settings(key=""))
+            unconfigured = TestClient(web.app)
+            titles = [
+                item["title"] for item in unconfigured.get("/api/plans").json()["blockers"]
+            ]
+            assert titles == ["还没有配置研究模型授权"]
+        finally:
+            web.app.dependency_overrides.clear()

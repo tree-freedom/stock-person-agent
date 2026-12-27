@@ -1,4 +1,4 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -162,6 +162,27 @@ export const api = {
     request<{ ok: boolean; item: ConnectionItem }>(`/api/connections/${kind}`, { method: 'DELETE' }),
   testConnection: (kind: string) =>
     request<{ ok: boolean; message: string }>(`/api/connections/${kind}/test`, { method: 'POST' }),
+  // 模型服务多档案：增删改与按档案真实测试；密钥只写不读
+  createLlmProfile: (payload: LlmProfilePayload) =>
+    request<{ ok: boolean; item: ConnectionItem }>('/api/connections/llm/profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateLlmProfile: (profileId: string, payload: LlmProfilePayload) =>
+    request<{ ok: boolean; item: ConnectionItem }>(
+      `/api/connections/llm/profiles/${encodeURIComponent(profileId)}`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+    ),
+  deleteLlmProfile: (profileId: string) =>
+    request<{ ok: boolean; item: ConnectionItem }>(
+      `/api/connections/llm/profiles/${encodeURIComponent(profileId)}`,
+      { method: 'DELETE' },
+    ),
+  testLlmProfile: (profileId: string) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/connections/llm/profiles/${encodeURIComponent(profileId)}/test`,
+      { method: 'POST' },
+    ),
   testFeishu: () => request<{ ok: boolean }>('/api/feishu/test', { method: 'POST' }),
   feishuStatus: () => request<FeishuIntegrationStatus>('/api/feishu/status'),
   connectFeishu: () => request<FeishuConnectSession>('/api/feishu/connect', { method: 'POST' }),
@@ -456,8 +477,19 @@ export const api = {
   previewTrades: (file: File) => upload<TradeImportPreview>('/api/trades/import/preview', file),
   importTrades: (file: File) => upload<TradeImportResult>('/api/trades/import', file),
   settings: () => request<SettingsData>('/api/settings'),
-  updateSettings: (payload: { research_model?: string; research_effort?: string }) =>
-    request<{ ok: boolean; research_model: string; research_effort: string }>('/api/settings', {
+  updateSettings: (payload: {
+    research_model?: string
+    research_effort?: string
+    model_roles?: Record<string, { profile: string; model: string } | null>
+    llm_runtime?: Partial<LlmRuntimeSettings>
+  }) =>
+    request<{
+      ok: boolean
+      research_model: string
+      research_effort: string
+      model_roles: ModelRoleConfig
+      llm_runtime: LlmRuntimeSettings
+    }>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),

@@ -18,6 +18,7 @@ import TriggerModal from '../components/TriggerModal'
 import FeedbackModal, { type FeedbackReasonOption } from '../components/FeedbackModal'
 import { REASONS as CANDIDATE_REASONS } from '../components/CorrectionModal'
 import { AlertTag } from '../components/Common'
+import ModelSetupNotice from '../components/ModelSetupNotice'
 import { StateTag, type Tone } from '../components/StateTag'
 
 /** 正文是后端写好的事实清单，一行一条：去掉 markdown 的「- 」，空行不要。 */
@@ -1059,6 +1060,7 @@ export default function TodoPage() {
 
   return (
     <div className="today-page">
+      <ModelSetupNotice />
       <div className="today-head">
         <div className="today-title">
           <strong>待办</strong>
@@ -1132,7 +1134,7 @@ export default function TodoPage() {
                   onAsk={askBlocker}
                   onAck={(row) => void ackBlocker(row)}
                   onReject={rejectBlocker}
-                  onConfig={() => navigate('/settings')}
+                  onConfig={() => navigate('/settings?focus=connection-llm')}
                   onOpen={openSecurity}
                 />
               ))}

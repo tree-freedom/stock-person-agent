@@ -331,16 +331,25 @@ export default function AssistantDrawer() {
   // 未配置模型就不出现入口；/api/health 不是 JSON（比如被网关拦了）也当不可用
   useEffect(() => {
     let alive = true
-    api
-      .health()
-      .then((payload) => {
-        if (alive) setAvailable(Boolean(payload?.ark_configured))
-      })
-      .catch(() => {
-        if (alive) setAvailable(false)
-      })
+    const refresh = (fallbackFalse: boolean) => {
+      api
+        .health()
+        .then((payload) => {
+          if (alive) setAvailable(Boolean(payload?.ark_configured))
+        })
+        .catch(() => {
+          if (alive && fallbackFalse) setAvailable(false)
+        })
+    }
+    refresh(true)
+    // 在设置页保存模型档案后立刻出现入口，不用整页刷新
+    const onChanged = () => refresh(false)
+    window.addEventListener('sa-connections-changed', onChanged)
+    window.addEventListener('sa-settings-changed', onChanged)
     return () => {
       alive = false
+      window.removeEventListener('sa-connections-changed', onChanged)
+      window.removeEventListener('sa-settings-changed', onChanged)
     }
   }, [])
 
@@ -909,7 +918,11 @@ export default function AssistantDrawer() {
 
   return (
     <>
-      <button type="button" className="assistant-fab" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className={'assistant-fab' + (location.pathname === '/settings' ? ' assistant-fab--settings' : '')}
+        onClick={() => setOpen(true)}
+      >
         <svg
           viewBox="0 0 24 24"
           fill="none"

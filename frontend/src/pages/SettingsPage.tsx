@@ -1,7 +1,9 @@
+import { useEffect } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { Button, Card } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import ModelSettings from '../components/ModelSettings'
+import ModelSetupNotice from '../components/ModelSetupNotice'
 import PreferencePanel from '../components/PreferencePanel'
 import TasksPage from './TasksPage'
 import { useAuth } from '../auth'
@@ -15,10 +17,39 @@ export default function SettingsPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const { me, logout } = useAuth()
+  const focus = params.get('focus')
+  // 「去配置」跳过来时滚到模型服务那一行；系统卡片是异步加载的，元素没出现就短轮询等待
+  useEffect(() => {
+    if (focus !== 'connection-llm') return
+    let cancelled = false
+    let attempts = 0
+    let timer: number | undefined
+    const tryScroll = () => {
+      if (cancelled) return
+      const target = document.getElementById('connection-llm')
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        target.classList.add('conn-row-focus')
+        window.setTimeout(() => target.classList.remove('conn-row-focus'), 2400)
+        return
+      }
+      if (attempts < 30) {
+        attempts += 1
+        timer = window.setTimeout(tryScroll, 150)
+      }
+    }
+    timer = window.setTimeout(tryScroll, 150)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [focus])
+
   if (params.get('tab') === 'trades') return <Navigate to="/me?tab=trades" replace />
 
   return (
     <div className="settings-page">
+      <ModelSetupNotice />
       <div className="settings-head">
         <Button type="text" icon={<ArrowLeftOutlined />} onClick={() => navigate('/')} className="back-button">返回今天</Button>
         {me?.auth_enabled && me.user ? (

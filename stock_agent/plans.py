@@ -72,6 +72,8 @@ SYSTEM_REMIND_HOURS = 24
 IFIND_CRED_PROBE_KEY = "ifind_cred_probe_at"
 IFIND_CRED_PROBE_SECONDS = 6 * 3600
 IFIND_CRED_FP = "system:auth:ifind-credential"
+# 模型未配置的系统阻碍指纹；配置好模型服务后读取列表时不再展示这条旧卡
+MODEL_AUTH_FP = "system:auth:ark"
 DIGEST_KEY = "agent_plan_digest"
 
 _lock = threading.Lock()
@@ -171,12 +173,18 @@ def get_blocker(db: Session, blocker_id: int) -> dict[str, Any] | None:
     return blocker_json(row, _security_of(db, row.security_id))
 
 
-def list_open_blockers(db: Session) -> list[dict[str, Any]]:
+def list_open_blockers(
+    db: Session, settings: Settings | None = None
+) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(AgentBlocker)
         .where(AgentBlocker.status == "open")
         .order_by(AgentBlocker.id.desc())
     ).all()
+    # 配置成功后库里旧的「还没有配置研究模型授权」可能还没被同步关闭；
+    # 读列表时按当前配置过滤掉，避免新用户配好了还看到旧阻碍卡。
+    if settings is not None and llm_configured(settings):
+        rows = [row for row in rows if row.fingerprint != MODEL_AUTH_FP]
     # 授权/系统阻碍排前面，其余按时间倒序
     order = {"authorization": 0, "operation": 1, "info": 2}
     rows = sorted(rows, key=lambda row: (order.get(row.kind, 9), -row.id))
@@ -248,7 +256,7 @@ def collect_system_blockers(db: Session, settings: Settings) -> tuple[list[dict[
     if not llm_configured(settings):
         drafts.append(
             {
-                "fingerprint": "system:auth:ark",
+                "fingerprint": MODEL_AUTH_FP,
                 "kind": "authorization",
                 "title": "还没有配置研究模型授权",
                 "detail": (

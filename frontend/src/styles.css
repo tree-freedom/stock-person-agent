@@ -4872,3 +4872,53 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .assistant-pop .assistant-candidate-pop .ant-input { min-height: var(--touch-min); }
   .assistant-pop .assistant-candidate-foot .ant-btn { min-height: var(--touch-min); }
 }
+
+/* ---------- 模型服务：多档案、按功能选模型、未配置提示 ---------- */
+.status-sub { margin-top: 4px; font-size: var(--fs-1); color: var(--muted); }
+.model-setup-notice { position: sticky; top: 0; z-index: 12; }
+.model-setup-notice .ant-alert { border-radius: 12px; }
+.model-settings { display: flex; flex-direction: column; gap: 16px; }
+.model-settings-block { display: flex; flex-direction: column; gap: 9px; padding-top: 14px; border-top: 1px solid var(--hairline-soft); }
+.model-settings-head { display: flex; flex-direction: column; gap: 3px; }
+.model-settings-note { font-size: var(--fs-1) !important; line-height: 1.5; }
+.model-role-row { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.model-role-label { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; }
+.model-role-hint { font-size: var(--fs-1); color: var(--muted); line-height: 1.4; }
+.model-role-controls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.model-role-controls .ant-select, .model-role-controls .ant-input { width: 100%; }
+.runtime-fields { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.runtime-fields .settings-field { flex: 1 1 170px; max-width: 240px; }
+.runtime-actions { display: flex; justify-content: flex-end; }
+.conn-field-hint { font-size: var(--fs-1); color: var(--muted); line-height: 1.45; }
+.conn-field-error { font-size: var(--fs-1); color: var(--up-ink); line-height: 1.45; }
+.conn-llm { border-bottom: 1px solid var(--border-soft); }
+.conn-list > .conn-llm:last-child { border-bottom: 0; }
+.conn-llm .conn-row { border-bottom: 0; padding-bottom: 4px; }
+.conn-profile { display: flex; align-items: flex-start; gap: 11px; padding: 8px 8px 8px 18px; border-top: 1px solid var(--border-soft); }
+.conn-profile.is-default { background: var(--accent-ghost); border-radius: 10px; }
+.conn-profile .conn-dot { margin-top: 7px; }
+.conn-profile.is-off .conn-profile-name { color: var(--muted); }
+.conn-profile-name { font-size: var(--fs-3); font-weight: 600; color: var(--ink); }
+.conn-badge { display: inline-flex; align-items: center; padding: 0 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--fs-1); font-weight: 600; line-height: 1.7; }
+.conn-llm-empty { padding: 0 0 8px 19px; }
+.conn-row-focus { border-radius: 10px; animation: conn-focus 2.4s ease-out; }
+@keyframes conn-focus {
+  0%, 45% { background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-line); }
+  100% { background: transparent; box-shadow: 0 0 0 1px transparent; }
+}
+@media (max-width: 1079px) {
+  /* 窄屏设置页整页都是表单，悬浮入口会压住模型 / 推理等级下拉；在设置页收起入口 */
+  .assistant-fab.assistant-fab--settings { display: none; }
+  .model-setup-notice { top: calc(var(--mobile-topbar-h) + var(--safe-top)); z-index: 25; }
+  .model-setup-notice .ant-alert { padding: 10px 12px; }
+  .model-setup-notice .ant-alert-action { margin-inline-start: 8px; }
+  .model-role-row { gap: 6px; }
+  .model-role-label { gap: 1px 8px; }
+  .runtime-fields { flex-direction: column; gap: 10px; }
+  .runtime-fields .settings-field { flex: 1 1 auto; max-width: none; width: 100%; }
+  .runtime-actions { justify-content: flex-start; }
+  .app-content .conn-profile { flex-wrap: wrap; row-gap: 6px; }
+  .app-content .conn-profile .conn-actions { flex: 1 1 100%; width: 100%; justify-content: flex-start; padding-left: 19px; }
+  .app-content .conn-profile .conn-actions .ant-btn { padding: 0 10px; }
+  .app-content .settings-grid > .settings-section:last-child .conn-llm .conn-row { padding: 8px 0 4px; }
+}

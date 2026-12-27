@@ -570,6 +570,28 @@ export interface FeishuConnectSession {
   app_id: string
 }
 
+/** 一条模型服务档案的公开视图（不含密钥明文）。 */
+export interface LlmProfileView {
+  id: string
+  name: string
+  enabled: boolean
+  connected: boolean
+  source: string
+  is_default: boolean
+  config: { base_url: string; model: string }
+  secrets: { api_key: boolean }
+  updated_at: string
+}
+
+/** 新建 / 更新模型档案时提交的字段；api_key 留空表示保留原值。 */
+export interface LlmProfilePayload {
+  name?: string
+  base_url?: string
+  model?: string
+  api_key?: string
+  enabled?: boolean
+}
+
 /** 连接中心：一个外部连接（通知渠道 / 模型服务 / 数据源）的当前状态；不回传密钥明文。 */
 export interface ConnectionItem {
   kind: string
@@ -585,6 +607,10 @@ export interface ConnectionItem {
   config: Record<string, string>
   /** 每个密钥字段是否已保存（布尔，不含值） */
   secrets: Record<string, boolean>
+  /** 模型服务专用：多条模型档案 + 环境变量兜底；其他连接没有这三个字段 */
+  profiles?: LlmProfileView[]
+  env_profile?: LlmProfileView
+  default_profile_id?: string
 }
 
 export interface ConnectionsData {
@@ -721,6 +747,16 @@ export interface ResearchStatus {
   cancelling: boolean
 }
 
+/** 运行参数：请求超时、失败重试次数、研究材料上限。 */
+export interface LlmRuntimeSettings {
+  timeout_seconds: number
+  max_retries: number
+  research_context_chars: number
+}
+
+/** 按功能选模型：profile 为空串表示跟随研究模型；model 为空串表示沿用研究模型名。 */
+export type ModelRoleConfig = Record<string, { profile: string; model: string }>
+
 /** 运行时设置：研究用哪个模型。模型清单由网关给出，后端带缓存与兜底。 */
 export interface SettingsData {
   research_model: string
@@ -732,6 +768,12 @@ export interface SettingsData {
   efforts: string[]
   /** 自选股"明显低估"的门槛：现价低于目标价区间中值多少个百分点算机会 */
   undervalued_threshold_pct: number
+  /** 5 个功能角色（research / assistant / background / rule_draft / evaluation）的档案指定 */
+  model_roles: ModelRoleConfig
+  /** 「按功能选模型」可选的档案（只列启用且可用的，不含密钥） */
+  profile_options: Array<{ id: string; name: string; model: string; is_default: boolean }>
+  default_profile_id: string
+  llm_runtime: LlmRuntimeSettings
 }
 
 /** 筛选指标目录里的一项：指标只能从这里选，AI 翻译出来的条件也一样。 */
