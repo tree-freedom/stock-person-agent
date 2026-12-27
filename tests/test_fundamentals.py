@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import types
 
@@ -416,6 +417,165 @@ def test_hk_amounts_are_converted_to_trading_currency(fake_ak) -> None:
     assert annual["currency"] == "HKD"
     assert annual["reporting_currency"] == "CNY"
     assert data["trading_currency"] == "HKD"
+
+
+@pytest.mark.parametrize(
+    ("report_currency", "iso"),
+    [("美元", "USD"), ("新加坡元", "SGD")],
+)
+def test_hk_non_cny_amounts_are_already_hkd_and_need_no_fx(
+    monkeypatch, tmp_path, report_currency: str, iso: str
+) -> None:
+    """东财港股非人民币报表已折成港元：不能再乘报表币种汇率，也不依赖该币种汇率。"""
+
+    def indicator(symbol: str, indicator: str) -> pd.DataFrame:
+        frame = _hk_indicator(symbol, indicator)
+        frame["CURRENCY"] = report_currency
+        return frame
+
+    def _boom(**kwargs):
+        raise RuntimeError("中间价接口挂了")
+
+    monkeypatch.setattr(
+        fundamentals,
+        "_ak",
+        lambda: _fake_ak(
+            stock_financial_hk_analysis_indicator_em=indicator,
+            fx_central_parity_safe=_boom,
+        ),
+    )
+    monkeypatch.setattr(fundamentals, "CACHE_DIR", tmp_path / "fundamentals")
+    fundamentals._cache.clear()
+
+    data = fundamentals.fetch_financials(_hk_candidate(), last_price=600.0)
+
+    assert data is not None
+    annual = data["annual"][0]
+    assert annual["revenue"] == pytest.approx(751_766_000_000.0)
+    assert annual["eps"] == pytest.approx(24.749)
+    assert annual["reporting_currency"] == iso
+    assert annual["currency"] == "HKD"
+    assert data["reporting_currency"] == iso
+    assert data["balance_sheet"]["cash_and_equivalents"] == pytest.approx(270_646_841_711.0)
+    assert data["income_latest"]["revenue"] == pytest.approx(710_823_911_418.0)
+    assert any("汇率" in note for note in data["warnings"])
+    assert "非人民币" in data["currency_note"]
+    assert f"1 {iso}" not in data["currency_note"]
+
+
+@pytest.mark.parametrize(
+    ("report_currency", "iso"),
+    [("美元", "USD"), ("新加坡元", "SGD")],
+)
+def test_financial_detail_does_not_reconvert_non_cny_hk_report(
+    monkeypatch, tmp_path, report_currency: str, iso: str
+) -> None:
+    """明细三表同样不能对非人民币港股报表重复换算，缺汇率也不应报未换算。"""
+
+    def fake_f10(params: dict) -> dict:
+        if params.get("reportName") == "RPT_HKF10_FN_MAININDICATOR":
+            return {
+                "result": {
+                    "count": 2,
+                    "data": [
+                        {
+                            "REPORT_DATE": "2025-12-31 00:00:00",
+                            "DATE_TYPE_CODE": "001",
+                            "CURRENCY": "HKD",
+                            "OPERATE_INCOME": 720.0,
+                            "HOLDER_PROFIT": 240.0,
+                            "BASIC_EPS": 6.0,
+                            "BPS": 30.0,
+                        },
+                        {
+                            "REPORT_DATE": "2025-06-30 00:00:00",
+                            "DATE_TYPE_CODE": "002",
+                            "CURRENCY": "HKD",
+                            "OPERATE_INCOME": 300.0,
+                            "HOLDER_PROFIT": 100.0,
+                            "BASIC_EPS": 2.5,
+                            "BPS": 27.0,
+                        },
+                    ],
+                }
+            }
+        return {
+            "result": {
+                "data": [
+                    {
+                        "REPORT_LIST": [
+                            {"REPORT_DATE": "2025-12-31 00:00:00", "CURRENCY": report_currency},
+                            {"REPORT_DATE": "2025-06-30 00:00:00", "CURRENCY": report_currency},
+                        ]
+                    }
+                ]
+            }
+        }
+
+    def _boom(**kwargs):
+        raise RuntimeError("中间价接口挂了")
+
+    monkeypatch.setattr(
+        fundamentals,
+        "_ak",
+        lambda: _fake_ak(
+            stock_financial_hk_analysis_indicator_em=_hk_indicator_detail,
+            stock_financial_hk_report_em=_hk_statement_detail,
+            fx_central_parity_safe=_boom,
+        ),
+    )
+    monkeypatch.setattr(fundamentals, "_em_f10_json", fake_f10)
+    monkeypatch.setattr(fundamentals, "CACHE_DIR", tmp_path / "fundamentals")
+    fundamentals._cache.clear()
+
+    detail = fundamentals.fetch_financial_detail(_hk_candidate())
+
+    assert detail["warning"] == ""
+    annual = detail["annual"]
+    assert annual["metrics"][0]["reporting_currency"] == iso
+    assert annual["metrics"][0]["revenue"] == pytest.approx(720.0)
+    assert annual["indicator_groups"][0]["rows"][0]["values"][0] == pytest.approx(720.0, abs=0.01)
+    income = annual["statements"]["income"]
+    assert income[1]["values"][0] == pytest.approx(240_000_000.0, abs=0.01)
+    assert income[2]["values"][0] == pytest.approx(6.0, abs=0.01)
+    report = detail["report"]
+    assert report["metrics"][1]["reporting_currency"] == iso
+    assert report["statements"]["income"][0]["values"][1] == pytest.approx(
+        360_000_000.0, abs=0.01
+    )
+
+
+def test_legacy_cache_without_schema_version_is_ignored(monkeypatch, tmp_path) -> None:
+    """旧版缓存（无 schema_version）可能含重复换算的 USD/SGD 错数，必须自动失效。"""
+    candidate = _hk_candidate()
+    cache_dir = tmp_path / "fundamentals"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "HK_00700.json").write_text(
+        json.dumps(
+            {
+                "fetched_at": "2026-12-01 00:00:00",
+                "core": {"annual": [], "trading_currency": "HKD"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _boom(**kwargs):
+        raise RuntimeError("东财挂了")
+
+    monkeypatch.setattr(
+        fundamentals,
+        "_ak",
+        lambda: _fake_ak(
+            fx_central_parity_safe=_boom,
+            stock_financial_hk_analysis_indicator_em=_boom,
+        ),
+    )
+    monkeypatch.setattr(fundamentals, "CACHE_DIR", cache_dir)
+    fundamentals._cache.clear()
+
+    assert fundamentals._read_cache(candidate) is None
+    assert fundamentals.fetch_financials(candidate, last_price=600.0) is None
 
 
 def test_hk_revenue_does_not_double_count_alias_items(fake_ak) -> None:
@@ -1121,6 +1281,36 @@ def test_hk_indicator_rows_all_reads_all_pages_and_maps_currency(monkeypatch) ->
         if call["reportName"] == "RPT_HKF10_FN_MAININDICATOR"
     ]
     assert pages == ["1", "2"]
+
+
+def test_hk_indicator_rows_all_uses_prior_currency_when_day_missing(monkeypatch) -> None:
+    """报告列表缺最新期日期时，币种回退到之前最近一期，不能拿行内 HKD 硬算。"""
+    monkeypatch.setattr(
+        fundamentals,
+        "_hk_currency_map",
+        lambda _code: {"2026-06-30": "USD", "2025-12-31": "USD"},
+    )
+
+    def fake_f10(params: dict) -> dict:
+        return {
+            "result": {
+                "count": 1,
+                "data": [
+                    {
+                        "REPORT_DATE": "2026-09-30 00:00:00",
+                        "DATE_TYPE_CODE": "004",
+                        "CURRENCY": "HKD",
+                        "OPERATE_INCOME": 100.0,
+                    }
+                ],
+            }
+        }
+
+    monkeypatch.setattr(fundamentals, "_em_f10_json", fake_f10)
+    rows, warning = fundamentals._hk_indicator_rows_all("00005")
+    assert warning == ""
+    assert rows[0]["report_date"] == "2026-09-30"
+    assert rows[0]["currency"] == "USD"
 
 
 def test_hk_indicator_rows_all_falls_back_to_akshare_with_warning(monkeypatch, fake_ak) -> None:
