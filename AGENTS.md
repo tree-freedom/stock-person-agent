@@ -60,7 +60,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 
 ## 验证闭环（verify）
 
-改完代码先自证，完整步骤见 [`docs/VERIFY.md`](docs/VERIFY.md)。核心三步：
+改完代码先自证，完整步骤见 [`docs/VERIFY.md`](docs/VERIFY.md)；仓库内技能入口见 [`.minimax/skills/verify/SKILL.md`](.minimax/skills/verify/SKILL.md)。核心三步：
 
 1. **跑起来**：能构建 / 启动 / 迁移就真跑；UI 改动用浏览器看真实渲染（1440 与 390 两档），别只读代码。
 2. **试着弄坏它**：至少试两个边界——空态、异常 / 超大输入、重复点击、开关关掉。
@@ -75,7 +75,7 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 3. **门禁全绿**：交付前跑一遍「全量门禁」，退出码全 0。没跑的在回报里写「没跑」，不许写「应该没问题」。
 4. **测试只加不减**：新增行为配回归测试；修 bug 配一条改前会红的用例。不许删断言、不许 skip / xfail、不许放宽断言凑绿。
 5. **文档同步**：用户可见用法变了同步 `README.md`；界面规范变了同步 `DESIGN.md`；产品边界变了同步 `docs/PRODUCT.md`，安全边界变了同步 `SECURITY.md`。
-6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 摘要`（type：feat / fix / refactor / test / docs / chore；摘要中英文均可）。
+6. **提交**：1 个改动 = 1 个 commit，标题 `<type>(<scope>): 摘要`（type：feat / fix / refactor / test / docs / chore；摘要中英文均可）；按 dev-flow 任务单要求级别前缀时，允许用 `S: …` / `M: …` / `L: …`，正文写级别与验证结果。
 7. **范围外发现**：只记下来写进回报的「顺带发现」，不顺手改。
 
 ## 禁止改动项（红线）

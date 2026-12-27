@@ -223,13 +223,13 @@ docker build \
 .venv/bin/python -m pytest tests/test_ranking.py tests/test_evidence.py   # 只跑改到的那块
 ```
 
-提交前跑全量（ruff + 全量 pytest + 前端构建，一次就够）：
+提交前跑全量（ruff + 全量 pytest + 前端 lint 与构建，一次就够；实测基线见 [docs/VERIFY.md](docs/VERIFY.md)）：
 
 ```bash
-export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json
+export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json ARK_API_KEY=
 .venv/bin/python -m ruff check .
 .venv/bin/python -m pytest -q
-cd frontend && corepack pnpm run build
+cd frontend && corepack pnpm run lint && corepack pnpm run build
 ```
 
 测试里连不出外网（`tests/conftest.py` 拦住了）：漏一个 mock 会立刻走到降级分支，
