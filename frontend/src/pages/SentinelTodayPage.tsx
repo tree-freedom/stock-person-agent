@@ -1333,6 +1333,7 @@ export default function SentinelTodayPage() {
             columns={tableColumns}
             dataSource={visibleItems}
             loading={paging}
+            scroll={{ x: 640 }}
             rowKey={(item) => `${item.market}:${item.code}`}
             pagination={
               isPhone || mode !== 'agent'
