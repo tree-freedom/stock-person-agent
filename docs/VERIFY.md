@@ -70,13 +70,14 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 
 按 dev-flow，1–15 分钟的全量测试值得建「按改动挑测试」机制（能预告跑哪几条、跑完报条数、0 条报错退出）；当前只有手动按模块挑，尚未建带自检的映射。
 
-## 6. 实测基线（2026-12-27，commit `5b289ce`）
+## 6. 实测基线（2026-12-27，commit `8545de4`）
 
 - 环境（一次性）：`python3 -m venv .venv`；后端依赖 `pip install -e '.[dev]'`（本机首次因 PyPI 连接重置失败，重试或 `uv pip install --python .venv/bin/python -e '.[dev]'` 均成功）；前端依赖 `(cd frontend && corepack pnpm install --frozen-lockfile)`（实测 5.3 秒，pnpm 10.18.3）。
-- `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`，0.16 秒。
-- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`958 passed in 340.28s (0:05:40)`，实际墙钟 343.5 秒。
-- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0，合计 6.98 秒（build 约 595ms；有 chunk >500 kB 的 Vite 提示，不阻断）。
-- 全量门禁合计约 350.6 秒（5 分 51 秒），三个退出码全 0。
+- `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`995 passed in 320.77s (0:05:20)`。
+- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0（有 chunk >500 kB 的 Vite 提示，不阻断）。
+- 全量门禁合计约 333 秒（5 分 33 秒），三个退出码全 0。
+- 全量耗时记录：2026-12-27，commit `8545de4`，995 passed，约 333 秒；上次同日在 `4661971` 为 350.6 秒，未涨。
 - §2 隔离实例冒烟：约 2.3 秒就绪；`/api/health` 200（`status: ok`）；`/` 200（标题 `stock-person-agent`）；`/healthz` 返回 `ok dev`。
 - 试坏示例：临时探针验证 `tests/conftest.py` 的外网闸门，`1 passed in 0.16s`（探针已删除，不入库）。
 - 没跑：§3 浏览器试坏（本次不是界面改动）；真实外部数据源 / 模型 / 飞书通知；真实部署。
