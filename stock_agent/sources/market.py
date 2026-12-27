@@ -116,6 +116,14 @@ def _strip_prefix(frame: pd.DataFrame, width: int = 6) -> pd.DataFrame:
     return frame
 
 
+def _drop_rmb_counter(frame: pd.DataFrame) -> pd.DataFrame:
+    """港币柜台的人民币柜台（8xxxx）是同一家公司的重复行，代码表只保留港元柜台。"""
+    if frame is None or frame.empty or "代码" not in frame.columns:
+        return frame
+    codes = frame["代码"].astype(str).str.strip()
+    return frame.loc[~codes.str.startswith("8")].reset_index(drop=True)
+
+
 def _exchange_a_frame() -> pd.DataFrame:
     """交易所官方 A 股名单：成员主源，约 5 秒、5500+ 只。
 
@@ -477,7 +485,7 @@ def _hkex_frame_from_raw(frame: pd.DataFrame) -> pd.DataFrame:
         & result["代码"].str.len().eq(5)
         & result["名称"].ne("")
     ]
-    result = result.drop_duplicates("代码").reset_index(drop=True)
+    result = _drop_rmb_counter(result).drop_duplicates("代码").reset_index(drop=True)
     if len(result) < MIN_HK_ROWS:
         raise ValueError(f"港交所官方名单只有 {len(result)} 只（正常 ≥{MIN_HK_ROWS}）")
     return result
@@ -510,6 +518,7 @@ def _sina_hk_frame() -> pd.DataFrame:
     # 兜底源的列名是 中文名称，改名成通用口径，漏斗和标的池都能直接读
     if "中文名称" in frame.columns and "名称" not in frame.columns:
         frame = frame.rename(columns={"中文名称": "名称"})
+    frame = _drop_rmb_counter(frame)
     if len(frame) < MIN_HK_SINA_ROWS:
         raise ValueError(f"新浪港股全表只有 {len(frame)} 行（正常 ≥{MIN_HK_SINA_ROWS}）")
     return frame
