@@ -1,13 +1,13 @@
 ---
 name: verify
-description: stock-person-agent 本仓库怎么验。三段：怎么跑（venv、ruff、定向 pytest、全量门禁、前端 lint/build、启动冒烟）、怎么试坏（先红后绿、外网闸门、空态与开关）、怎么报（固定模板与实测口径）。命令里的数字来自 2026-12-27 A 股代码表数据源改造的实跑。
+description: stock-person-agent 本仓库怎么验。三段：怎么跑（venv、ruff、定向 pytest、全量门禁、前端 lint/build、启动冒烟）、怎么试坏（先红后绿、外网闸门、空态与开关）、怎么报（固定模板与实测口径）。命令里的数字来自 2026-12-27 A 股 + 港股代码表数据源改造的实跑。
 ---
 
 # stock-person-agent 验证说明
 
 一句话：改之前按改动面挑命令，改完跑对应门禁；报告里每个数都来自实跑。
 
-基线（2026-12-27，A 股代码表数据源改造）：全量 1004 条；全量 pytest 自报 323.98 秒（5 分 23 秒）；后端门禁 ruff + pytest 合计约 327 秒（本次未改前端，前端 lint/build 未重跑）。
+基线（2026-12-27，A 股 + 港股代码表数据源改造）：全量 1019 条；全量 pytest 自报 344.30 秒（5 分 44 秒）；后端门禁 ruff + pytest 合计约 348 秒（本次未改前端，前端 lint/build 未重跑）。
 
 ## 一、怎么跑
 
@@ -46,13 +46,13 @@ export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tm
 
 ```bash
 export FEISHU_WEBHOOK_URL='' FEISHU_SIGNING_SECRET='' FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json ARK_API_KEY=''
-.venv/bin/python -m ruff check .          # 实测 0.16s，退出码 0
-.venv/bin/python -m pytest -q             # 实测 1004 passed in 323.98s（5:23），退出码 0
-(cd frontend && corepack pnpm run lint && corepack pnpm run build)   # 实测 6.98s，退出码 0
+.venv/bin/python -m ruff check .          # 实测退出码 0
+.venv/bin/python -m pytest -q             # 实测 1019 passed in 344.30s（5:44），退出码 0
+(cd frontend && corepack pnpm run lint && corepack pnpm run build)   # 本次未改前端，未重跑（上次 6.98s，退出码 0）
 ```
 
 实测耗时与预算：
-- 2026-12-27 在本机（A 股代码表数据源改造）：ruff 0.2 秒、全量 pytest 323.98 秒（1004 条），后端门禁合计约 327 秒（5 分 27 秒），两个退出码全 0；本次未改前端，前端 lint + build 未重跑（上次 `5b289ce` 实测 6.98 秒）。
+- 2026-12-27 在本机（A 股 + 港股代码表数据源改造）：ruff 退出码 0、全量 pytest 344.30 秒（1019 条），后端门禁合计约 348 秒（5 分 48 秒），两个退出码全 0；本次未改前端，前端 lint + build 未重跑（上次 `5b289ce` 实测 6.98 秒）。
 - 全量 pytest 在 dev-flow 的 L 级上限（15 分钟）内，但超过 M 级 2 分钟上限；按仓库规定，交付前仍要跑一次全量门禁，平时只跑相关测试文件。
 - 按 dev-flow，1–15 分钟的全量测试值得建「按改动挑测试」机制；目前仓库只有按模块手动挑 `tests/test_*.py`，尚未建带自检的映射。
 
@@ -83,7 +83,7 @@ kill $PID; wait $PID 2>/dev/null; rm -rf "$VERIFY_DIR"
 
 ## 二、怎么试坏
 
-改动边界至少试两个：空态、异常 / 超大输入、重复点击、开关关掉、中途退出。界面走查细则见 `docs/VERIFY.md` 第 3 节（1440 桌面回归 + 390 / 360 手机必看 + 768 过渡，主要页面点一遍、看 console）。改了行情数据源 / 标的池同步时，另按 `docs/VERIFY.md` 第 2 节在隔离实例里真跑同步与体检，并用一次性脚本 monkeypatch 主源抛错验证退备源或保留旧数据。
+改动边界至少试两个：空态、异常 / 超大输入、重复点击、开关关掉、中途退出。界面走查细则见 `docs/VERIFY.md` 第 3 节（1440 桌面回归 + 390 / 360 手机必看 + 768 过渡，主要页面点一遍、看 console）。改了行情数据源 / 标的池同步时，另按 `docs/VERIFY.md` 第 2 节在隔离实例里真跑同步与体检，并用一次性脚本 monkeypatch 主源抛错验证 A 股退新浪备源、港股退港交所官方名单或保留旧数据。
 
 ### 1) 外网闸门：漏 mock 必须立刻报错
 
@@ -130,11 +130,12 @@ rm -f tests/_verify_gate_probe.py
 - 写实数，不写「应该没问题」；失败贴错误；没跑就写「没跑」；只做了静态检查要注明。
 - 测试一律用临时库（`tmp_path` / `/tmp`），不指向 `data/stock_agent.db`；不连真实外部数据源 / 模型 / 飞书；不打印任何 key / token / 密码。
 - 前端改动要报 `pnpm run lint` / `build` 的退出码与真实浏览器走查结果（`docs/VERIFY.md` 第 3 节），不能把 lint/build 通过当成界面已验。
-- 门禁全绿才交付：ruff 退出码 0、全量 pytest 退出码 0（当前 1004 passed，约 5 分 23 秒）；改了前端时还要前端 lint/build 退出码 0。
+- 门禁全绿才交付：ruff 退出码 0、全量 pytest 退出码 0（当前 1019 passed，约 5 分 44 秒）；改了前端时还要前端 lint/build 退出码 0。
 - commit message：常规按 `AGENTS.md` 用 `<type>(<scope>): 摘要`；按 dev-flow 任务单要求级别前缀时用 `S: …` / `M: …` / `L: …`（例外），正文写级别 + 验证命令与通过数。不 push、不部署。
 
 ## 2026-12-27 基线未覆盖（别当成已验证）
 
-- 全站 / 手机浏览器 UI 走查与截图（A 股代码表改造只在真实 Chromium 1440 看了设置页「行情数据源」卡，临时截图不入库）。
+- 全站 / 手机浏览器 UI 走查与截图（A 股 + 港股代码表改造在真实 Chromium 1440 与 390 看了设置页「行情数据源」卡，临时截图不入库；未做全站走查）。
 - 模型与飞书通知真实调用（测试闸门与空环境隔离）；行情数据源只在隔离临时实例做同步 / 体检时真实访问（临时库）。
 - 真实部署（未 push、未合并、未上线）。
+- 港股新浪接口 `stock_hk_spot_sina` 偶发坏 JSON：隔离实例启动体检日志实测出现 `Expecting value: line 1 column 1 (char 0)`，重试后恢复；代码已覆盖坏 JSON 时退港交所官方名单与保留旧数据路径。

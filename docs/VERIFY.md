@@ -37,7 +37,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 需要空数据库时直接用新的 `mktemp -d`，不要复制真实库。
 - 停止服务用 `Ctrl+C`；验证完删掉 `$VERIFY_DIR` 即可。
 - 验证模型配置 / 连通测试时，另起一个本机假网关（例如 `/v1/models` 返回模型列表、`/v1/chat/completions` 返回 `choices`），在界面「模型服务」选「自定义」填 `http://127.0.0.1:<端口>/v1` 与假 Key；不要填真实服务商 Key。
-- 改了行情数据源 / 标的池同步时：在隔离实例里真实调用一次 `POST /api/securities/universe/sync` 与 `GET /api/datasource/health?live=1`（只连临时库）；试坏用一次性脚本 monkeypatch 交易所主源抛错，确认能退回新浪备源或旧数据不被标记退市、整轮同步不被单项拖垮。
+- 改了行情数据源 / 标的池同步时：在隔离实例里真实调用一次 `POST /api/securities/universe/sync` 与 `GET /api/datasource/health?live=1`（只连临时库）；试坏用一次性脚本 monkeypatch 主源抛错，确认 A 股退新浪备源、港股退港交所官方名单（或旧数据不被标记退市）、东财失败不拖垮港股成员且整轮同步不被单项拖垮。
 
 ## 3. 在浏览器里试坏它
 
@@ -62,7 +62,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 
 ## 5. 按改动面挑测试（平时开发）
 
-全量 pytest 约 5 分 40 秒（见下方实测基线），平时按改动面挑相关测试文件，交付前再跑 §1 全量门禁：
+全量 pytest 约 5 分 45 秒（见下方实测基线），平时按改动面挑相关测试文件，交付前再跑 §1 全量门禁：
 
 - 规则 / 计算 / 状态机 → `tests/test_<模块>.py`（如 `tests/test_ranking.py`、`tests/test_evidence.py`、`tests/test_report.py`、`tests/test_criteria.py`、`tests/test_training.py`、`tests/test_trades.py`、`tests/test_screener.py`、`tests/test_thesis.py`）。
 - HTTP 接口 / 权限 / 账号 → `tests/test_auth.py`、`tests/test_assistant*.py`、`tests/test_*_api.py`、`tests/test_security_headers.py` 等。
@@ -72,15 +72,17 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 
 按 dev-flow，1–15 分钟的全量测试值得建「按改动挑测试」机制（能预告跑哪几条、跑完报条数、0 条报错退出）；当前只有手动按模块挑，尚未建带自检的映射。
 
-## 6. 实测基线（2026-12-27，A 股代码表数据源改造）
+## 6. 实测基线（2026-12-27，A 股 + 港股代码表数据源改造）
 
 - 环境（一次性）：`python3 -m venv .venv`；后端依赖 `pip install -e '.[dev]'`（本机首次因 PyPI 连接重置失败，重试或 `uv pip install --python .venv/bin/python -e '.[dev]'` 均成功）；前端依赖 `(cd frontend && corepack pnpm install --frozen-lockfile)`（实测 5.3 秒，pnpm 10.18.3）。
 - `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
-- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1004 passed in 323.98s (0:05:23)`。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1019 passed in 344.30s (0:05:44)`。
 - `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：本次未改前端，未重跑（历史基线 6.98 秒，退出码 0）。
-- 后端门禁 ruff + pytest 合计约 327 秒（5 分 27 秒），两个退出码全 0；本次只改后端，前端 lint/build 未跑。
-- 全量耗时记录：2026-12-27，A 股代码表数据源改造，1004 passed，约 327 秒；上次同日在 `c5e9772 / 8545de4` 为 333 秒，未涨。
+- 后端门禁 ruff + pytest 合计约 348 秒（5 分 48 秒），两个退出码全 0；本次只改后端，前端 lint/build 未跑。
+- 全量耗时记录：2026-12-27，A 股 + 港股代码表数据源改造，1019 passed，约 348 秒；前一次同日 A 股改造为 327 秒（1004 passed），本次新增 15 条港股回归测试。
 - §2 隔离实例冒烟：约 2.3 秒就绪；`/api/health` 200（`status: ok`）；`/` 200（标题 `stock-person-agent`）；`/healthz` 返回 `ok dev`。
-- A 股代码表数据源改造实测（隔离临时库）：`POST /api/securities/universe/sync` 200，total 10231（A 股 5585、ETF 1762、B 股 77、港股 2807）；`GET /api/datasource/health?live=1` 200，`status: ok`（交易所主源 5585 只通过，东财两个加速源不可用不影响出数）；真实 Chromium 1440 截图看设置页「行情数据源」卡为「全部正常」（临时截图不入库）。
-- 试坏示例：临时探针验证 `tests/conftest.py` 的外网闸门，`1 passed in 0.16s`（探针已删除，不入库）；本次另用一次性脚本模拟交易所主源 + 新浪备源都失败（旧标的全部保持启用、deactivated 0）以及 ETF / B 股 / A 股单项抛异常（整轮同步继续、失败组旧数据保留）。
-- 没跑：§3 全站 / 手机浏览器走查（本次不是界面改动，只验了设置页数据源卡）；模型 / 飞书通知真实调用；真实部署（未 push、未合并、未上线）。
+- 港交所官方名单实测（只读）：`https://www.hkex.com.hk/eng/services/trading/securities/securitieslists/ListOfSecurities.xlsx` 可从容器 / 服务器下载（HTTP 200，约 1.32 MB）。Excel 单表 16,784 行 × 18 列，字段含 Stock Code / Name of Securities / Category / Sub-Category / ISIN / Trading Currency 等，没有退市标记、中文名、价格与估值；只取 `Category=Equity` 为 2,817 只（Main Board 2,483、GEM 304、Investment Companies 22、Trading Only 6、Depositary Receipts 2），名称全英文。与新浪港股全表 2,807 只逐项对比：新浪全部落在 Equity 内，官方多出 10 只（0.36%，含 2 只 DRS、GEM 等）；因缺现有链路依赖的中文名 / 行情字段，不硬换主源，改为备源 + 交叉校验。
+- 港股代码表改造实测（隔离临时库，真实上游，IPv4 优先 shim）：`POST /api/securities/universe/sync` 200，耗时 58.66 秒，total 10231（A 股 5585、ETF 1762、B 股 77、港股 2807）；`GET /api/datasource/health?live=1` 200（12.96 秒），`status: ok`，港股三项为新浪港股（主源）2807 行通过、港交所港股（备源）2817 只通过、东财港股（加速）因 push2 限流失败不影响出数；A 股交易所主源 5585 只通过，新浪 A 股（备源）、东财 A 股（加速）失败不影响出数。
+- 真实浏览器：Chromium 1440 与 390 宽度打开设置页，「行情数据源」卡显示港股三个检查项与「全部正常」，390 宽度无横向滚动；临时截图 `/tmp/stock-agent-verify-hk-20261227/settings_1440.png`、`settings_390_full.png`（不入库）。
+- 试坏示例：一次性脚本 monkeypatch 新浪港股坏 JSON，真实港交所官方名单退回 2817 只（`00001 CKH HOLDINGS`）；新浪 + 港交所都挂且东财完整时 `fetch_hk_listing` 仍抛错，不用东财兜底成员；港股 loader 抛异常时整轮同步继续（total 3），旧港股 00700 保持启用。另实测复现港股新浪接口偶发坏 JSON：隔离实例启动体检日志出现 `datasource hk_sina_spot failed: Expecting value: line 1 column 1 (char 0)`，重试后恢复。
+- 没跑：§3 全站 / 手机浏览器全站走查（本次不是界面改动，只验了设置页数据源卡）；模型 / 飞书通知真实调用；前端 lint/build（未改前端）；真实部署（未 push、未合并、未上线）。

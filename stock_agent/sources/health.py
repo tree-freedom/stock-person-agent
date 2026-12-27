@@ -111,6 +111,12 @@ def _hk_sina_spot() -> str:
     return f"{rows} 行"
 
 
+def _hkex_spot() -> str:
+    """测港交所官方证券名单（备源/交叉校验）：复用 market 的下载解析与行数校验。"""
+    frame = market._hkex_hk_frame()
+    return f"{len(frame)} 只"
+
+
 def _exchange_spot() -> str:
     """测真实主源：交易所官方名单，走 market 同一套取数与行数下限校验。"""
     frame = market._exchange_a_frame()
@@ -273,10 +279,17 @@ def checks() -> list[SourceCheck]:
             runner=_hk_sina_spot,
         ),
         SourceCheck(
-            key="hk_spot",
-            label="东财港股（备源）",
+            key="hkex_spot",
+            label="港交所港股（备源）",
             group="港股代码表",
             role="backup",
+            runner=_hkex_spot,
+        ),
+        SourceCheck(
+            key="hk_spot",
+            label="东财港股（加速）",
+            group="港股代码表",
+            role=ACCELERATE,
             runner=_hk_spot,
         ),
     ]

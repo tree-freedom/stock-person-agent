@@ -173,6 +173,66 @@ def test_hk_failure_does_not_deactivate_hk_rows(monkeypatch: pytest.MonkeyPatch)
     assert row is not None and row.is_active is True
 
 
+def test_hk_rows_returns_none_when_listing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """新浪坏 JSON + 港交所名单也失败时，港股组返回 None，调用方保留旧数据。"""
+
+    def _boom() -> pd.DataFrame:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(universe, "fetch_hk_listing", _boom)
+    assert universe._hk_rows() is None
+
+
+def test_hk_rows_accepts_official_english_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """官方备源只有英文名时也能进标的池（代码 / 名称列与既有口径一致）。"""
+    frame = pd.DataFrame(
+        {"代码": ["00005", "00700"], "名称": ["HSBC HOLDINGS", "TENCENT"]}
+    )
+    monkeypatch.setattr(universe, "fetch_hk_listing", lambda: frame)
+
+    rows = universe._hk_rows()
+
+    assert rows is not None
+    assert {row["symbol"] for row in rows} == {"00005.HK", "00700.HK"}
+    assert {row["name"] for row in rows} == {"HSBC HOLDINGS", "TENCENT"}
+
+
+def test_sync_continues_when_hk_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """港股组直接抛异常也只跳过该组，旧港股保留启用，A 股 / ETF / B 股照常刷新。"""
+    session = _session()
+    _seed(session)
+
+    def _hk_boom() -> list[dict[str, str]]:
+        raise RuntimeError("港股源抛异常")
+
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_etf_rows",
+        lambda: [_row("A", "561580", "561580.SH", "央企红利ETF华泰柏瑞", "ETF")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_b_rows",
+        lambda: [_row("A", "900905", "900905.SH", "老凤祥Ｂ", "B股")],
+    )
+    monkeypatch.setattr(universe, "_hk_rows", _hk_boom)
+
+    summary = universe.sync_universe(session)
+
+    assert summary["total"] == 3
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["00700.HK"].is_active is True
+    assert rows["00700.HK"].name == "腾讯控股"
+    assert rows["600519.SH"].is_active is True
+    assert rows["561580.SH"].is_active is True
+    assert rows["900905.SH"].is_active is True
+
+
 def test_a_share_rows_keeps_beijing_exchange(monkeypatch):
     """北交所 920 段首位是 9，曾经被当成"非 A 股"整批过滤掉，358 只标的被误标退市。"""
     frame = pd.DataFrame(
