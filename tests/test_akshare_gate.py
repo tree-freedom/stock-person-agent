@@ -174,11 +174,21 @@ def test_health_sina_spot_probes_wait_for_gate(monkeypatch) -> None:
         entered.set()
         return pd.DataFrame({"代码": ["hk00700"] * 2000})
 
+    def fake_code_name() -> pd.DataFrame:
+        entered.set()
+        return pd.DataFrame(
+            {"code": [f"{600000 + index:06d}" for index in range(4000)], "name": ["样例"] * 4000}
+        )
+
     fake_module = types.SimpleNamespace(
-        stock_zh_a_spot_sina=fake_spot, stock_hk_spot_sina=fake_hk_spot
+        stock_zh_a_spot_sina=fake_spot,
+        stock_hk_spot_sina=fake_hk_spot,
+        stock_info_a_code_name=fake_code_name,
     )
     monkeypatch.setitem(sys.modules, "akshare", fake_module)
     monkeypatch.setattr(health, "_hk_preopen", lambda: False)
     _assert_gated(health._sina_spot, entered)
     entered.clear()
     _assert_gated(health._hk_sina_spot, entered)
+    entered.clear()
+    _assert_gated(health._exchange_spot, entered)

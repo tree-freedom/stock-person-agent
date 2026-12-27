@@ -1,10 +1,10 @@
-"""行情快照与代码表：新浪定成员，东财只加速，腾讯补估值。
+"""行情快照与代码表：交易所名单定成员，新浪备源，东财只加速，腾讯补估值。
 
 踩过的坑：东财限流时不报错，把全表缩成成交额前 2000 只，上游拿到一份
 "看起来正常"的残缺数据，标的池静默少一半。所以这里的分工是固定的：
 
-- 代码表成员只认新浪全表（5500+ 只，失败即失败）
-- 东财全表只在行数达标时叠加估值/行业/60 日涨跌幅，永远不许它增删行
+- 代码表成员认交易所官方名单（5500+ 只，行数不达标即失败），新浪全表只做备源
+- 东财全表只在行数达标时叠加估值/行业/60 日涨跌幅，永远不许它增删行或兜底成员
 - 腾讯负责日线、实时价和估值补齐（批量 60 只一次）
 """
 
@@ -103,20 +103,62 @@ def _strip_prefix(frame: pd.DataFrame, width: int = 6) -> pd.DataFrame:
     return frame
 
 
-def _sina_a_frame() -> pd.DataFrame:
-    """新浪 A 股全表：成员真源，约 7 秒、5500+ 只。
+def _exchange_a_frame() -> pd.DataFrame:
+    """交易所官方 A 股名单：成员主源，约 5 秒、5500+ 只。
 
-    选它当主源不是因为快，是因为它失败就明确失败（断连/空表）。
-    东财恰好在限流时安静地缩表，这才是要躲的东西。
+    akshare 把沪市主板/科创板、深市和北交所三份名单拼在一起，只有 code/name
+    两列。单家交易所接口偶尔会静默返回空表，拼出来仍是"非空"的残缺名单，
+    所以必须用绝对下限挡住；不达标就抛错，由调用方退回新浪备源。
+    """
+    ak = _ak()
+    fn = getattr(ak, "stock_info_a_code_name", None)
+    if fn is None:
+        raise RuntimeError("akshare 没有 stock_info_a_code_name 接口")
+    clear = getattr(fn, "cache_clear", None)
+    with akshare_gate():
+        # akshare 内部给这个函数加了 lru_cache；每天同步必须拿最新名单
+        if callable(clear):
+            clear()
+        frame = fn()
+    if frame is None or frame.empty:
+        raise ValueError("交易所 A 股名单为空")
+    rename: dict[str, str] = {}
+    for source, target in (
+        ("code", "代码"),
+        ("证券代码", "代码"),
+        ("name", "名称"),
+        ("证券简称", "名称"),
+    ):
+        if source in frame.columns and target not in frame.columns:
+            rename[source] = target
+    frame = frame.rename(columns=rename)
+    if "代码" not in frame.columns or "名称" not in frame.columns:
+        raise ValueError(f"交易所 A 股名单缺少代码/名称列：{list(frame.columns)}")
+    result = frame[["代码", "名称"]].copy()
+    result["代码"] = result["代码"].astype(str).str.strip().str.split(".").str[0]
+    result = _strip_prefix(result)
+    if len(result) < MIN_A_ROWS:
+        raise ValueError(f"交易所 A 股名单只有 {len(result)} 行（正常 ≥{MIN_A_ROWS}）")
+    return result
+
+
+def _sina_a_frame() -> pd.DataFrame:
+    """新浪 A 股全表：成员备源，约 7 秒、5500+ 只。
+
+    主源交易所名单不可用时才走这里；失败就明确失败（断连/空表），
+    不能拿半张表把旧标的标成退市。
     """
     frame = _sina_spot()
     if frame is None or frame.empty:
         raise ValueError("新浪 A 股全表为空")
-    return _strip_prefix(frame)
+    frame = _strip_prefix(frame)
+    if len(frame) < MIN_A_ROWS:
+        raise ValueError(f"新浪 A 股全表只有 {len(frame)} 行（正常 ≥{MIN_A_ROWS}）")
+    return frame
 
 
 def _eastmoney_a_frame() -> pd.DataFrame | None:
-    """东财 A 股全表，只作加速路径。行数不达标就整张丢掉，不许它决定成员。"""
+    """东财 A 股全表，只作加速路径、只补列。行数不达标就整张丢掉，不许它决定成员。"""
     try:
         with akshare_gate():
             frame = _ak().stock_zh_a_spot_em()
@@ -239,30 +281,28 @@ def _enrich_valuation(frame: pd.DataFrame, market: str = "A") -> tuple[pd.DataFr
 
 
 def _a_share_base() -> tuple[pd.DataFrame, str]:
-    """A 股成员表 + 来源标记。新浪优先，整条挂了才退东财完整表。
+    """A 股成员表 + 来源标记。交易所官方名单优先，整条挂了才退新浪全表。
 
-    东财这条路只在"新浪彻底不可用"时走，而且必须是完整表——
-    否则宁可直接抛错，让标的池这轮不同步，也好过按半张表把股票标成退市。
+    东财只负责在完整时叠加列，不再兜底成员：它限流时会安静缩表，连"备源"
+    都不能当。主源和备源都失败就抛错，让标的池这轮不同步、旧数据保持不变。
     """
     try:
-        return _sina_a_frame(), "sina"
+        return _exchange_a_frame(), "exchange"
     except Exception as exc:  # noqa: BLE001
-        overlay = _eastmoney_a_frame()
-        if overlay is None:
-            raise
-        logger.warning("新浪 A 股全表不可用（%s），退回东财完整表", exc)
-        return overlay, "eastmoney"
+        logger.warning("交易所 A 股名单不可用（%s），退回新浪全表", exc)
+    try:
+        return _sina_a_frame(), "sina"
+    except Exception as fallback_exc:
+        raise fallback_exc from None
 
 
 def fetch_a_share_listing() -> pd.DataFrame:
     """每次真实拉取，不走缓存。每日标的池同步必须用它，否则拿到的是进程启动时的旧表。
 
-    新浪定成员，东财只在完整时补列。这里故意不补腾讯估值：
+    交易所名单定成员，新浪只做备源；东财只在完整时补列。这里故意不补腾讯估值：
     同步只要代码/名称/行业，为 5500 只股票发 94 次请求没有意义。
     """
-    frame, source = _a_share_base()
-    if source == "eastmoney":
-        return frame
+    frame, _ = _a_share_base()
     return _overlay(frame, _eastmoney_a_frame())
 
 
@@ -331,20 +371,40 @@ def _industry_series(frame: pd.DataFrame) -> pd.Series:
 def a_share_universe() -> pd.DataFrame:
     """漏斗用：成交额前 2000 只 + 估值。
 
-    先按成交额截断再补估值，是为了把腾讯请求压到 34 次；
-    东财完整时一次请求拿全（加速），不完整就走腾讯。
+    交易所官方名单只有代码/名称，没有成交额；先借东财完整表补列，东财不可用时
+    退到新浪快照或腾讯批量补齐，再截断。先按成交额截断再补估值，是为了把腾讯
+    请求压到 34 次；东财完整时一次请求拿全（加速），不完整就走腾讯。
     """
     frame, source = _a_share_base()
     # 漏斗只覆盖沪深主板/创业板/科创板（0/3/6），北交所和 B 股不进来。
     # 这条沿用的是旧漏斗的口径，换源不顺手改标的范围。
     frame = frame[frame["代码"].str[0].isin(["0", "3", "6"])]
+    pre_enriched = False
+    if "成交额" not in frame.columns:
+        overlay = _eastmoney_a_frame()
+        if overlay is not None:
+            frame = _overlay(frame, overlay)
+            if "成交额" in frame.columns:
+                source = "eastmoney"
+                pre_enriched = True
+        if "成交额" not in frame.columns:
+            try:
+                spot = _sina_a_frame()
+            except Exception as exc:  # noqa: BLE001 - 成交额排序源挂了退腾讯
+                logger.warning("A 股成交额排序源不可用（%s），改用腾讯批量补齐", exc)
+            else:
+                frame = _overlay(frame, spot)
+            if "成交额" not in frame.columns:
+                frame = _fill_valuation(frame, "A")
+                source = "tencent"
+                pre_enriched = True
     frame = (
         frame.sort_values("成交额", ascending=False)
         .head(FUNNEL_LIMIT)
         .reset_index(drop=True)
     )
-    if source == "eastmoney":
-        enriched = frame  # 已经是完整表，别再打一次东财
+    if pre_enriched:
+        enriched = frame
     else:
         enriched, source = _enrich_valuation(frame)
     # 东财不可用时这两列没有来源，显式补默认值，别让漏斗把 NaN 当 0 用而不自知

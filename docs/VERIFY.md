@@ -37,6 +37,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 需要空数据库时直接用新的 `mktemp -d`，不要复制真实库。
 - 停止服务用 `Ctrl+C`；验证完删掉 `$VERIFY_DIR` 即可。
 - 验证模型配置 / 连通测试时，另起一个本机假网关（例如 `/v1/models` 返回模型列表、`/v1/chat/completions` 返回 `choices`），在界面「模型服务」选「自定义」填 `http://127.0.0.1:<端口>/v1` 与假 Key；不要填真实服务商 Key。
+- 改了行情数据源 / 标的池同步时：在隔离实例里真实调用一次 `POST /api/securities/universe/sync` 与 `GET /api/datasource/health?live=1`（只连临时库）；试坏用一次性脚本 monkeypatch 交易所主源抛错，确认能退回新浪备源或旧数据不被标记退市、整轮同步不被单项拖垮。
 
 ## 3. 在浏览器里试坏它
 
@@ -67,17 +68,19 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - HTTP 接口 / 权限 / 账号 → `tests/test_auth.py`、`tests/test_assistant*.py`、`tests/test_*_api.py`、`tests/test_security_headers.py` 等。
 - 前端改动 → 跑 §1 的 lint + build，并按 §3 做真实浏览器走查（仓库没有前端单测 / E2E 脚本）。
 - 模型配置 / 按功能选模型 / 连通测试 → `tests/test_connections.py`、`tests/test_settings.py`、`tests/test_plans.py`、`tests/test_agent_streaming.py`、`tests/test_evaluation.py`。
+- 行情数据源 / 代码表同步 / 数据源体检 → `tests/test_market_sources.py`、`tests/test_universe.py`、`tests/test_datasource_health.py`、`tests/test_akshare_gate.py`。
 
 按 dev-flow，1–15 分钟的全量测试值得建「按改动挑测试」机制（能预告跑哪几条、跑完报条数、0 条报错退出）；当前只有手动按模块挑，尚未建带自检的映射。
 
-## 6. 实测基线（2026-12-27，commit `8545de4`）
+## 6. 实测基线（2026-12-27，A 股代码表数据源改造）
 
 - 环境（一次性）：`python3 -m venv .venv`；后端依赖 `pip install -e '.[dev]'`（本机首次因 PyPI 连接重置失败，重试或 `uv pip install --python .venv/bin/python -e '.[dev]'` 均成功）；前端依赖 `(cd frontend && corepack pnpm install --frozen-lockfile)`（实测 5.3 秒，pnpm 10.18.3）。
 - `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
-- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`995 passed in 320.77s (0:05:20)`。
-- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0（有 chunk >500 kB 的 Vite 提示，不阻断）。
-- 全量门禁合计约 333 秒（5 分 33 秒），三个退出码全 0。
-- 全量耗时记录：2026-12-27，commit `8545de4`，995 passed，约 333 秒；上次同日在 `5b289ce` 为 350.6 秒，未涨。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1004 passed in 323.98s (0:05:23)`。
+- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：本次未改前端，未重跑（历史基线 6.98 秒，退出码 0）。
+- 后端门禁 ruff + pytest 合计约 327 秒（5 分 27 秒），两个退出码全 0；本次只改后端，前端 lint/build 未跑。
+- 全量耗时记录：2026-12-27，A 股代码表数据源改造，1004 passed，约 327 秒；上次同日在 `c5e9772 / 8545de4` 为 333 秒，未涨。
 - §2 隔离实例冒烟：约 2.3 秒就绪；`/api/health` 200（`status: ok`）；`/` 200（标题 `stock-person-agent`）；`/healthz` 返回 `ok dev`。
-- 试坏示例：临时探针验证 `tests/conftest.py` 的外网闸门，`1 passed in 0.16s`（探针已删除，不入库）。
-- 没跑：§3 浏览器试坏（本次不是界面改动）；真实外部数据源 / 模型 / 飞书通知；真实部署。
+- A 股代码表数据源改造实测（隔离临时库）：`POST /api/securities/universe/sync` 200，total 10231（A 股 5585、ETF 1762、B 股 77、港股 2807）；`GET /api/datasource/health?live=1` 200，`status: ok`（交易所主源 5585 只通过，东财两个加速源不可用不影响出数）；真实 Chromium 1440 截图看设置页「行情数据源」卡为「全部正常」（临时截图不入库）。
+- 试坏示例：临时探针验证 `tests/conftest.py` 的外网闸门，`1 passed in 0.16s`（探针已删除，不入库）；本次另用一次性脚本模拟交易所主源 + 新浪备源都失败（旧标的全部保持启用、deactivated 0）以及 ETF / B 股 / A 股单项抛异常（整轮同步继续、失败组旧数据保留）。
+- 没跑：§3 全站 / 手机浏览器走查（本次不是界面改动，只验了设置页数据源卡）；模型 / 飞书通知真实调用；真实部署（未 push、未合并、未上线）。
