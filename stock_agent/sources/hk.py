@@ -27,6 +27,9 @@ SINA_HK_URL = (
     "Market_Center.getHKStockData"
 )
 EM_HK_INDICATOR_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+# 用非 MAX 的全历史指标表：MAX 的 REPORT_DATE 对非 12 月财年公司会错位
+# （00016 实际 2026-06-30 却显示 2026-12-31，00018 实际 2026-09-30 却显示 2027-06-30）。
+EM_HK_INDICATOR_REPORT = "RPT_HKF10_FN_MAININDICATOR"
 EM_HK_COLUMNS = (
     "SECURITY_CODE,SECURITY_NAME_ABBR,REPORT_DATE,BASIC_EPS,BPS,DIVIDEND_TTM,DIVI_RATIO,"
     "PER_NETCASH_OPERATE,DIVIDEND_RATE,TOTAL_MARKET_CAP,HKSK_MARKET_CAP,OPERATE_INCOME,"
@@ -146,7 +149,7 @@ def hk_indicator(code: str) -> dict[str, Any] | None:
         response = session.get(
             EM_HK_INDICATOR_URL,
             params={
-                "reportName": "RPT_CUSTOM_HKF10_FN_MAININDICATORMAX",
+                "reportName": EM_HK_INDICATOR_REPORT,
                 "columns": EM_HK_COLUMNS,
                 "quoteColumns": "",
                 "filter": f'(SECUCODE="{code}.HK")',

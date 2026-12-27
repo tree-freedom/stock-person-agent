@@ -65,3 +65,54 @@ def test_hk_indicators_skips_the_ones_that_fail(monkeypatch: pytest.MonkeyPatch)
     result = hk.hk_indicators(["00700", "00883", "09988"])
 
     assert set(result) == {"00700", "09988"}
+
+
+@pytest.mark.parametrize(
+    ("code", "report_date", "expected"),
+    [
+        ("00016", "2026-06-30 00:00:00", "2026-06-30 00:00:00"),
+        ("00018", "2026-09-30 00:00:00", "2026-09-30 00:00:00"),
+    ],
+)
+def test_hk_indicator_uses_main_indicator_and_returns_latest_report_date(
+    monkeypatch: pytest.MonkeyPatch, code: str, report_date: str, expected: str
+) -> None:
+    """核心指标走非 MAX 接口：MAX 的 REPORT_DATE 对非 12 月财年公司会错位。"""
+    calls: list[dict[str, str]] = []
+
+    class FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "result": {
+                    "data": [
+                        {
+                            "SECURITY_CODE": code,
+                            "REPORT_DATE": report_date,
+                            "PB_TTM": 0.5,
+                            "TOTAL_MARKET_CAP": 100.0,
+                        }
+                    ]
+                }
+            }
+
+    class FakeSession:
+        def get(self, url: str, **kwargs) -> FakeResponse:
+            assert url == hk.EM_HK_INDICATOR_URL
+            calls.append(dict(kwargs["params"]))
+            return FakeResponse()
+
+    monkeypatch.setattr(hk, "_session", lambda: FakeSession())
+
+    result = hk.hk_indicator(code)
+
+    assert result is not None
+    assert result["report_date"] == expected
+    assert result["pb"] == pytest.approx(0.5)
+    assert len(calls) == 1
+    assert calls[0]["reportName"] == "RPT_HKF10_FN_MAININDICATOR"
+    assert calls[0]["filter"] == f'(SECUCODE="{code}.HK")'
+    assert calls[0]["sortColumns"] == "REPORT_DATE"
+    assert calls[0]["sortTypes"] == "-1"
