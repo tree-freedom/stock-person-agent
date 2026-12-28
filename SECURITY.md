@@ -10,7 +10,8 @@
 
 - 公网暴露必须开启应用内账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`；兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`），并通过反向代理开启 HTTPS。默认 `AUTH_ENABLED=false` 只适合本机自用（请求归到本地主人工作区）。
 - 同实例内多账号按 `user_id` 严格隔离：46 张个人表都由统一作用域会话强制按当前登录账号过滤与写入，没有作用域直接报错（fail-closed）；角色只有 `owner`（唯一主人）、`user`、`test`。不开放注册，只由主人通过登录后的「账号」管理页（`/admin/users`）或命令行 `python -m stock_agent.accounts` 建号、停用 / 启用、改角色与重置密码；主人账号不能被停用或改角色；旧 guest 账号已停用并清会话（保留记录），不出现在管理列表。密码只保存 scrypt 哈希，管理页与接口都不回显密码；停用或重置密码会立即删除该账号全部会话。主人也看不到其他账号的业务数据。
-- 系统设置与运维接口仅主人可用：`/api/admin/users*`、`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync` 与 `/api/datasource/health?live=1` 在开启登录后仅 `owner` 可调用，未登录返回 401、普通账号与测试账号返回 403；前端对非主人隐藏这些入口。Gatus 用的 `GET /api/datasource/health`（不带 `live`）保持公开。
+- 系统设置与运维接口仅主人可用：`/api/admin/users*`、`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`POST /api/trigger-poll`、`POST /api/notify-dispatch`、`POST /api/monitor`、`POST /api/signals/scan`、`POST /api/sentinel/scan` 与 `/api/datasource/health?live=1` 在开启登录后仅 `owner` 可调用，未登录返回 401、普通账号与测试账号返回 403；前端对非主人隐藏这些入口与哨兵页的「扫描一次」按钮。非主人改自己的口径会保存，但不会触发主人工作区的全市场重扫（`request_rescan` 在非主人请求下直接返回未启动）。Gatus 用的 `GET /api/datasource/health`（不带 `live`）保持公开。
+- 非主人账号关闭外发通知：普通账号与测试账号的请求不会组装或发送飞书 / 企业微信群机器人 / 通用 Webhook 通知（`notifier` 在渠道组装与发送处按当前请求角色二次拦截，非主人返回未发送）；后台公告监控、信号扫描、价格轮询、通知分发、判断点复核与周报都只绑定主人作用域，只消费主人的事件与数据。所有会发外发通知的手动触发入口仅主人可调用。
 - `.env`、`data/`、`feishu_credentials.json`、评测产物都不要提交到 Git；模板见 `.env.example`。
 - 通知里的链接由 `APP_BASE_URL` 生成，公网部署请使用 HTTPS。
 - 模型与数据源凭据只放环境变量、连接中心或外部密钥服务，不要写进代码、测试或 issue；连接中心的模型档案（含 API Key）保存在 `data/connections.json`（`0600`），界面与 `/api/settings` 都不回显 Key。
@@ -41,7 +42,8 @@
 | 威胁 | 现有防线 |
 | --- | --- |
 | 未授权访问 | 公网必须开登录 + HTTPS；登录接口同 IP 失败限流（5 次 / 5 分钟，超限 429）；反向代理后所有请求可能同源，需在代理层再限流 |
-| 越权访问系统设置 / 管理入口 | 账号管理接口与系统设置 / 运维接口统一由 `require_owner` 校验（未登录 401、非 owner 403）；前端对非主人隐藏账号入口、系统设置与内核操作；停用账号或重置密码立即清掉其全部登录会话 |
+| 越权访问系统设置 / 管理入口 | 账号管理接口、系统设置 / 运维 / 扫描 / 通知触发接口统一由 `require_owner` 校验（未登录 401、非 owner 403）；非主人改个人口径不触发全局重扫；前端对非主人隐藏账号入口、系统设置、内核操作与扫描按钮；停用账号或重置密码立即清掉其全部登录会话 |
+| 非主人账号外发通知 | 通知层按当前请求角色二次拦截：普通账号与测试账号不组装、不发送飞书 / 企微 / Webhook；后台通知、监控、信号、轮询与周报流水线只绑定主人作用域，只消费主人数据与事件；管理 / 触发入口仅主人可调用 |
 | 凭据泄露 | `.env` / `data/` 不入库；凭据文件权限 `0600`；多条模型档案与通知密钥只在接口返回「是否已设置」，不回显明文；模型错误信息脱敏后回显；日志不打印密钥 |
 | 服务端请求伪造（SSRF）/ 出站滥用 | 连接中心「测试」会请求用户填的 URL（Webhook 消息或模型网关最小对话探活），只应开放给可信管理员；公网部署时限制容器 / 主机的出站范围与内网地址（不做代码层拦截是当前取舍） |
 | 外部内容与模型输出 | 公告、网页与模型输出都按不可信内容处理；研究结论只是辅助，必须能回到原文核对 |

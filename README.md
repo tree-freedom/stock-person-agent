@@ -171,7 +171,8 @@ python app.py
 - 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录；个人数据归到本地主人工作区（`auth_users` 里 role=owner 的账号，默认 id=1）。
 - 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时仅在账号不存在时创建主人账号（role=owner），不会重置已有账号的密码、角色或停用状态。旧访客账号（guest）在迁移时统一停用并清掉其登录会话（保留账号记录）。登录后通过 `POST /api/auth/logout` 退出。
 - 多账号隔离：自选、交易、持仓、记忆文档、研究判断、助理会话与个人权限等 46 张个人表都按 `user_id` 隔离，每个账号只能读写自己的数据（主人也一样看不到别的账号业务数据）；证券主数据、行情估值与全局模型 / 内核配置等全局表共享。角色分为 `owner`（唯一主人）、`user`、`test` 三种。不开放注册：主人登录后可从左侧导航「账号」（`/admin/users`）建号、停用 / 启用、改角色与重置密码，或用下面的命令行；主人账号不能停用或改角色，旧 `guest` 不出现在管理列表。密码只保存 scrypt 哈希，管理页与接口都不回显密码；停用或重置密码会立即清掉该账号全部登录会话。助理的长期授权与个人 digest 从 `app_settings` 迁到 `user_settings`，按账号各存一份；个人后台定时任务按主人作用域运行。
-- 角色权限：系统设置与运维接口（`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`/api/datasource/health?live=1`）及 `/api/admin/users*` 仅主人可调用，普通账号与测试账号返回 403；前端对非主人隐藏「账号」入口、设置页的研究模型 / 系统区、模型未配置提示条与活动页的内核操作。非主人设置页只保留个人记忆与退出登录。数据源体检 `GET /api/datasource/health` 不带 `live` 时仍公开给探针。
+- 角色权限：系统设置与运维接口（`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`POST /api/trigger-poll`、`POST /api/notify-dispatch`、`POST /api/monitor`、`POST /api/signals/scan`、`POST /api/sentinel/scan`、`/api/datasource/health?live=1`）及 `/api/admin/users*` 仅主人可调用，普通账号与测试账号返回 403；前端对非主人隐藏「账号」入口、设置页的研究模型 / 系统区、模型未配置提示条与活动页的内核操作。非主人设置页只保留个人记忆与退出登录。非主人改自己的口径会照常保存，但不会启动主人工作区的全市场重扫。数据源体检 `GET /api/datasource/health` 不带 `live` 时仍公开给探针。
+- 外发通知：普通账号与测试账号（所有非主人账号）关闭外发通知——飞书、企业微信群机器人与通用 Webhook 只对主人账号生效；通知层在请求级按角色二次校验，非主人请求不会组装或发送任何外发渠道，后台通知 / 信号 / 周报流水线只处理主人工作区的数据与事件。测试账号仍可使用站内功能（自选、提醒列表、研究、助理与个人记忆），但不会触发对外推送。
 - 账号管理命令行（在应用环境里执行，默认连接 `DATABASE_URL`）：
 
   ```bash

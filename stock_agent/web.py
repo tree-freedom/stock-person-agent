@@ -1241,9 +1241,9 @@ def signal_pending(db: DbSession):
     return {"items": pending_signals(db), "watching": watching_summary(db)}
 
 
-@app.post("/api/signals/scan")
+@app.post("/api/signals/scan", dependencies=[Depends(auth.require_owner)])
 def signal_scan():
-    """手动扫一次信号：算出穿过我这条线的票，写库并推一条飞书。"""
+    """手动扫一次信号：算出穿过我这条线的票，写库并推一条飞书（仅主人触发）。"""
     return {"detail": scan_valuation_signals(settings)}
 
 
@@ -1287,8 +1287,9 @@ def security_peers_view(security_id: int, db: DbSession):
     return security_peers(db, _security_or_404(db, security_id))
 
 
-@app.post("/api/monitor")
+@app.post("/api/monitor", dependencies=[Depends(auth.require_owner)])
 def trigger_monitor(tasks: BackgroundTasks):
+    """手动触发公告监控（会发外发通知的全局流水线，仅主人）。"""
     tasks.add_task(monitor_all, settings)
     return {"ok": True, "message": "监控任务已开始"}
 
@@ -1677,9 +1678,9 @@ def criterion_update(criterion_id: int, payload: CriterionUpdate, db: DbSession)
     return {**updated, "rescan": rescan}
 
 
-@app.post("/api/sentinel/scan")
+@app.post("/api/sentinel/scan", dependencies=[Depends(auth.require_owner)])
 def sentinel_scan(db: DbSession, market: str = "A", limit: int = 50):
-    """手动重扫：和改完口径后的重扫走同一条路，同一时刻只跑一个。"""
+    """手动重扫全市场口径（全局任务，仅主人）；和改完口径后的重扫走同一条路。"""
     result = request_rescan((market,), limit=limit)
     return {
         "ok": True,
@@ -2759,14 +2760,16 @@ def wake_agent_kernel(db: DbSession):
     return kernel.overview(db)
 
 
-@app.post("/api/trigger-poll")
+@app.post("/api/trigger-poll", dependencies=[Depends(auth.require_owner)])
 def trigger_poll(tasks: BackgroundTasks):
+    """手动触发价格轮询（全局流水线，仅主人）。"""
     tasks.add_task(poll_price_triggers, settings)
     return {"ok": True, "message": "价格轮询已开始"}
 
 
-@app.post("/api/notify-dispatch")
+@app.post("/api/notify-dispatch", dependencies=[Depends(auth.require_owner)])
 def notify_dispatch(tasks: BackgroundTasks):
+    """手动触发通知分发（会发外发通知，仅主人）。"""
     tasks.add_task(dispatch_notifications, settings)
     return {"ok": True, "message": "通知分发已开始"}
 

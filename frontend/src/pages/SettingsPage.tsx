@@ -69,7 +69,7 @@ export default function SettingsPage() {
       </div>
       {!owner ? (
         <p className="settings-role-note">
-          当前是{roleLabel}：研究模型与系统设置由主人管理，这里只保留你的个人记忆。
+          当前是{roleLabel}：研究模型与系统设置由主人管理，这里只保留你的个人记忆；本账号不会发送飞书 / Webhook 等外部通知。
         </p>
       ) : null}
       <div className={'settings-grid' + (owner ? '' : ' settings-grid--single')}>

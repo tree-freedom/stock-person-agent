@@ -91,6 +91,18 @@ def auth_enabled() -> bool:
     return bool(get_settings().auth_enabled)
 
 
+def owner_or_background() -> bool:
+    """当前动作是否按主人执行：未开启登录、后台任务（无请求上下文）或主人请求。
+
+    外发通知与全局运维 / 重扫动作都经过这道闸门：普通账号与测试账号登录后
+    返回 False，不能触发对外推送或全市场扫描。
+    """
+    if not auth_enabled():
+        return True
+    ctx = current_user()
+    return ctx is None or ctx.role == "owner"
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 

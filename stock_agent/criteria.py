@@ -23,7 +23,7 @@ import pandas as pd
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from stock_agent import style
+from stock_agent import auth, style
 from stock_agent.brief import brief_map, refresh_briefs
 from stock_agent.database import (
     Criterion,
@@ -801,7 +801,11 @@ def request_rescan(
     """改完口径后重扫今天的候选：后台跑，不占着这次请求。
 
     scan_date 在请求这一刻就定下来：扫描要跑几分钟，跨过零点也不会把结果写到「昨天」。
+    全局扫描只允许主人请求触发；普通账号与测试账号改自己的口径照常保存，
+    但不会启动主人工作区的全市场重扫。
     """
+    if not auth.owner_or_background():
+        return {"started": False, "queued": False}
     job: _ScanJob = (tuple(markets), limit, scan_date or _today())
     with _scan_lock:
         if _scan_state["running"]:

@@ -4,6 +4,7 @@ import { Button, Empty, Grid, Input, Modal, Pagination, Segmented, Select, Skele
 import type { TableProps } from 'antd'
 import { CloseOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import { isOwner, useAuth } from '../auth'
 import { dateTime, pct, signedPct } from '../format'
 import { pnlClass } from '../trainingShared'
 import type {
@@ -198,6 +199,8 @@ function poolItemToCard(row: ScreenerFilterItem, market: 'A' | 'HK'): SentinelCa
  */
 export default function SentinelTodayPage() {
   const navigate = useNavigate()
+  const { me } = useAuth()
+  const owner = isOwner(me)
   // 从「今天」的「去筛股」进来直接落在自己筛这一路
   const [search] = useSearchParams()
   const fromFilter = search.get('mode') === 'filter'
@@ -364,7 +367,7 @@ export default function SentinelTodayPage() {
    * 跑完不用自己刷新——上面那条轮询看到 running 变 false 会自己 load。
    */
   const startScan = useCallback(async () => {
-    if (scanStarting) return
+    if (!owner || scanStarting) return
     setScanStarting(true)
     try {
       await api.sentinelScan('A')
@@ -375,7 +378,7 @@ export default function SentinelTodayPage() {
     } finally {
       setScanStarting(false)
     }
-  }, [scanStarting])
+  }, [owner, scanStarting])
 
   /** 自己筛：先拿这个市场能用的指标和默认排序。 */
   useEffect(() => {
@@ -1445,9 +1448,15 @@ export default function SentinelTodayPage() {
       ) : mode === 'filter' && (poolLoading || poolBusy) ? null : (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={mode === 'filter' ? '没筛出符合条件的票' : '今天还没有扫描结果'}
+          description={
+            mode === 'filter'
+              ? '没筛出符合条件的票'
+              : owner
+                ? '今天还没有扫描结果'
+                : '今天还没有扫描结果（由主人运行扫描）'
+          }
         >
-          {mode === 'agent' ? (
+          {mode === 'agent' && owner ? (
             <Button
               type="primary"
               loading={scanStarting}
