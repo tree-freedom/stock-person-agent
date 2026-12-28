@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -597,6 +597,55 @@ def _fake_hk_fundamentals() -> dict[str, dict[str, object]]:
             "ocf_per_share": 2.1, "dividend_per_share": 0.9,
         },
     }
+
+
+def test_sync_hk_fundamentals_keeps_stale_store_when_refresh_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """上游刷新失败时保留库里旧指标，别把全市场基本面清空成 0 只。"""
+    from stock_agent import database
+
+    stale_at = datetime.now(UTC) - timedelta(days=3)
+    old_payload = {"pe_ttm": 8.0, "dividend_yield_pct": 4.0}
+    new_payload = {"pe_ttm": 9.0, "dividend_yield_pct": 3.5}
+    added: list[object] = []
+
+    class _Row:
+        def __init__(self, code: str, payload: dict[str, float]) -> None:
+            self.code = code
+            self.payload = payload
+            self.updated_at = stale_at
+
+    class _Query:
+        def all(self) -> list[_Row]:
+            return [_Row("00005", old_payload), _Row("00700", old_payload)]
+
+    class _Session:
+        def query(self, _model: object) -> _Query:
+            return _Query()
+
+        def get(self, _model: object, _code: str) -> None:
+            return None
+
+        def add(self, row: object) -> None:
+            added.append(row)
+
+        def commit(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(database, "SessionLocal", _Session)
+    monkeypatch.setattr(
+        screener.hk, "hk_indicators", lambda codes, progress=None: {"00005": new_payload}
+    )
+
+    result = screener._sync_hk_fundamentals(["00005", "00700"])
+
+    assert result["00005"] == new_payload
+    assert result["00700"] == old_payload
+    assert [getattr(row, "code", None) for row in added] == ["00005"]
 
 
 def test_hk_catalog_is_exactly_what_the_sources_give() -> None:

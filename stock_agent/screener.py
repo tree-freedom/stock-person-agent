@@ -703,6 +703,14 @@ def _sync_hk_fundamentals(codes: list[str]) -> dict[str, dict[str, Any]]:
     finally:
         session.close()
     fresh.update(fetched)
+    # 上游偶尔整批取不到（改字段/限流/断网）：保留库里上次的指标，
+    # 宁可显示稍旧数据，也别把全市场基本面清空成 0 只。
+    for code in stale:
+        if code in fresh:
+            continue
+        payload, _ = stored.get(code, ({}, None))
+        if payload:
+            fresh[code] = payload
     return fresh
 
 
