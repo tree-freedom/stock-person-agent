@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 # 财报数据一天只变一次，同一轮研究里别重复拉
 CACHE_TTL_SECONDS = 6 * 3600
+# 财报口径变了就加一版：旧缓存里的 USD/SGD 金额可能是重复换算的错数，读到时直接作废
+CACHE_SCHEMA_VERSION = 2
 # 整份财报的取数预算（秒）。akshare 没有超时，东财卡住就会把研究挂死，
 # 超时后放弃这份财务数据，研报照常出。
 FETCH_BUDGET_SECONDS = 150
@@ -73,11 +75,25 @@ _CURRENCY_ALIASES = {
     "美元": "USD",
     "欧元": "EUR",
     "日元": "JPY",
+    "新加坡元": "SGD",
+    "马来西亚林吉特": "MYR",
+    "加拿大元": "CAD",
+    "澳门元": "MOP",
+    "澳大利亚元": "AUD",
+    "泰国铢": "THB",
+    "英镑": "GBP",
     "CNY": "CNY",
     "HKD": "HKD",
     "USD": "USD",
     "EUR": "EUR",
     "JPY": "JPY",
+    "SGD": "SGD",
+    "MYR": "MYR",
+    "CAD": "CAD",
+    "MOP": "MOP",
+    "AUD": "AUD",
+    "THB": "THB",
+    "GBP": "GBP",
 }
 _CURRENCY_NAMES = {
     "CNY": "人民币",
@@ -85,6 +101,13 @@ _CURRENCY_NAMES = {
     "USD": "美元",
     "EUR": "欧元",
     "JPY": "日元",
+    "SGD": "新加坡元",
+    "MYR": "马来西亚林吉特",
+    "CAD": "加拿大元",
+    "MOP": "澳门元",
+    "AUD": "澳大利亚元",
+    "THB": "泰铢",
+    "GBP": "英镑",
 }
 
 # 东财港股报告期类型码
@@ -300,6 +323,11 @@ def _currency(value: Any, default: str = "CNY") -> str:
     if not text:
         return default
     return _CURRENCY_ALIASES.get(text, default)
+
+
+def _hk_amount_currency(reporting_currency: str) -> str:
+    """东财港股金额的列示币种：人民币报表保留 CNY，其他币种都已折算为港元。"""
+    return "CNY" if reporting_currency == "CNY" else "HKD"
 
 
 def _first(row: pd.Series, *names: str) -> Any:
@@ -667,7 +695,13 @@ def _hk_indicator_rows_all(code: str) -> tuple[list[dict[str, Any]], str]:
                 if not isinstance(raw, dict):
                     continue
                 day = _text(raw.get("REPORT_DATE"))[:10]
-                item = _hk_indicator_item(raw, currencies.get(day, ""))
+                currency = currencies.get(day, "")
+                if not currency:
+                    # 最新期常不在报表列表里：回退到该日期之前最近一期的原始币种
+                    earlier = [known for known in currencies if known < day]
+                    if earlier:
+                        currency = currencies[max(earlier)]
+                item = _hk_indicator_item(raw, currency)
                 if item is not None:
                     rows[item["report_date"]] = item
             total_raw = result.get("count") if isinstance(result, dict) else None
@@ -738,10 +772,15 @@ def _derive_shares(period: dict[str, Any]) -> float | None:
 
 
 def _to_trading_period(
-    period: dict[str, Any], trading_currency: str, rates: dict[str, float]
+    period: dict[str, Any],
+    trading_currency: str,
+    rates: dict[str, float],
+    *,
+    hk_amounts: bool = False,
 ) -> dict[str, Any]:
     """把一个报告期的金额换算成交易币种。"""
-    source = period.get("currency") or "CNY"
+    reporting_currency = period.get("currency") or "CNY"
+    source = _hk_amount_currency(reporting_currency) if hk_amounts else reporting_currency
     converted = dict(period)
     for key in ("revenue", "gross_profit", "net_profit_parent", "net_profit_parent_deducted"):
         converted[key] = _convert(period.get(key), source, trading_currency, rates)
@@ -752,21 +791,27 @@ def _to_trading_period(
     converted["ocf_per_share"] = _convert(
         period.get("ocf_per_share"), source, trading_currency, rates
     )
-    converted["reporting_currency"] = source
+    converted["reporting_currency"] = reporting_currency
     converted["currency"] = trading_currency
     converted["implied_shares"] = _derive_shares(period)
     return converted
 
 
 def _to_trading_money(
-    block: dict[str, Any], source: str, trading_currency: str, rates: dict[str, float]
+    block: dict[str, Any],
+    reporting_currency: str,
+    trading_currency: str,
+    rates: dict[str, float],
+    *,
+    hk_amounts: bool = False,
 ) -> dict[str, Any]:
+    source = _hk_amount_currency(reporting_currency) if hk_amounts else reporting_currency
     converted = dict(block)
     for key in list(block):
         if key in ("report_date", "currency", "reporting_currency", "net_debt_to_equity_pct"):
             continue
         converted[key] = _convert(block[key], source, trading_currency, rates)
-    converted["reporting_currency"] = source
+    converted["reporting_currency"] = reporting_currency
     converted["currency"] = trading_currency
     return converted
 
@@ -844,15 +889,23 @@ def _hk_financials(code: str, trading_currency: str, rates: dict[str, float]) ->
     if ocf is not None and cash_flow.get("capex") is not None:
         cash_flow["free_cash_flow"] = ocf - cash_flow["capex"]
 
-    converted_periods = [_to_trading_period(item, trading_currency, rates) for item in periods]
+    converted_periods = [
+        _to_trading_period(item, trading_currency, rates, hk_amounts=True) for item in periods
+    ]
     annual = [item for item in converted_periods if item["period"] == "年报"][:6]
     latest = converted_periods[0] if converted_periods else None
     return {
         "annual": annual,
         "latest_period": latest,
-        "balance_sheet": _to_trading_money(balance, reporting_currency, trading_currency, rates),
-        "cash_flow": _to_trading_money(cash_flow, reporting_currency, trading_currency, rates),
-        "income_latest": _to_trading_money(income, reporting_currency, trading_currency, rates),
+        "balance_sheet": _to_trading_money(
+            balance, reporting_currency, trading_currency, rates, hk_amounts=True
+        ),
+        "cash_flow": _to_trading_money(
+            cash_flow, reporting_currency, trading_currency, rates, hk_amounts=True
+        ),
+        "income_latest": _to_trading_money(
+            income, reporting_currency, trading_currency, rates, hk_amounts=True
+        ),
         "profile": "bank_like" if bank_like else "corporate",
         "warnings": warnings,
     }
@@ -1347,13 +1400,14 @@ def _hk_statement_rows(
         value = _float(row.get("金额"))
         if value is not None and (name, day) not in lookup:
             lookup[(name, day)] = value
+    amount_currency = _hk_amount_currency(reporting_currency)
     rows: list[dict[str, Any]] = []
     for name in order:
         values = [lookup.get((name, day)) for day in dates]
         if all(value is None for value in values):
             continue
         converted = [
-            _convert(value, reporting_currency, trading_currency, rates) for value in values
+            _convert(value, amount_currency, trading_currency, rates) for value in values
         ]
         rows.append(
             {
@@ -1412,13 +1466,16 @@ def _hk_detail(code: str, trading_currency: str) -> dict[str, Any]:
     if not rows:
         raise RuntimeError("东财港股指标表为空")
     reporting_currency = rows[0].get("currency") or "CNY"
+    amount_currency = _hk_amount_currency(reporting_currency)
     rates = _load_fx().get("rates") or {}
     warnings: list[str] = [indicator_warning] if indicator_warning else []
-    if reporting_currency != trading_currency and not (
-        rates.get(reporting_currency) and rates.get(trading_currency)
+    if amount_currency != trading_currency and not (
+        rates.get(amount_currency) and rates.get(trading_currency)
     ):
         warnings.append("汇率中间价取不到，报表金额未换算")
-    converted = [_to_trading_period(row, trading_currency, rates) for row in rows]
+    converted = [
+        _to_trading_period(row, trading_currency, rates, hk_amounts=True) for row in rows
+    ]
     frames, statement_warnings = _hk_statement_frames(code)
     warnings.extend(statement_warnings)
     views: dict[str, Any] = {}
@@ -1561,8 +1618,13 @@ def _fetch_core(candidate: SecurityCandidate) -> dict[str, Any]:
     if not reporting_currency:
         # 报表币种都拿不到，就没法确认要不要换算，不能赌一把
         raise RuntimeError("拿不到报表币种，无法确认汇率换算口径")
-    if reporting_currency != trading_currency and not (
-        rates.get(reporting_currency) and rates.get(trading_currency)
+    amount_currency = (
+        _hk_amount_currency(reporting_currency)
+        if candidate.market == "HK"
+        else reporting_currency
+    )
+    if amount_currency != trading_currency and not (
+        rates.get(amount_currency) and rates.get(trading_currency)
     ):
         # 只有真的要换算、却换不了时才拦下来。_convert 本身在缺汇率时返回
         # None（宁可空着也不给错数），但整份财报因此没有意义，不如说清楚。
@@ -1573,7 +1635,7 @@ def _fetch_core(candidate: SecurityCandidate) -> dict[str, Any]:
     fx_warnings: list[str] = []
     if fx["error"]:
         fx_warnings.append(
-            f"汇率中间价取不到（{fx['error']}），本次报表币种与交易币种一致，未做汇率换算。"
+            f"汇率中间价取不到（{fx['error']}），本次报表金额与交易币种一致，未做汇率换算。"
         )
     if fx["stale_note"]:
         fx_warnings.append(fx["stale_note"])
@@ -1604,24 +1666,38 @@ def _compose(
     trading_currency = core.get("trading_currency", "CNY")
     reporting_currency = core.get("reporting_currency", "CNY")
     rates = core.get("rates") or {}
-    if rates:
-        rate = rates.get(reporting_currency, 1.0) / rates.get(trading_currency, 1.0)
+    amount_currency = (
+        _hk_amount_currency(reporting_currency)
+        if trading_currency == "HKD"
+        else reporting_currency
+    )
+    trading_name = _CURRENCY_NAMES.get(trading_currency, trading_currency)
+    reporting_name = _CURRENCY_NAMES.get(reporting_currency, reporting_currency)
+    if amount_currency != trading_currency and rates:
+        rate = rates.get(amount_currency, 1.0) / rates.get(trading_currency, 1.0)
         note = (
-            f"以下金额与每股指标均已换算成交易币种 "
-            f"{_CURRENCY_NAMES.get(trading_currency, trading_currency)}"
-            f"（原始报表币种 "
-            f"{_CURRENCY_NAMES.get(reporting_currency, reporting_currency)}，"
-            f"1 {reporting_currency} = {round(rate, 6)} {trading_currency}，"
+            f"以下金额与每股指标均已换算成交易币种 {trading_name}"
+            f"（原始报表币种 {reporting_name}，"
+            f"1 {amount_currency} = {round(rate, 6)} {trading_currency}，"
             f"央行中间价 {core.get('fx_date', '')}）。"
             "PDF 原文里的金额是报表币种，与此处相差一个汇率倍数，属正常换算。"
         )
+    elif reporting_currency != trading_currency:
+        if amount_currency == trading_currency:
+            note = (
+                f"以下金额与每股指标均为交易币种 {trading_name}"
+                f"（原始报表币种 {reporting_name}，"
+                "东财港股非人民币报表金额已按港元列示，未按报表币种重复换算）。"
+            )
+        else:
+            note = (
+                f"以下金额与每股指标均为交易币种 {trading_name}"
+                f"（原始报表币种 {reporting_name}，本次未做汇率换算）。"
+            )
     else:
         note = (
-            f"以下金额与每股指标均为交易币种 "
-            f"{_CURRENCY_NAMES.get(trading_currency, trading_currency)}"
-            f"（原始报表币种 "
-            f"{_CURRENCY_NAMES.get(reporting_currency, reporting_currency)}，"
-            "本次未做汇率换算）。"
+            f"以下金额与每股指标均为交易币种 {trading_name}"
+            f"（原始报表币种 {reporting_name}，本次未做汇率换算）。"
         )
     if core.get("profile") == "bank_like":
         note += " " + BANK_PROFILE_NOTE
@@ -1671,6 +1747,7 @@ def _write_cache(candidate: SecurityCandidate, core: dict[str, Any]) -> None:
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         payload = {
+            "schema_version": CACHE_SCHEMA_VERSION,
             "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "core": core,
         }
@@ -1687,6 +1764,9 @@ def _read_cache(candidate: SecurityCandidate) -> tuple[dict[str, Any], str] | No
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+        if payload.get("schema_version") != CACHE_SCHEMA_VERSION:
+            logger.info("%s 财报缓存版本过旧，忽略旧口径缓存", candidate.symbol)
+            return None
         core = payload.get("core")
         if not isinstance(core, dict):
             return None
@@ -1717,7 +1797,7 @@ def fetch_financials(
     内存里只缓存财务本体（不含价格），每次都按当下的现价重新算 PE/PB/市值；
     缓存整个成品的话，6 小时内重跑研究会拿旧价算出的倍数冒充新数据。
     """
-    key = f"{candidate.market}:{candidate.code}"
+    key = f"{CACHE_SCHEMA_VERSION}:{candidate.market}:{candidate.code}"
     now = time.monotonic()
     core: dict[str, Any] | None = None
     stale_note = ""

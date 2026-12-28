@@ -689,6 +689,151 @@ class HKFundamental(Base):
     )
 
 
+class HKSecurityMeta(Base):
+    """港股代码的证券资料与公司资料（烟蒂股底座 B1）。
+
+    与 hk_fundamentals 分开：那张表是筛选面板的指标缓存，这张表是策略归组/
+    风险标记用的静态资料（类型、板块、上市日期、港股通、行业、审计师、主营、
+    分组）。行业同时对齐 security_industries（market=HK，东财一级）。
+    shares_issued 只是「当前快照」，东财历史指标的股本列是重复当前值，禁止拿来做
+    历史摊薄计算。sector_group: financial / property_dev / construction /
+    property_mgmt / other；sector_group_source: rule / manual。
+    """
+
+    __tablename__ = "hk_security_meta"
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    security_type: Mapped[str] = mapped_column(String(32), default="")
+    # 东财 BOARD 原值「创业板」统一成 GEM，其余保留原值
+    board: Mapped[str] = mapped_column(String(16), default="")
+    listing_date: Mapped[str] = mapped_column(String(10), default="")
+    connect: Mapped[bool] = mapped_column(Boolean, default=False)
+    industry_l1: Mapped[str] = mapped_column(String(64), default="")
+    auditor: Mapped[str] = mapped_column(String(160), default="")
+    main_business: Mapped[str] = mapped_column(Text, default="")
+    fiscal_year_end: Mapped[str] = mapped_column(String(16), default="")
+    sector_group: Mapped[str] = mapped_column(String(24), default="other")
+    sector_group_source: Mapped[str] = mapped_column(String(16), default="rule")
+    shares_issued: Mapped[float | None] = mapped_column(Float)
+    shares_asof: Mapped[str] = mapped_column(String(10), default="")
+    data_flags: Mapped[list] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(32), default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class HKBalanceSnapshot(Base):
+    """港股资产负债表快照（只存最新一期 + 最近年报）。
+
+    东财港股报表的金额：人民币报表保留 CNY，其他币种已折算为港元（见 B1c 核对）。
+    这里只有 CNY 报表按 fx_rate（HKD per CNY）换算，其余乘 1.0，统一以港元列示，
+    amount_currency 恒为 HKD。payload 保留原始科目金额（原币种）以便重算与对账。
+
+    派生口径与研究文档第 4 节一致：
+    - NCAV = 流动资产(004002999) − 总负债(004025999)
+    - 广义流动资产 = 现金等价物 + 短期存款 + 短期投资 + 流动公允价值金融资产
+      + 流动交易性金融资产 + 其他流动金融资产（不含受限现金）
+    - 狭义净现金 = 现金等价物 − 债务类合计；广义净现金 = 广义流动资产 − 债务类合计
+    - adj_ncav = 广义流动资产 + 0.7 × (应收 + 0.5 × 合同资产)
+      + 0.5 × 存货 + 0.3 × 发展中物业 − 总负债
+    """
+
+    __tablename__ = "hk_balance_snapshots"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    report_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    report_type: Mapped[str] = mapped_column(String(32), default="")
+    statement_currency: Mapped[str] = mapped_column(String(8), default="")
+    # exact / prior / fallback / none
+    currency_source: Mapped[str] = mapped_column(String(12), default="")
+    fx_rate: Mapped[float | None] = mapped_column(Float)
+    fx_date: Mapped[str] = mapped_column(String(10), default="")
+    amount_currency: Mapped[str] = mapped_column(String(8), default="HKD")
+
+    total_assets: Mapped[float | None] = mapped_column(Float)
+    total_liabilities: Mapped[float | None] = mapped_column(Float)
+    current_assets: Mapped[float | None] = mapped_column(Float)
+    current_liabilities: Mapped[float | None] = mapped_column(Float)
+    cash_eq: Mapped[float | None] = mapped_column(Float)
+    st_deposits: Mapped[float | None] = mapped_column(Float)
+    restricted_cash: Mapped[float | None] = mapped_column(Float)
+    st_investments: Mapped[float | None] = mapped_column(Float)
+    fv_fin_current: Mapped[float | None] = mapped_column(Float)
+    trading_fin_current: Mapped[float | None] = mapped_column(Float)
+    other_fin_current: Mapped[float | None] = mapped_column(Float)
+    inventory: Mapped[float | None] = mapped_column(Float)
+    dev_properties: Mapped[float | None] = mapped_column(Float)
+    receivables: Mapped[float | None] = mapped_column(Float)
+    prepayments: Mapped[float | None] = mapped_column(Float)
+    related_party_receivables: Mapped[float | None] = mapped_column(Float)
+    contract_assets: Mapped[float | None] = mapped_column(Float)
+    equity: Mapped[float | None] = mapped_column(Float)
+    minority_interest: Mapped[float | None] = mapped_column(Float)
+    total_debt_like: Mapped[float | None] = mapped_column(Float)
+    has_deposits: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    ncav: Mapped[float | None] = mapped_column(Float)
+    net_cash_strict: Mapped[float | None] = mapped_column(Float)
+    broad_liquid: Mapped[float] = mapped_column(Float, default=0.0)
+    net_cash_broad: Mapped[float | None] = mapped_column(Float)
+    adj_ncav: Mapped[float | None] = mapped_column(Float)
+    cash_to_ca: Mapped[float | None] = mapped_column(Float)
+    broad_liquid_to_ca: Mapped[float | None] = mapped_column(Float)
+    receivables_to_ca: Mapped[float | None] = mapped_column(Float)
+    inventory_property_to_ca: Mapped[float | None] = mapped_column(Float)
+    related_party_to_ca: Mapped[float | None] = mapped_column(Float)
+
+    payload: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class HKMarketSnapshot(Base):
+    """港股每日行情 + 市值 + 流动性 + 自算 PB 快照（烟蒂股底座 B1）。
+
+    主键 (code, trade_date)，保留最近 60 个交易日。市值统一用东财主要指标的
+    TOTAL_MARKET_CAP（market_cap_f10），并用 价格×已发行股本 做校验：
+    cap_ratio 在 0.9–1.1 为 ok，否则 fail，缺价/股本/市值为 missing。
+    pb_self = market_cap_f10 / equity（equity<=0 或缺失留空）；pb_f10 是东财
+    PB_TTM（非人民币报表会低估，只留作对照）。mc_to_ncav 只在两者都 > 0 时算。
+
+    adt20 是 20 日均成交额：本地快照满 20 个交易日就用本地 amount 均值；
+    不满（冷启动）则单独用腾讯前复权日线 close×volume 算，不混算；
+    两边都没有就留空。
+    """
+
+    __tablename__ = "hk_market_snapshots"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    trade_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    price: Mapped[float | None] = mapped_column(Float)
+    volume: Mapped[float | None] = mapped_column(Float)
+    amount: Mapped[float | None] = mapped_column(Float)
+    market_cap_f10: Mapped[float | None] = mapped_column(Float)
+    issued_shares: Mapped[float | None] = mapped_column(Float)
+    cap_ratio: Mapped[float | None] = mapped_column(Float)
+    market_cap_check: Mapped[str] = mapped_column(String(12), default="")
+    pb_self: Mapped[float | None] = mapped_column(Float)
+    pb_f10: Mapped[float | None] = mapped_column(Float)
+    mc_to_ncav: Mapped[float | None] = mapped_column(Float)
+    adt20: Mapped[float | None] = mapped_column(Float)
+    adt20_days: Mapped[int] = mapped_column(Integer, default=0)
+    adt20_as_of: Mapped[str] = mapped_column(String(10), default="")
+    adt20_source: Mapped[str] = mapped_column(String(12), default="")
+    report_date_used: Mapped[str] = mapped_column(String(10), default="")
+    stale_days: Mapped[int | None] = mapped_column(Integer)
+    is_fresh: Mapped[bool | None] = mapped_column(Boolean)
+    quality_flags: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class ScreenPreset(UserOwned, Base):
     """保存下来的一套筛选条件：条件、全部满足/任一满足、排序字段和升降序。
 

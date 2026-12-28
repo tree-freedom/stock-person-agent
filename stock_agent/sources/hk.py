@@ -27,6 +27,9 @@ SINA_HK_URL = (
     "Market_Center.getHKStockData"
 )
 EM_HK_INDICATOR_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+# 用非 MAX 的全历史指标表：MAX 的 REPORT_DATE 对非 12 月财年公司会错位
+# （00016 实际 2026-06-30 却显示 2026-12-31，00018 实际 2026-09-30 却显示 2027-06-30）。
+EM_HK_INDICATOR_REPORT = "RPT_HKF10_FN_MAININDICATOR"
 EM_HK_COLUMNS = (
     "SECURITY_CODE,SECURITY_NAME_ABBR,REPORT_DATE,BASIC_EPS,BPS,DIVIDEND_TTM,DIVI_RATIO,"
     "PER_NETCASH_OPERATE,DIVIDEND_RATE,TOTAL_MARKET_CAP,HKSK_MARKET_CAP,OPERATE_INCOME,"
@@ -91,6 +94,12 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     code = frame["symbol"].astype(str).str.strip().str.zfill(5)
     name = frame["name"].astype(str).str.strip()
     keep = ~code.str.startswith("8")
+    tick = (
+        frame["ticktime"].astype(str).str.strip()
+        if "ticktime" in frame.columns
+        else pd.Series([""] * len(frame), index=frame.index)
+    )
+    trade_date = pd.to_datetime(tick, errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
     return pd.DataFrame(
         {
             "code": code[keep],
@@ -99,6 +108,7 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
             "change_pct": pd.to_numeric(frame["changepercent"], errors="coerce")[keep],
             "volume": pd.to_numeric(frame["volume"], errors="coerce")[keep],
             "amount": pd.to_numeric(frame["amount"], errors="coerce")[keep],
+            "trade_date": trade_date[keep],
         }
     ).drop_duplicates("code").reset_index(drop=True)
 
@@ -146,7 +156,7 @@ def hk_indicator(code: str) -> dict[str, Any] | None:
         response = session.get(
             EM_HK_INDICATOR_URL,
             params={
-                "reportName": "RPT_CUSTOM_HKF10_FN_MAININDICATORMAX",
+                "reportName": EM_HK_INDICATOR_REPORT,
                 "columns": EM_HK_COLUMNS,
                 "quoteColumns": "",
                 "filter": f'(SECUCODE="{code}.HK")',

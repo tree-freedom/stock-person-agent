@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from stock_agent.config import get_settings
+from stock_agent import hk_fundamentals as hkf
+from stock_agent.config import Settings, get_settings
 from stock_agent.scheduler import build_scheduler
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -80,3 +82,46 @@ def test_no_auto_research_job_left():
     """自动深研已经删掉：调度器里不该再有研究流水线任务。"""
     scheduler = build_scheduler(get_settings())
     assert not [job for job in scheduler.get_jobs() if job.id.startswith("research_pipeline")]
+
+
+def test_hk_fundamentals_jobs_are_off_by_default():
+    """新数据底座默认关闭：开关没开时调度器里不注册这两个任务。"""
+    assert Settings().enable_hk_fundamentals_sync is False
+    settings = replace(get_settings(), enable_hk_fundamentals_sync=False)
+    ids = {job.id for job in build_scheduler(settings).get_jobs()}
+    assert "hk_meta_sync" not in ids
+    assert "hk_fundamentals_sync" not in ids
+
+
+def test_hk_fundamentals_jobs_follow_switch_and_shanghai_schedule():
+    """打开开关后注册 09:00 / 17:40 任务，按北京时间跑且不挤掉旧任务。"""
+    base_ids = {
+        job.id
+        for job in build_scheduler(
+            replace(get_settings(), enable_hk_fundamentals_sync=False)
+        ).get_jobs()
+    }
+    scheduler = build_scheduler(
+        replace(get_settings(), enable_hk_fundamentals_sync=True)
+    )
+    jobs = {job.id: job for job in scheduler.get_jobs()}
+    assert set(jobs) - base_ids == {"hk_meta_sync", "hk_fundamentals_sync"}
+    expected = {
+        "hk_meta_sync": ("09:00", hkf.run_hk_meta_sync_job),
+        "hk_fundamentals_sync": ("17:40", hkf.run_hk_fundamentals_sync_job),
+    }
+    start = datetime(2026, 12, 4, 0, 0, tzinfo=UTC)
+    for job_id, (clock, func) in expected.items():
+        job = jobs[job_id]
+        assert job.func is func
+        assert job.trigger.__class__.__name__ == "CronTrigger"
+        assert job.trigger.timezone == SHANGHAI
+        fire_at = job.trigger.get_next_fire_time(None, start)
+        assert fire_at.astimezone(SHANGHAI).strftime("%H:%M") == clock
+        assert job.coalesce is True
+        assert job.max_instances == 1
+        assert job.misfire_grace_time is not None
+        assert job.misfire_grace_time > 0
+    # 旧任务不受影响
+    for old_id in ("universe_sync", "hk_industry_sync", "valuation_refresh", "criteria_scan"):
+        assert old_id in jobs

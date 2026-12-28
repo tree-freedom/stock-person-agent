@@ -121,6 +121,9 @@ def _hk_rows() -> list[dict[str, str]] | None:
         code = raw.split(".")[0].zfill(5)
         if not code.isdigit() or len(code) != 5:
             continue
+        # 人民币柜台（8xxxx）与港元柜台是同一家公司，不进港股标的池
+        if code.startswith("8"):
+            continue
         name = _text(_first(row, "名称", "name", "中文名称"))
         if not name:
             continue

@@ -197,6 +197,22 @@ def test_hk_rows_accepts_official_english_names(monkeypatch: pytest.MonkeyPatch)
     assert {row["name"] for row in rows} == {"HSBC HOLDINGS", "TENCENT"}
 
 
+def test_hk_rows_drops_rmb_counter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """标的池再做一层防御过滤，人民币柜台 8xxxx 不进港股标的池。"""
+    frame = pd.DataFrame(
+        {
+            "代码": ["00700", "80700"],
+            "名称": ["腾讯控股", "腾讯控股-R"],
+        }
+    )
+    monkeypatch.setattr(universe, "fetch_hk_listing", lambda: frame)
+
+    rows = universe._hk_rows()
+
+    assert rows is not None
+    assert {row["symbol"] for row in rows} == {"00700.HK"}
+
+
 def test_sync_continues_when_hk_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     """港股组直接抛异常也只跳过该组，旧港股保留启用，A 股 / ETF / B 股照常刷新。"""
     session = _session()

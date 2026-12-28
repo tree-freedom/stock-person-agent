@@ -473,6 +473,40 @@ def test_hk_crosscheck_allows_small_diff_and_keeps_sina_members(monkeypatch):
     assert "09999" in set(frame["代码"])
 
 
+def test_hk_sina_frame_drops_rmb_counter_before_row_check(monkeypatch):
+    """新浪港股主源里的人民币柜台（8xxxx）与港元柜台重复，先剔除再校验行数。"""
+    sina = pd.DataFrame(
+        {
+            "代码": ["00001", "80700", "00700"],
+            "中文名称": ["长和", "腾讯控股-R", "腾讯控股"],
+            "最新价": [66.4, 349.5, 349.4],
+        }
+    )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
+    _fake_ak(monkeypatch, hk_sina=sina)
+
+    frame = market._sina_hk_frame()
+
+    assert list(frame["代码"]) == ["00001", "00700"]
+    assert list(frame["名称"]) == ["长和", "腾讯控股"]
+
+
+def test_hkex_official_list_drops_rmb_counter_before_row_check():
+    """港交所官方备源同样剔除 8xxxx，且剔除后不满下限仍要判失败。"""
+    rows = [
+        {"Stock Code": index, "Name of Securities": f"STOCK {index}", "Category": "Equity"}
+        for index in range(1, 2401)
+    ]
+    rows.append({"Stock Code": 80700, "Name of Securities": "TENCENT-R", "Category": "Equity"})
+    parsed = market._hkex_frame_from_raw(pd.DataFrame(rows))
+    assert len(parsed) == 2400
+    assert "80700" not in set(parsed["代码"])
+
+    short = rows[:2390] + rows[2400:]
+    with pytest.raises(ValueError, match="只有 2390 只"):
+        market._hkex_frame_from_raw(pd.DataFrame(short))
+
+
 def test_hkex_official_list_parses_equity_only_and_rejects_short():
     """港交所名单只取 Equity、代码补 5 位、名称取英文；行数不足必须失败。"""
     rows = [

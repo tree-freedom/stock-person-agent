@@ -43,6 +43,9 @@ class Settings:
         os.getenv("CONNECTIONS_FILE", str(document_dir.parent / "connections.json"))
     )
     enable_scheduler: bool = _bool("ENABLE_SCHEDULER", True)
+    # 港股烟蒂股数据底座：09:00 元数据 / 17:40 财报行情快照；默认关闭，
+    # 先手动 bootstrap 建库并核对，再打开开关
+    enable_hk_fundamentals_sync: bool = _bool("ENABLE_HK_FUNDAMENTALS_SYNC", False)
     # 常驻智能体内核：总开关、每日唤醒预算、单轮工具轮数 / 排任务上限、唤醒间隔
     enable_kernel: bool = _bool("ENABLE_KERNEL", True)
     kernel_max_wakes_per_day: int = int(os.getenv("AGENT_KERNEL_MAX_WAKES_PER_DAY", "24"))
