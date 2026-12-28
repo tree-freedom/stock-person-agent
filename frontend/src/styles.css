@@ -911,7 +911,8 @@ a { color: inherit; }
 .sentinel-metrics dd { margin: 2px 0 0; font-size: var(--fs-4); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 720px) {
-  .sentinel-grid { grid-template-columns: 1fr; }
+  /* 卡片里的命中标签是 nowrap：用 minmax(0, 1fr) 压住轨道最小宽度，别把页面撑出横滚 */
+  .sentinel-grid { grid-template-columns: minmax(0, 1fr); }
   .sentinel-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 10px; }
 
 }
