@@ -799,11 +799,14 @@ def sync_hk_fundamentals(
     trade_date: date | str | None = None,
     refresh: bool = False,
     workers: int = 4,
+    refresh_panel: bool = False,
 ) -> dict[str, Any]:
     """日常同步：指标、报表币种、最新期+最近年报、行情/市值/ADT20、元数据标记。
 
     refresh=True（bootstrap）会重取所有资产负债表；默认复用库里已存的最新期/年报，
     只在出现新报告期或报表币种变化时重算（用 payload 原始项 + 最新汇率，不重拉）。
+    refresh_panel=True 时同步完底座后强制刷新面板用的 HKFundamental（定时任务用），
+    走 screener._sync_hk_fundamentals，单只失败仍保留库里旧值。
     """
     today_date = _as_date(today)
     today_iso = today_date.isoformat()
@@ -1055,7 +1058,7 @@ def sync_hk_fundamentals(
     db.commit()
     db.expire_all()
 
-    return {
+    stats: dict[str, Any] = {
         "universe": len(codes),
         "trade_date": trade_iso,
         "indicators": len(indicators),
@@ -1070,6 +1073,12 @@ def sync_hk_fundamentals(
         "fx_rate": fx_rate,
         "fx_date": fx_date,
     }
+    if refresh_panel:
+        from stock_agent import screener
+
+        panel_fundamentals = screener._sync_hk_fundamentals(codes, force=True)
+        stats["panel_fundamentals"] = len(panel_fundamentals)
+    return stats
 
 
 def bootstrap_hk_fundamentals(
@@ -1121,12 +1130,12 @@ def run_hk_meta_sync_job() -> dict[str, object]:
 
 
 def run_hk_fundamentals_sync_job() -> dict[str, object]:
-    """给调度器用：每日收盘后同步财报底座与行情快照；异常不外抛，保留旧快照。"""
+    """给调度器用：每日收盘后同步财报底座、行情快照与面板基本面；失败保留旧值。"""
     db = None
     try:
         init_db()
         db = SessionLocal()
-        return sync_hk_fundamentals(db)
+        return sync_hk_fundamentals(db, refresh_panel=True)
     except Exception:  # noqa: BLE001 - 定时任务不该把调度器带崩
         logger.warning("港股财报底座同步失败", exc_info=True)
         return {"error": "同步失败"}
