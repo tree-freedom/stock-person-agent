@@ -37,7 +37,9 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 需要空数据库时直接用新的 `mktemp -d`，不要复制真实库。
 - 停止服务用 `Ctrl+C`；验证完删掉 `$VERIFY_DIR` 即可。
 - 验证模型配置 / 连通测试时，另起一个本机假网关（例如 `/v1/models` 返回模型列表、`/v1/chat/completions` 返回 `choices`），在界面「模型服务」选「自定义」填 `http://127.0.0.1:<端口>/v1` 与假 Key；不要填真实服务商 Key。
+- 若改动落在模型 / AI 调用链（例如账户隔离批 1 的助理作用域），按用户约定还要在隔离实例里用真实模型服务商跑一遍主链路（凭据只从本机环境注入，不写进仓库、日志或回报；记录实际模型名与落库归属），本机假网关仍用于错误分支与边界。
 - 改了行情数据源 / 标的池同步时：在隔离实例里真实调用一次 `POST /api/securities/universe/sync` 与 `GET /api/datasource/health?live=1`（只连临时库）；试坏用一次性脚本 monkeypatch 主源抛错，确认 A 股退新浪备源、港股退港交所官方名单（或旧数据不被标记退市）、东财失败不拖垮港股成员且整轮同步不被单项拖垮。
+- 验证账号与数据隔离（批 1）：迁移演练只用旧库副本（`--dry-run` 与 `--apply` 各跑两遍确认幂等，中途失败用测试脚本注入确认整事务回滚；逐表核对行数 / 数据摘要、`PRAGMA quick_check`）。隔离实例里开启 `AUTH_ENABLED=true`，用两个账号分别登录（测试账号只建在临时库里；不要读生产账号密码）：各自只能看到自己的自选 / 交易 / 记忆 / 助理会话，跨账号读写返回 404 或查无数据，主人也看不到对方业务数据；个人后台任务只写主人作用域。助理链路用真实模型服务商跑一条对话并核对会话 / 消息的 `user_id` 与实际 `model`；接口与单元回归见 `tests/test_accounts_batch1.py`。
 
 ## 3. 在浏览器里试坏它
 
@@ -48,7 +50,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 模型配置边界：未配置时「今天」与设置页顶部提示条 +「去配置」直达定位；保存档案不自动发测试请求（看浏览器网络面板或假网关日志），点「测试」才发一条最小对话；停用唯一可用档案后提示重现。
 - 看结果：有没有白屏、布局溢出、遮挡；浏览器 console 有没有报错（除预期的空数据提示外）。
 - 截图或量测数字放临时目录（如 `/tmp/verify-*.png`），不要顺手改 `docs/screenshots/`，除非任务就是更新截图。
-- 不要点会触发真实模型、真实数据源或飞书通知的动作；需要验证这些逻辑用 mock 或单测。
+- 除上面按约定用真实模型服务商验证 AI 改动主链路外，不要点会触发真实数据源或飞书通知的动作；模型错误分支等用 mock 或单测。
 
 ## 4. 汇报实况
 
@@ -86,3 +88,20 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 先红后绿：14 条新增用例在改动前基线（临时 `git worktree HEAD`）全部失败（13 条批量运行 `13 failed, 80 deselected in 13.33s`，DSML 补丁用例单独 `1 failed, 45 deselected in 2.75s`），改后全量里全部通过。
 - 只读审查（独立 verifier）：PASS，无阻断问题；按其提示顺手修掉未闭合 DSML 收尾丢内容的边缘路径并补回归用例（导致上面较前一次全量多 1 条用例与 1 次重跑）。
 - 没跑：真实模型服务商 / 真实数据源 / 飞书 / 推送与上线部署；非假网关服务商的不同错误文案分支由单测覆盖。
+
+## 7. 实测基线（2026-12-28，账户与角色批 1：隔离底座与主人迁移）
+
+- 环境：工作树 `.worktrees/accounts-batch1`（分支 `feat/accounts-batch1`，基于 main `7fbd663`）；Python 用主仓库 `.venv/bin/python`；前端只改一处注释，按门禁把 `frontend/node_modules` 临时软链到主仓库依赖后跑 lint + build（验证完删除软链）。
+- `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1063 passed in 691.79s (0:11:31)`（新增 `tests/test_accounts_batch1.py` 16 条；运行时本机另有并行 pytest 任务，耗时高于上次 340s 独立基线）。
+- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0，`eslint .` 通过，`tsc -b && vite build` 通过（1.36s）。
+- 隔离与迁移回归：`tests/test_accounts_batch1.py` 覆盖 46 张个人表清单 / `user_id` 非空外键与索引 / 复合唯一键、无作用域 fail-closed、双账号读写隔离（含跨账号 `get` / 改 `user_id` / 批量 `update`）、记忆按用户独立、权限与会话隔离、`owner_session` / `bind_owner_scope` 按 `role=owner` 解析（测试 owner id=5）、`bootstrap_user` 不覆盖已有账号、迁移 `--dry-run` / 中途失败回滚 / `--apply` / 幂等，以及 `valuation_daily` 个人 CLI 按主人作用域运行；与 `tests/test_valuation_daily.py`、`tests/test_sentinel_rescan.py` 合并跑 `53 passed in 52.95s`。
+- 生产库只读副本迁移演练（复制到 `/tmp/accounts-batch1-drill/stock_agent.db`，源库只读不写）：源库 64 表、46 张个人表共 6166 行、`app_settings` 12 键（其中个人键 5 个）、`auth_users` 1 owner + 36 guest、`auth_sessions` 46（guest 21）。`--dry-run`：ok True、计划重建 46 表、6166 行、`quick_check=ok`、文件未改；`--apply` 首次：ok True、46/46 表行数与旧列 sha256 摘要一致、迁走 5 键、停用 36 guest、删除 21 条 guest 会话、`quick_check=ok`、外键既有孤儿 6 条保留且新增 0；第二次 `--apply` 与 `--dry-run` 均 `already_applied=True` 且文件哈希不变；中途失败注入（`--simulate-failure-after 20`）退出 1，整事务回滚后旧表无 `user_id`、无 `user_settings` / `schema_migrations`、计数 / 角色 / 会话 / 配置均未变、`quick_check=ok`。注：旧库已有 6 条 `trigger_events` 指向已删 `price_triggers` 的孤儿外键，迁移只拦截新增、不删旧业务数据；旧 `auth_guest_usage` 2 行与 `decisions` 0 行不在 ORM 个人表清单内，未迁移。演练报告在 `/tmp/accounts-batch1-drill/*.json`（不入库）。
+- 隔离实例真实浏览器回归（迁移副本临时库 + 隔离实例自建测试账号 `verify_b1_user`，`AUTH_ENABLED=true`，端口 18877；真实模型服务商凭据只从本机环境注入，不写入仓库 / 日志 / 回报；实际模型 `deepseek-v4.1-flash`）：
+  - 测试账号：自选初始空态，界面搜索并加自选 600351 亚宝药业 → 1 只；设置页记忆写入标记并自动保存；助理发「只回复四个字：隔离验证通过…」1.06s 返回「隔离验证通过」；库中会话 id=13、`user_id=38`、助理消息 id=42、`user_id=38`、`model=deepseek-v4.1-flash`；会话列表只 1 条。
+  - 跨账号：测试账号 `PATCH /api/watchlist/1` 404、`GET/PATCH/DELETE /api/assistant/conversations/1` 均 404；`DELETE /api/watchlist/1` 返回 200（既有幂等空操作）但主人 600519 行 `active=1`、总行数 / 生效行数未变；测试账号自选仍只有 600351。
+  - 主人账号：`/api/watchlist` 生效 88 只不含 600351（库中主人自选 89 行含 1 条旧 inactive）；`/api/trades` 46 条；记忆正文 12541 字不含测试标记；助理会话 12 条不含测试会话；界面我的·自选显示「自选 88 只」且页面不含亚宝药业。
+  - 错误密码边界：登录页提示「账号或密码不对」并停留登录页。
+  - 全页面巡检（1440）：两个账号各走今天 / 自选资讯 / 找股 / 交易 / 我的（持仓、自选、提醒、交易、模拟、框架）/ 复盘 / 活动 / 设置 / 个股详情 2 只，共 15 页全部渲染、无 MissingUserScope / 加载失败文案、无横向溢出、`/api/` 4xx+ 0 条、console 错误 0、JS 异常 0。
+  - 响应式（测试账号 390×844 / 360×800 / 768×1024）：今天 / 自选 / 设置 / 助理抽屉 `scrollWidth === innerWidth`（768 设置页 758≤768），输入控件字号 ≥16px，设置记忆文本框 16px。截图 `/tmp/verify-accounts-batch1/shots/*.png`（不入库）。首轮走查 console 有 2 条预期网络错误（跨账号读会话 404、错误密码登录 401），无 JS 异常；全页面巡检脚本 0 条。
+- 未跑 / 边界：没有推送 GitHub、没有合并 main、没有上线或替换容器、没有在生产库执行迁移或在生产建账号；只读副本演练不代表已对生产执行迁移。真实模型只跑了一条最小对话（流式中断 / 超时 / 配额等分支继续由单测与假网关覆盖）。

@@ -26,7 +26,6 @@ from stock_agent.database import (
     AgentPlan,
     Alert,
     AlertAck,
-    AppSetting,
     Document,
     JobRun,
     Security,
@@ -34,6 +33,9 @@ from stock_agent.database import (
     TodayItem,
     TriggerEvent,
     TriggerEventAck,
+    UserSetting,
+    bind_owner_scope,
+    get_user_setting,
 )
 from stock_agent.memory_document import effective_content
 
@@ -126,14 +128,14 @@ def _security_dict(db: Session, security_id: int | None) -> dict[str, Any] | Non
 
 
 def _stored_digest(db: Session) -> str:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     return (row.value or "").strip() if row is not None else ""
 
 
 def _set_digest(db: Session, digest: str) -> None:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     if row is None:
-        db.add(AppSetting(key=DIGEST_KEY, value=digest))
+        db.add(UserSetting(key=DIGEST_KEY, value=digest))
     else:
         row.value = digest
 
@@ -629,6 +631,7 @@ def run_scheduled_today_feed(settings: Settings | None = None) -> dict[str, Any]
     """调度器入口：独立会话跑一次并记一条 job_runs，不抛异常。"""
     settings = settings or get_settings()
     db = SessionLocal()
+    bind_owner_scope(db)
     run = JobRun(job_name="today_feed")
     db.add(run)
     db.commit()

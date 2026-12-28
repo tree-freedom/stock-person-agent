@@ -105,8 +105,10 @@ from stock_agent.database import (
     TriggerEvent,
     TriggerEventAck,
     Watchlist,
+    bind_owner_scope,
     get_db,
     init_db,
+    session_user_id,
 )
 from stock_agent.datasource import probe_and_store as probe_datasources
 from stock_agent.datasource import probe_in_background
@@ -389,6 +391,7 @@ async def lifespan(_: FastAPI):
     # 就永远没有可跟踪的判断
     try:
         db = SessionLocal()
+        bind_owner_scope(db)
         try:
             created = backfill_checkpoints(db)
             repaired = repair_due_dates(db)
@@ -1078,10 +1081,13 @@ def trigger_research(security_id: int, tasks: BackgroundTasks, db: DbSession):
     if current["running"]:
         # 重复点会并发跑两份研究：双倍模型费用，两份报告抢同一行版本号
         raise HTTPException(409, f"该标的研究正在进行（{current['stage']}），完成后再发起")
+    uid = session_user_id(db)
+    if uid is None:
+        raise HTTPException(401, "当前会话没有绑定用户作用域")
     # 先把"已提交"落库：BackgroundTasks 要等响应发完才执行，
     # 前端紧接着轮询时必须能立刻看到 running，否则又会回到"点了没反应"
-    ResearchProgress(security_id).start()
-    tasks.add_task(run_research_job, settings, security_id)
+    ResearchProgress(security_id, user_id=uid).start()
+    tasks.add_task(run_research_job, settings, security_id, uid)
     _safe_event(
         db,
         "research_start",
@@ -1110,7 +1116,11 @@ def cancel_research(security_id: int, db: DbSession):
     if row is None or row.status not in ("running", "cancelling"):
         raise HTTPException(409, "当前没有进行中的研究")
     if row.status == "running":
-        db.merge(ResearchCancel(security_id=security_id))
+        existing = db.scalar(
+            select(ResearchCancel).where(ResearchCancel.security_id == security_id)
+        )
+        if existing is None:
+            db.add(ResearchCancel(security_id=security_id))
         row.status = "cancelling"
         row.detail = "正在停止：当前步骤结束后退出"
         row.updated_at = datetime.now(UTC)

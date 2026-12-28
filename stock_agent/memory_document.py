@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from stock_agent.database import MemoryDocument, MemoryRevision
 from stock_agent.preferences import preference_profile
 
+# 旧版单账号记忆文档固定用 id=1；多账号后按 user_id 各存一行，这里只保留常量兼容
 DOCUMENT_ID = 1
 MAX_CHARS = 20000
 # 助理「记进记忆」一次最多写多少字
@@ -64,6 +65,11 @@ SOURCE_LABELS: dict[str, str] = {
 
 class MemoryConflict(ValueError):
     """整理期间文档被改过：这次不覆盖，等下一轮再整理。"""
+
+
+def _current_document(db: Session) -> MemoryDocument | None:
+    """当前用户自己的记忆文档；会话已按 user_id 作用域过滤，一人至多一行。"""
+    return db.scalars(select(MemoryDocument).order_by(MemoryDocument.id).limit(1)).first()
 
 
 def _normalize_newlines(content: str) -> str:
@@ -209,7 +215,7 @@ def fit_sections(content: str, limit: int = MAX_CHARS) -> str:
 
 def migrate_legacy_document(db: Session) -> bool:
     """启动迁移：给旧文档加四个固定小标题，改前先留一份「修改前」版本。"""
-    row = db.get(MemoryDocument, DOCUMENT_ID)
+    row = _current_document(db)
     if row is None:
         return False
     old = row.content or ""
@@ -326,7 +332,7 @@ def _payload(db: Session, row: MemoryDocument | None, content: str) -> dict[str,
 
 def get_document(db: Session) -> dict[str, Any]:
     """读文档：保存过就返回保存的内容，没保存过返回按现有记忆拼出的初始文字。"""
-    row = db.get(MemoryDocument, DOCUMENT_ID)
+    row = _current_document(db)
     if row is None:
         return _payload(db, None, _initial_content(db))
     return _payload(db, row, row.content or "")
@@ -389,7 +395,7 @@ def save_document(
     if expected is not None:
         # 自动整理在模型调用期间可能有人手动保存：先丢掉缓存，再比对基准内容
         db.expire_all()
-    row = db.get(MemoryDocument, DOCUMENT_ID)
+    row = _current_document(db)
     old_content = (row.content or "") if row is not None else _initial_content(db)
     if expected is not None and old_content != expected:
         raise MemoryConflict("记忆在整理期间被修改过")
@@ -407,7 +413,7 @@ def save_document(
         )
         db.flush()
     if row is None:
-        row = MemoryDocument(id=DOCUMENT_ID, content=content)
+        row = MemoryDocument(content=content)
         db.add(row)
     elif changed:
         row.content = content

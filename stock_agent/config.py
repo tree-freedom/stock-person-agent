@@ -60,7 +60,7 @@ class Settings:
     undervalued_threshold_pct: float = float(os.getenv("UNDERVALUED_THRESHOLD_PCT", "20"))
     multi_role_enabled: bool = _bool("MULTI_ROLE_ENABLED", True)
 
-    # 单账号登录：本机自用默认关闭；公网部署时设 AUTH_ENABLED=true 并配置账号密码。
+    # 应用内账号登录：本机自用默认关闭；公网部署时设 AUTH_ENABLED=true 并配置账号密码。
     # 兼容旧变量名 AUTH_OWNER_USERNAME / AUTH_OWNER_PASSWORD。
     auth_enabled: bool = _bool("AUTH_ENABLED", False)
     auth_username: str = os.getenv("AUTH_USERNAME") or os.getenv("AUTH_OWNER_USERNAME", "")

@@ -52,6 +52,8 @@ from stock_agent.database import (
     TriggerEvent,
     TriggerEventAck,
     Watchlist,
+    local_owner_id,
+    session_user_id,
 )
 from stock_agent.progress import ResearchProgress, read_status
 from stock_agent.repository import list_trigger_events, list_triggers
@@ -1061,12 +1063,19 @@ def _update_watchlist_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _start_research_background(security_id: int, settings: Any) -> None:
+def _start_research_background(
+    security_id: int, settings: Any, user_id: int | None = None
+) -> None:
     """先把 running 落库再起后台线程：SSE 立刻返回，研究进度可在个股页看到。"""
-    ResearchProgress(security_id).start()
+    if user_id is None:
+        ResearchProgress(security_id).start()
+        job_args: tuple[Any, ...] = (settings, security_id)
+    else:
+        ResearchProgress(security_id, user_id=user_id).start()
+        job_args = (settings, security_id, user_id)
     threading.Thread(
         target=run_research_job,
-        args=(settings, security_id),
+        args=job_args,
         daemon=True,
         name=f"assistant-research-{security_id}",
     ).start()
@@ -1097,8 +1106,14 @@ def _start_research(db: Session, args: dict[str, Any], settings: Any) -> dict[st
             "error": f"该标的研究正在进行（{current.get('stage') or '进行中'}），完成后再发起",
             "security_id": security.id,
         }
+    uid = session_user_id(db)
+    if uid is None:
+        return {"error": "当前会话没有绑定用户作用域，不能发起研究"}
     try:
-        _start_research_background(security.id, settings)
+        if uid == local_owner_id(db):
+            _start_research_background(security.id, settings)
+        else:
+            _start_research_background(security.id, settings, user_id=uid)
     except Exception as exc:  # noqa: BLE001 - 启动失败交回模型，别让工具循环挂掉
         logger.warning("助理发起研究失败 %s：%s", security.symbol, exc)
         return {"error": f"发起研究失败：{type(exc).__name__}: {exc}"[:200]}
@@ -1142,7 +1157,11 @@ def _cancel_research(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "name": security.name,
             "message": "已经在停止中：当前步骤结束后退出，不能说已经立刻停掉。",
         }
-    db.merge(ResearchCancel(security_id=security.id))
+    existing = db.scalar(
+        select(ResearchCancel).where(ResearchCancel.security_id == security.id)
+    )
+    if existing is None:
+        db.add(ResearchCancel(security_id=security.id))
     row.status = "cancelling"
     row.detail = "正在停止：当前步骤结束后退出"
     row.updated_at = datetime.now(UTC)

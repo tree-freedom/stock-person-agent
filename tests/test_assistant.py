@@ -32,6 +32,7 @@ from stock_agent.database import (
     Security,
     SecurityUniverse,
     Session,
+    UserSetting,
     Watchlist,
     get_db,
 )
@@ -1551,6 +1552,12 @@ def test_assistant_delete_trigger_permission_flow(desk: Desk, monkeypatch) -> No
     with desk.factory() as session:
         assert session.get(PriceTrigger, trigger_id) is not None
         assert session.get(AppSetting, "assistant_perm:manage_triggers") is None
+        assert (
+            session.scalar(
+                select(UserSetting).where(UserSetting.key == "assistant_perm:manage_triggers")
+            )
+            is None
+        )
 
     granted = desk.client.post(
         "/api/assistant/permissions", json={"permission": "manage_triggers"}
@@ -1593,7 +1600,9 @@ def test_assistant_permission_endpoints_grant_list_revoke(desk: Desk) -> None:
     assert body["label"] == "加入自选"
     assert body["description"]
     with desk.factory() as session:
-        row = session.get(AppSetting, "assistant_perm:add_watchlist")
+        row = session.scalar(
+            select(UserSetting).where(UserSetting.key == "assistant_perm:add_watchlist")
+        )
         assert row is not None and row.value == body["granted_at"]
     listed = desk.client.get("/api/assistant/permissions").json()
     assert [item["permission"] for item in listed["items"]] == ["add_watchlist"]

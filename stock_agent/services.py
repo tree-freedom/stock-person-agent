@@ -22,6 +22,8 @@ from stock_agent.database import (
     Security,
     SessionLocal,
     Watchlist,
+    bind_owner_scope,
+    bind_user_scope,
 )
 from stock_agent.documents import (
     backfill_material_text,
@@ -596,6 +598,7 @@ def monitor_security(
 
 def monitor_all(settings: Settings) -> str:
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="watchlist_monitor")
     session.add(run)
     session.commit()
@@ -623,12 +626,18 @@ def monitor_all(settings: Settings) -> str:
         session.close()
 
 
-def run_research_job(settings: Settings, security_id: int) -> None:
+def run_research_job(
+    settings: Settings, security_id: int, user_id: int | None = None
+) -> None:
     session = SessionLocal()
+    if user_id is not None:
+        bind_user_scope(session, user_id)
+    else:
+        bind_owner_scope(session)
     run = JobRun(job_name=f"deep_research:{security_id}")
     session.add(run)
     session.commit()
-    tracker = ResearchProgress(security_id)
+    tracker = ResearchProgress(security_id, user_id=user_id)
     tracker.start()
     try:
         analysis = run_deep_research(session, settings, security_id, progress=tracker)
@@ -655,6 +664,7 @@ def send_weekly_digest(settings: Settings) -> bool:
     if not notifier.configured:
         return False
     session = SessionLocal()
+    bind_owner_scope(session)
     try:
         since = datetime.now(UTC) - timedelta(days=7)
         alerts = list(

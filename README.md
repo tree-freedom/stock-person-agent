@@ -61,7 +61,7 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - 技术派 / 基本面派 / 风控三路并行判断 + 交叉对账
 - React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
 - Docker 容器化部署（非 root 运行、健康检查）
-- 可选的应用内单账号登录（默认关闭，本机直接使用；公网部署时开启账号密码保护）
+- 可选的应用内账号登录与按账号数据隔离（默认关闭，本机直接使用；公网部署时开启账号密码保护）
 
 ## 本机启动
 
@@ -153,7 +153,7 @@ python app.py
 
 通知里的详情链接由 `APP_BASE_URL` 拼出来。它必须是**公网地址**：写成 `http://127.0.0.1:8766` 的话，通知照发不误、标题正文都正常，只有链接是死链——手机上点开只会连到自己。
 
-自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内单账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）：未登录访问只看到登录页。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
+自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）：未登录访问只看到登录页。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
 
 ## 数据和隐私
 
@@ -166,10 +166,19 @@ python app.py
 - 只有你配置并使用的功能会把对应内容发给第三方：模型服务会收到研究材料、助理上下文与部分持仓 / 交易 / 记忆摘要；公开数据源只收到股票代码 / 关键词等公开查询参数；通知渠道只收到发往你配置渠道的告警 / 周报；可选 iFinD / 密钥库 / 飞书按需访问。
 - 完整说明（本机保存了什么、发给谁、如何删除与控制）见 [PRIVACY.md](PRIVACY.md)。
 
-### 单账号登录（可选）
+### 账号登录与数据隔离（可选）
 
-- 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录。
-- 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时按环境变量创建或更新这一个登录账号，账号密码登录后通过 `POST /api/auth/logout` 退出。没有注册、多角色或访客入口。
+- 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录；个人数据归到本地主人工作区（`auth_users` 里 role=owner 的账号，默认 id=1）。
+- 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时仅在账号不存在时创建主人账号（role=owner），不会重置已有账号的密码、角色或停用状态。旧访客账号（guest）在迁移时统一停用并清掉其登录会话（保留账号记录）。登录后通过 `POST /api/auth/logout` 退出。
+- 多账号隔离：自选、交易、持仓、记忆文档、研究判断、助理会话与个人权限等 46 张个人表都按 `user_id` 隔离，每个账号只能读写自己的数据（主人也一样看不到别的账号业务数据）；证券主数据、行情估值与全局模型 / 内核配置等全局表共享。角色分为 `owner`（唯一主人）、`user`、`test` 三种。不开放注册，主人建号入口（CLI 与管理页）在后续批次提供；助理的长期授权与个人 digest 从 `app_settings` 迁到 `user_settings`，按账号各存一份；个人后台定时任务按主人作用域运行。
+- 从旧单账号库升级：先备份数据库，再运行迁移脚本（`--dry-run` 只读预览；`--apply` 单事务执行，中途失败整体回滚；同一个库重复运行会直接跳过）：
+
+  ```bash
+  python -m stock_agent.migrate_accounts_batch1 --dry-run --db data/stock_agent.db
+  python -m stock_agent.migrate_accounts_batch1 --apply --db data/stock_agent.db
+  ```
+
+  脚本会重建 46 张个人表（补 `user_id` 外键与索引、唯一键改为含 `user_id` 的复合键）、创建 `user_settings` 与 `schema_migrations`、迁移个人键、把 id=1 主人角色改为 `owner`、停用旧 guest 并清会话。迁移后不再兼容旧版单账号镜像，回滚需恢复迁移前备份（或先停用非主人账号并清其会话）。
 - 登录接口为 `POST /api/auth/login`；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
 - 兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`。开启后除登录、退出、当前账号与数据源体检外，`/api/*` 均要求已登录。
 

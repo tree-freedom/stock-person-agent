@@ -44,6 +44,7 @@ from stock_agent.database import (
     JobRun,
     JudgmentSnapshot,
     SessionLocal,
+    bind_owner_scope,
     utcnow,
 )
 
@@ -505,6 +506,7 @@ def refresh_evidence() -> dict[str, Any]:
     跑没跑、跑成没跑成写在 job_runs 里：失败要在「系统」页看得见，不能悄悄没算。
     """
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="evidence_refresh")
     session.add(run)
     session.commit()

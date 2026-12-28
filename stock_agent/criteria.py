@@ -701,11 +701,12 @@ def scan_status() -> dict[str, Any]:
 
 def _scan_markets(markets: tuple[str, ...], limit: int, scan_date: str = "") -> dict[str, Any]:
     """一个市场失败不影响另一个市场：各用各的会话，失败的那个回滚掉。"""
-    from stock_agent.database import SessionLocal
+    from stock_agent.database import SessionLocal, bind_owner_scope
 
     results: dict[str, Any] = {}
     for market in markets:
         db = SessionLocal()
+        bind_owner_scope(db)
         try:
             summary = run_scan(db, market, limit=limit, scan_date=scan_date)
             results[market] = {"kept": summary["kept"], "scanned": summary["scanned"]}
@@ -732,10 +733,11 @@ def _brief_worker(markets: tuple[str, ...]) -> None:
     if not _brief_lock.acquire(blocking=False):
         return
     try:
-        from stock_agent.database import SessionLocal
+        from stock_agent.database import SessionLocal, bind_owner_scope
 
         for market in markets:
             db = SessionLocal()
+            bind_owner_scope(db)
             try:
                 refresh_briefs(db, market)
             except Exception:  # noqa: BLE001 - 一句话失败不该影响扫描

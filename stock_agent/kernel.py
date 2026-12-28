@@ -35,6 +35,7 @@ from stock_agent.database import (
     JobRun,
     Security,
     SessionLocal,
+    bind_owner_scope,
 )
 
 logger = logging.getLogger(__name__)
@@ -421,7 +422,7 @@ def _next_local_midnight_plus(settings: Settings, now: datetime, minutes: int = 
 
 def recover_interrupted(reason: str = "服务重启，任务中断") -> int:
     """启动时把残留的 running 任务收尾，避免永远挂在进行中。"""
-    db = SessionLocal()
+    db = bind_owner_scope(SessionLocal())
     try:
         rows = list(db.scalars(select(AgentTask).where(AgentTask.status == "running")).all())
         now = _now()
@@ -760,7 +761,7 @@ def wake(
     created: list[dict[str, Any]] = []
     inspected = False
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             run = JobRun(job_name=TICK_JOB, status="running")
             db.add(run)
@@ -793,7 +794,7 @@ def wake(
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ]
             ctx: dict[str, Any] = {"created": [], "tool_calls": 0, "inspected": False}
-            tool_db = SessionLocal()
+            tool_db = bind_owner_scope(SessionLocal())
             try:
                 result = _run_tool_loop(tool_db, active_client, messages, ctx, settings)
             finally:
@@ -815,7 +816,7 @@ def wake(
             detail = _compose_detail(
                 {"created": created, "inspected": inspected}, result, next_at, settings
             )
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             row = db.get(JobRun, run_id)
             if row is not None:
@@ -848,7 +849,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
     """执行一条自主任务（同步）：deep_research 调现有深研；industry_scan 跑行业聚合。"""
     settings = settings or get_settings()
     now = _now()
-    db = SessionLocal()
+    db = bind_owner_scope(SessionLocal())
     try:
         task = db.get(AgentTask, task_id) if task_id is not None else None
         if task is None or task.status not in ("queued", "running"):
@@ -872,7 +873,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
     detail = ""
     try:
         if kind == "industry_scan":
-            work = SessionLocal()
+            work = bind_owner_scope(SessionLocal())
             try:
                 scanned = industry_scan.scan(work, market=str(payload.get("market") or "A"))
             finally:
@@ -883,7 +884,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
             if security_id <= 0:
                 raise ValueError("deep_research 任务缺少 security_id")
             name = f"个股 #{security_id}"
-            check = SessionLocal()
+            check = bind_owner_scope(SessionLocal())
             try:
                 security = check.get(Security, security_id)
                 if security is not None:
@@ -894,7 +895,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
 
             run_research_job(settings, security_id)
             research_run = None
-            check = SessionLocal()
+            check = bind_owner_scope(SessionLocal())
             try:
                 research_run = check.scalars(
                     select(JobRun)
@@ -925,7 +926,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
         logger.warning("自主任务 %s 失败：%s", task_id, exc)
 
     detail = detail[:MAX_DETAIL]
-    db2 = SessionLocal()
+    db2 = bind_owner_scope(SessionLocal())
     try:
         row = db2.get(AgentTask, task_id)
         run_row = db2.get(JobRun, run_id)
@@ -955,7 +956,7 @@ def _start_due_task(settings: Settings) -> bool:
         return False
     task_id: int | None = None
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             task = _next_due(db, _now())
             task_id = task.id if task is not None else None
@@ -1017,7 +1018,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
     if not _check_lock.acquire(blocking=False):
         return {"skipped": "busy"}
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             state = load_state(db)
             if not state.get("enabled", True):
@@ -1026,7 +1027,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
         finally:
             db.close()
         _route_events(settings, now)
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             due = _next_due(db, now)
             due_id = due.id if due is not None else None
@@ -1036,7 +1037,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
             started = _start_due_task(settings)
             return {"started_task": started, "task_id": due_id if started else None}
 
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             state = load_state(db)
             now = _now()

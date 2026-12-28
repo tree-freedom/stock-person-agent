@@ -31,6 +31,7 @@ from stock_agent.database import (
     SessionLocal,
     ValuationMetric,
     Watchlist,
+    bind_owner_scope,
     utcnow,
 )
 from stock_agent.models import ResearchReport
@@ -712,6 +713,7 @@ def _notify_checkpoint_alerts(settings: Any, alerts: list[Alert]) -> int:
 def review_checkpoints(settings: Any = None) -> str:
     """定时复核：到期、到价、新证据。跑完返回一句人能看懂的摘要。"""
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="thesis_review")
     session.add(run)
     session.commit()

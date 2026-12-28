@@ -1,7 +1,7 @@
 """记忆自动维护：把持仓、交易、自选、口径等事实持续合并进整篇记忆文档。
 
 只做一件事：事实有变化时调用模型重写整篇文档，保留历史版本并可在设置页回滚。
-事实没有变化就不调模型（digest 存在 AppSetting）；无模型密钥时安静跳过。
+事实没有变化就不调模型（digest 按账号存在 user_settings）；无模型密钥时安静跳过。
 """
 
 from __future__ import annotations
@@ -24,12 +24,13 @@ from stock_agent.connections import llm_configured
 from stock_agent.criteria import FEEDBACK_REASONS, active_feedback
 from stock_agent.database import (
     ACCOUNT_REAL,
-    AppSetting,
     Checkpoint,
     PreferenceNote,
     Security,
     Trade,
+    UserSetting,
     Watchlist,
+    get_user_setting,
 )
 from stock_agent.framework_events import SIDE_LABELS
 from stock_agent.memory_document import (
@@ -252,14 +253,14 @@ def facts_digest(facts: dict[str, Any]) -> str:
 
 
 def stored_digest(db: Session) -> str:
-    row = db.get(AppSetting, FACTS_DIGEST_KEY)
+    row = get_user_setting(db, FACTS_DIGEST_KEY)
     return (row.value or "") if row is not None else ""
 
 
 def _set_digest(db: Session, digest: str) -> None:
-    row = db.get(AppSetting, FACTS_DIGEST_KEY)
+    row = get_user_setting(db, FACTS_DIGEST_KEY)
     if row is None:
-        db.add(AppSetting(key=FACTS_DIGEST_KEY, value=digest))
+        db.add(UserSetting(key=FACTS_DIGEST_KEY, value=digest))
     else:
         row.value = digest
     db.commit()
@@ -353,9 +354,10 @@ def run_scheduled_refresh(settings: Settings | None = None) -> dict[str, Any]:
     settings = settings or get_settings()
     if not llm_configured(settings):
         return {"updated": False, "skipped": "no-key"}
-    from stock_agent.database import JobRun, SessionLocal
+    from stock_agent.database import JobRun, SessionLocal, bind_owner_scope
 
     db = SessionLocal()
+    bind_owner_scope(db)
     run = JobRun(job_name="memory_maintenance")
     db.add(run)
     db.commit()

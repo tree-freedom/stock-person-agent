@@ -33,6 +33,7 @@ from stock_agent.database import (
     Security,
     TriggerEvent,
     TriggerEventAck,
+    bind_owner_scope,
 )
 
 logger = logging.getLogger(__name__)
@@ -327,7 +328,7 @@ def scan(settings: Settings | None = None, now: datetime | None = None) -> dict[
         "error": 0,
         "seen": 0,
     }
-    db = kernel.SessionLocal()
+    db = bind_owner_scope(kernel.SessionLocal())
     try:
         since = _load_since(db)
         if since is None:

@@ -48,6 +48,18 @@ def no_external_network(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def legacy_single_user_db_scope(monkeypatch: pytest.MonkeyPatch):
+    """历史单账号单测的临时会话默认按主人 1 跑。
+
+    生产里 _test_default_user_id 始终是 None：没绑定用户作用域的个人表查询/写入会直接报错。
+    专门的无作用域报错用例会把这里 monkeypatch 回 None。
+    """
+    from stock_agent import database
+
+    monkeypatch.setattr(database, "_test_default_user_id", 1)
+
+
+@pytest.fixture(autouse=True)
 def clear_live_quotes_cache():
     """统一行情缓存是模块级状态：每条用例前后都清掉，免得串价或带退避状态。"""
     from stock_agent import live_quotes

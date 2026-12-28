@@ -8,7 +8,8 @@
 
 ## 部署注意
 
-- 公网暴露必须开启应用内单账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`；兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`），并通过反向代理开启 HTTPS。默认 `AUTH_ENABLED=false` 只适合本机自用。
+- 公网暴露必须开启应用内账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`；兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`），并通过反向代理开启 HTTPS。默认 `AUTH_ENABLED=false` 只适合本机自用（请求归到本地主人工作区）。
+- 同实例内多账号按 `user_id` 严格隔离：46 张个人表都由统一作用域会话强制按当前登录账号过滤与写入，没有作用域直接报错（fail-closed）；角色只有 `owner`（唯一主人）、`user`、`test`。不开放注册，建号入口在后续批次；旧 guest 账号已停用并清会话（保留记录）。主人也看不到其他账号的业务数据。
 - `.env`、`data/`、`feishu_credentials.json`、评测产物都不要提交到 Git；模板见 `.env.example`。
 - 通知里的链接由 `APP_BASE_URL` 生成，公网部署请使用 HTTPS。
 - 模型与数据源凭据只放环境变量、连接中心或外部密钥服务，不要写进代码、测试或 issue；连接中心的模型档案（含 API Key）保存在 `data/connections.json`（`0600`），界面与 `/api/settings` 都不回显 Key。
@@ -29,8 +30,8 @@
 
 ### 信任边界
 
-- **单用户自部署**：一个实例只有一个所有者；默认只监听 `127.0.0.1`，默认不登录只适合本机自用。
-- **公网暴露**：由部署者负责反向代理 HTTPS 并开启应用内单账号登录（`AUTH_ENABLED=true`）。
+- **单用户 / 多账号自部署**：一个实例有一个主人（owner），可保留其他账号（user / test）；默认只监听 `127.0.0.1`，默认不登录只适合本机自用。
+- **公网暴露**：由部署者负责反向代理 HTTPS 并开启应用内账号登录（`AUTH_ENABLED=true`）。从旧单账号库升级必须先备份并用 `python -m stock_agent.migrate_accounts_batch1 --apply` 迁移（单事务、可重跑）；未迁移的旧库不应直接用新版本启动。
 - **出站请求**：服务会访问公开数据源，也会向用户配置的 URL（模型网关、通知 Webhook）发起请求。
 - **不支持互不信任的多租户**：不要把同一个实例开放给不可信的多个人使用。
 
@@ -47,7 +48,7 @@
 ### 明确不防（接受的风险）
 
 - **不加密静态凭据与数据库**：`connections.json`、`feishu_credentials.json` 与数据库在本机明文保存（文件权限 `0600`），依赖宿主机与磁盘保护。
-- **不做多租户隔离 / RBAC**：只有一个账号，权限模型就是「管理员即所有者」。
+- **暂不做组织级多租户 / 细粒度 RBAC**：当前做到同实例内账号级数据隔离（`user_id` 强制作用域）与 owner / user / test 三种角色；管理页只展示账号元数据、不展示其他账号业务数据；模型按账号记账与月额度上限在后续批次实现。
 - **不防拥有宿主机或进程权限的攻击者**，也不防上游数据源、第三方依赖被攻破。
 - **不做交易执行**：没有资金与下单链路，因此不涉及交易类风险。
 - **不提供 WAF / DDoS 防护**：由反向代理或云平台负责。

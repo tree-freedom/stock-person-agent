@@ -34,6 +34,9 @@ from stock_agent.database import (
     PriceTrigger,
     Security,
     Watchlist,
+    bind_owner_scope,
+    bind_user_scope,
+    session_user_id,
     utcnow,
 )
 from stock_agent.memory_document import effective_content, prioritized_content
@@ -168,6 +171,7 @@ class ChatTurn:
     source_items: list[dict[str, Any]] = field(default_factory=list)
     replace_message_id: int | None = None
     llm: ResolvedLlm | None = None
+    user_id: int | None = None
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -1111,6 +1115,7 @@ def prepare_chat(
         messages=[*prior, {"role": "user", "content": rendered}],
         user_message_id=user_message.id,
         llm=resolved,
+        user_id=session_user_id(session),
     )
 
 
@@ -1168,14 +1173,20 @@ def prepare_regenerate(
         user_message_id=user_row.id,
         replace_message_id=message.id,
         llm=resolved,
+        user_id=session_user_id(session),
     )
 
 
 # ---------------------------------------------------------------- 流式输出
 
 
-def _session_for(bind: Bind) -> Session:
-    return sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)()
+def _session_for(bind: Bind, user_id: int | None = None) -> Session:
+    session = sessionmaker(bind=bind, autoflush=False, expire_on_commit=False)()
+    if user_id is not None:
+        bind_user_scope(session, int(user_id))
+    else:
+        bind_owner_scope(session)
+    return session
 
 
 def save_assistant_message(
@@ -1186,13 +1197,14 @@ def save_assistant_message(
     model: str,
     message_id: int | None = None,
     source_items: list[dict[str, Any]] | None = None,
+    user_id: int | None = None,
 ) -> int | None:
     """流式输出期间请求会话可能已经关了，用绑定到同一个库的新会话落库。
 
     传 message_id 就更新那条回复（边生成边存），不传就新建。对话在回答中途被删掉
     就返回 None：宁可丢掉半句回答，也不要留下没有会话的孤儿消息。
     """
-    with _session_for(bind) as session:
+    with _session_for(bind, user_id) as session:
         conversation = session.get(AssistantConversation, conversation_id)
         if conversation is None:
             return None
@@ -1235,11 +1247,19 @@ def _parse_tool_args(raw: Any) -> dict[str, Any]:
 
 
 def _run_tool(
-    bind: Bind, name: str, args: dict[str, Any], settings: Settings | None = None
+    bind: Bind,
+    name: str,
+    args: dict[str, Any],
+    settings: Settings | None = None,
+    user_id: int | None = None,
 ) -> dict[str, Any]:
     """一条工具调用的独立会话执行；工具异常也变成 {"error": ...} 交回模型。"""
     try:
         with Session(bind=bind) as db:
+            if user_id is not None:
+                bind_user_scope(db, int(user_id))
+            else:
+                bind_owner_scope(db)
             return assistant_tools.call(db, name, args, settings=settings)
     except Exception as exc:  # noqa: BLE001 - 工具异常不能让问答挂掉
         logger.warning("助理工具执行失败 %s：%s", name, exc)
@@ -1466,7 +1486,7 @@ def _answer_events(
             index = getattr(tc, "index", None)
             if index is None or index not in announced_indices:
                 yield {"type": "tool", "name": name, "label": assistant_tools.label(name)}
-            result = _run_tool(bind, name, args, settings)
+            result = _run_tool(bind, name, args, settings, getattr(turn, "user_id", None))
             proposal = result.get("proposal") if isinstance(result, dict) else None
             if isinstance(proposal, dict):
                 yield {"type": "proposal", "proposal": proposal}
@@ -1546,6 +1566,7 @@ def stream_events(settings: Settings, turn: ChatTurn, bind: Bind) -> Iterator[di
                             turn.model,
                             message_id=saved_id,
                             source_items=source_items,
+                            user_id=getattr(turn, "user_id", None),
                         )
                     except Exception:  # noqa: BLE001 - 落库失败不打断回答，结尾还会再存
                         logger.exception("增量保存助理回复失败")
@@ -1572,6 +1593,7 @@ def stream_events(settings: Settings, turn: ChatTurn, bind: Bind) -> Iterator[di
                     turn.model,
                     message_id=saved_id,
                     source_items=source_items,
+                    user_id=getattr(turn, "user_id", None),
                 )
                 if stored is None:
                     gone = True
@@ -1607,6 +1629,7 @@ def stream_events(settings: Settings, turn: ChatTurn, bind: Bind) -> Iterator[di
                         turn.model,
                         message_id=saved_id,
                         source_items=source_items,
+                        user_id=getattr(turn, "user_id", None),
                     )
                 except Exception:  # noqa: BLE001
                     logger.exception("保存中断的部分回复失败")

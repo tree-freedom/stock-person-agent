@@ -1,6 +1,7 @@
 """AI 助理的可申请权限：助理主动申请 → 你点允许 → 长期有效。
 
-存 `app_settings`：一个权限一行，key 前缀 `assistant_perm:`，value 是授权时间（ISO）。
+存 `user_settings`：按当前账号隔离，一个权限一行，key 前缀 `assistant_perm:`，
+value 是授权时间（ISO）。测试账号不会继承主人的授权。
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from stock_agent.database import AppSetting
+from stock_agent.database import UserSetting, get_user_setting
 
 KEY_PREFIX = "assistant_perm:"
 
@@ -86,7 +87,7 @@ def granted_at(session: Session, name: str) -> str | None:
     key = (name or "").strip()
     if key not in PERMISSIONS:
         return None
-    row = session.get(AppSetting, _key(key))
+    row = get_user_setting(session, _key(key))
     if row is None or not (row.value or "").strip():
         return None
     return row.value.strip()
@@ -120,9 +121,9 @@ def grant(session: Session, name: str) -> dict[str, Any]:
     if info is None:
         raise ValueError("未知权限；可选：" + " / ".join(PERMISSIONS))
     at = datetime.now(UTC).isoformat(timespec="seconds")
-    row = session.get(AppSetting, _key(key))
+    row = get_user_setting(session, _key(key))
     if row is None:
-        session.add(AppSetting(key=_key(key), value=at))
+        session.add(UserSetting(key=_key(key), value=at))
     else:
         row.value = at
     session.commit()
@@ -137,7 +138,7 @@ def grant(session: Session, name: str) -> dict[str, Any]:
 
 def revoke(session: Session, name: str) -> bool:
     """撤销一条授权；本来就没有返回 False。"""
-    row = session.get(AppSetting, _key((name or "").strip()))
+    row = get_user_setting(session, _key((name or "").strip()))
     if row is None:
         return False
     session.delete(row)
