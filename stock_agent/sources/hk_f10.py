@@ -419,8 +419,13 @@ def fetch_balances(
     date_groups: dict[str, list[str]],
     *,
     workers: int = 4,
+    failures: list[dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
-    """按报告期分组批量拉资产负债表，合并成 {代码: {报告期: {科目: {...}}}}。"""
+    """按报告期分组批量拉资产负债表，合并成 {代码: {报告期: {科目: {...}}}}。
+
+    单个报告期/批次请求失败或首页返回空数据时，跳过该批次并记入 failures
+    （{report_date, codes, reason}），不拖垮其它批次，也不落半成品数据。
+    """
     jobs: list[tuple[str, list[str]]] = []
     for report_date, codes in date_groups.items():
         unique = sorted(set(codes))
@@ -431,29 +436,49 @@ def fetch_balances(
 
     def work(job: tuple[str, list[str]]) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
         report_date, chunk = job
-        session = _session()
-        merged: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
-        page = 1
-        while page <= BALANCE_MAX_PAGES:
-            payload = _get_json(session, balance_params(report_date, chunk, page))
-            result = payload.get("result") or {}
-            data = result.get("data") if isinstance(result, dict) else None
-            rows = data if isinstance(data, list) else []
-            if not rows:
-                break
-            part = parse_balance_rows(rows)
-            for code, dates in part.items():
-                target = merged.setdefault(code, {})
-                for day, items in dates.items():
-                    target.setdefault(day, {}).update(items)
-            try:
-                pages = int(result.get("pages") or 1)
-            except (TypeError, ValueError):
-                pages = 1
-            if page >= pages:
-                break
-            page += 1
-        return merged
+        try:
+            session = _session()
+            merged: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+            page = 1
+            while page <= BALANCE_MAX_PAGES:
+                payload = _get_json(session, balance_params(report_date, chunk, page))
+                result = payload.get("result") or {}
+                data = result.get("data") if isinstance(result, dict) else None
+                rows = data if isinstance(data, list) else []
+                if not rows:
+                    if page == 1:
+                        raise RuntimeError("返回数据为空")
+                    break
+                part = parse_balance_rows(rows)
+                for code, dates in part.items():
+                    target = merged.setdefault(code, {})
+                    for day, items in dates.items():
+                        target.setdefault(day, {}).update(items)
+                try:
+                    pages = int(result.get("pages") or 1)
+                except (TypeError, ValueError):
+                    pages = 1
+                if page >= pages:
+                    break
+                page += 1
+            return merged
+        except Exception as exc:  # noqa: BLE001 - 单批次失败保留旧快照
+            reason = str(exc) or exc.__class__.__name__
+            logger.warning(
+                "港股资产负债表 %s 有 %d 只取不到：%s",
+                report_date,
+                len(chunk),
+                reason,
+            )
+            if failures is not None:
+                failures.append(
+                    {
+                        "report_date": report_date,
+                        "codes": list(chunk),
+                        "reason": reason,
+                    }
+                )
+            return {}
 
     out: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
     with ThreadPoolExecutor(max_workers=max(workers, 1)) as pool:

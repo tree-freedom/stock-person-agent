@@ -900,12 +900,28 @@ def sync_hk_fundamentals(
                 continue
             date_groups.setdefault(report_date, []).append(code)
 
+    balance_fetch_failures: list[dict[str, Any]] = []
     fetched_balances = (
-        f10.fetch_balances(date_groups, workers=workers) if date_groups else {}
+        f10.fetch_balances(
+            date_groups, workers=workers, failures=balance_fetch_failures
+        )
+        if date_groups
+        else {}
     )
+    failure_reasons: dict[tuple[str, str], str] = {}
+    for item in balance_fetch_failures:
+        if not isinstance(item, dict):
+            continue
+        failure_date = str(item.get("report_date") or "")
+        failure_reason = str(item.get("reason") or "未取到该期资产负债表")
+        for failure_code in item.get("codes") or []:
+            failure_reasons.setdefault(
+                (str(failure_code), failure_date), failure_reason
+            )
 
     balance_rows: list[dict[str, Any]] = []
     balance_failed = 0
+    balance_failures: list[dict[str, Any]] = []
     failed_codes: set[str] = set()
     for code, plan in targets.items():
         report_list = report_lists.get(code) or []
@@ -921,6 +937,14 @@ def sync_hk_fundamentals(
             if not isinstance(raw_items, dict):
                 balance_failed += 1
                 failed_codes.add(code)
+                balance_failures.append(
+                    {
+                        "code": code,
+                        "report_date": report_date,
+                        "reason": failure_reasons.get((code, report_date))
+                        or "未取到该期资产负债表",
+                    }
+                )
                 continue
             balance_rows.append(
                 build_balance_snapshot(
@@ -1068,6 +1092,7 @@ def sync_hk_fundamentals(
         "balance_reused": reused_pairs,
         "balance_fetched": len(date_groups),
         "balance_failed": balance_failed,
+        "balance_failures": balance_failures,
         "market_rows": len(market_rows),
         "tencent_lookups": len(need_tencent),
         "fx_rate": fx_rate,

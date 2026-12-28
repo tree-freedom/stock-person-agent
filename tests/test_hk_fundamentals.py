@@ -475,6 +475,52 @@ def test_f10_balance_params_parse_and_group(monkeypatch: pytest.MonkeyPatch) -> 
     assert grouped["00001"]["2026-06-30"]["004002010"]["amount"] == pytest.approx(12.5)
 
 
+def test_fetch_balances_records_empty_and_failed_chunks_without_aborting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_get_json(session: Any, params: dict[str, str]) -> dict[str, Any]:
+        filt = params["filter"]
+        if "2026-06-30" in filt:
+            return {"result": {"pages": 1, "data": []}}
+        if "2026-09-30" in filt:
+            raise RuntimeError("东财 F10 请求失败：返回数据为空")
+        return {
+            "result": {
+                "pages": 1,
+                "data": [
+                    {
+                        "SECURITY_CODE": "00003",
+                        "REPORT_DATE": "2026-12-31 00:00:00",
+                        "STD_ITEM_CODE": "004002010",
+                        "STD_ITEM_NAME": "现金及等价物",
+                        "AMOUNT": 5.0,
+                    }
+                ],
+            }
+        }
+
+    monkeypatch.setattr(f10, "_get_json", fake_get_json)
+    failures: list[dict[str, Any]] = []
+    grouped = f10.fetch_balances(
+        {
+            "2026-06-30": ["00001"],
+            "2026-09-30": ["00002"],
+            "2026-12-31": ["00003"],
+        },
+        workers=1,
+        failures=failures,
+    )
+
+    assert set(grouped) == {"00003"}
+    assert grouped["00003"]["2026-12-31"]["004002010"]["amount"] == pytest.approx(5.0)
+    by_date = {item["report_date"]: item for item in failures}
+    assert set(by_date) == {"2026-06-30", "2026-09-30"}
+    assert by_date["2026-06-30"]["codes"] == ["00001"]
+    assert "空" in by_date["2026-06-30"]["reason"]
+    assert by_date["2026-09-30"]["codes"] == ["00002"]
+    assert "返回数据为空" in by_date["2026-09-30"]["reason"]
+
+
 def test_f10_report_lists_and_profiles_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = {
         "result": {
@@ -651,7 +697,11 @@ def test_sync_hk_fundamentals_end_to_end_and_reuse(
     }
     balance_calls: list[dict[str, list[str]]] = []
 
-    def fake_balances(date_groups: dict[str, list[str]], workers: int = 4) -> dict[str, Any]:
+    def fake_balances(
+        date_groups: dict[str, list[str]],
+        workers: int = 4,
+        failures: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         balance_calls.append({key: sorted(value) for key, value in date_groups.items()})
         out: dict[str, Any] = {}
         for report_date, codes in date_groups.items():
@@ -939,7 +989,9 @@ def test_sync_prunes_market_snapshots_to_sixty_days(
         "fetch_report_lists",
         lambda codes, workers=8: {"00001": []},
     )
-    monkeypatch.setattr(f10, "fetch_balances", lambda date_groups, workers=4: {})
+    monkeypatch.setattr(
+        f10, "fetch_balances", lambda date_groups, workers=4, failures=None: {}
+    )
     monkeypatch.setattr(
         f10,
         "fetch_security_profiles",
@@ -1068,7 +1120,9 @@ def test_sync_partial_balance_failure_keeps_old_snapshot_and_other_code(
     }
 
     def fake_balances(
-        date_groups: dict[str, list[str]], workers: int = 4
+        date_groups: dict[str, list[str]],
+        workers: int = 4,
+        failures: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         out: dict[str, Any] = {}
         if "00002" in date_groups.get("2026-06-30", []):
@@ -1119,6 +1173,13 @@ def test_sync_partial_balance_failure_keeps_old_snapshot_and_other_code(
     stats = hkf.sync_hk_fundamentals(db, frame=frame, today=date(2026, 12, 28))
 
     assert stats["balance_failed"] == 1
+    assert stats["balance_failures"] == [
+        {
+            "code": "00001",
+            "report_date": "2026-09-30",
+            "reason": "未取到该期资产负债表",
+        }
+    ]
     assert stats["balance_rows"] == 1
     balances = {
         (row.code, row.report_date): row
@@ -1135,6 +1196,212 @@ def test_sync_partial_balance_failure_keeps_old_snapshot_and_other_code(
     assert markets[("00001", "2026-12-28")].stale_days == 181
     assert markets[("00002", "2026-12-28")].report_date_used == "2026-06-30"
     db.close()
+
+
+def test_sync_balance_period_failure_keeps_old_snapshot_and_records_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db = _session(tmp_path)
+    db.add(
+        HKSecurityMeta(
+            code="00001",
+            name="甲",
+            sector_group="other",
+            sector_group_source="rule",
+            data_flags=[],
+        )
+    )
+    old_snapshot = hkf.build_balance_snapshot(
+        "00001",
+        "2025-12-31",
+        "2025年年报",
+        _raw_items(),
+        [{"report_date": "2025-12-31", "currency": "HKD"}],
+        1.0,
+        "2025-12-31",
+    )
+    old_snapshot["ncav"] = 999.0
+    old_snapshot["payload"] = {"items": None}
+    db.add(HKBalanceSnapshot(**old_snapshot))
+    db.commit()
+    frame = _fake_universe(
+        [_quote("00001", "甲", 10.0, 100.0, 1000.0, "2026-12-28")]
+    )
+    indicators = {
+        "00001": _indicator(report_date="2026-09-30", report_type="2026年三季报")
+    }
+    report_lists = {
+        "00001": [
+            {"report_date": "2026-09-30", "report_type": "三季报", "currency": "HKD"},
+            {"report_date": "2025-12-31", "report_type": "年报", "currency": "HKD"},
+        ]
+    }
+
+    def fake_balances(
+        date_groups: dict[str, list[str]],
+        workers: int = 4,
+        failures: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        assert set(date_groups) == {"2026-09-30", "2025-12-31"}
+        if failures is not None:
+            failures.append(
+                {
+                    "report_date": "2025-12-31",
+                    "codes": ["00001"],
+                    "reason": "东财 F10 请求失败：返回数据为空",
+                }
+            )
+        return {
+            "00001": {
+                "2026-09-30": _raw_items(
+                    **{
+                        hkf.ITEM_CURRENT_ASSETS: 500.0,
+                        hkf.ITEM_TOTAL_LIABILITIES: 100.0,
+                        hkf.ITEM_CASH_EQ: 50.0,
+                        hkf.ITEM_EQUITY: 400.0,
+                    }
+                )
+            }
+        }
+
+    monkeypatch.setattr(
+        f10, "fetch_indicators", lambda codes, today=None, workers=4: indicators
+    )
+    monkeypatch.setattr(f10, "fetch_report_lists", lambda codes, workers=8: report_lists)
+    monkeypatch.setattr(f10, "fetch_balances", fake_balances)
+    monkeypatch.setattr(hkf, "cny_hkd_rate", lambda: (1.0, "2026-12-28"))
+    monkeypatch.setattr(
+        hkf,
+        "_fetch_tencent_points",
+        lambda codes, workers=5: {code: [] for code in codes},
+    )
+
+    stats = hkf.sync_hk_fundamentals(db, frame=frame, today=date(2026, 12, 28))
+
+    balances = {
+        (row.code, row.report_date): row
+        for row in db.scalars(select(HKBalanceSnapshot)).all()
+    }
+    assert set(balances) == {("00001", "2025-12-31"), ("00001", "2026-09-30")}
+    assert balances[("00001", "2025-12-31")].ncav == pytest.approx(999.0)
+    assert balances[("00001", "2026-09-30")].ncav == pytest.approx(400.0)
+    assert stats["balance_failed"] == 1
+    assert stats["balance_failures"] == [
+        {
+            "code": "00001",
+            "report_date": "2025-12-31",
+            "reason": "东财 F10 请求失败：返回数据为空",
+        }
+    ]
+    db.close()
+
+
+def test_sync_job_continues_and_keeps_old_snapshots_when_all_balances_fail(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'job.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as seed:
+        seed.add(
+            HKSecurityMeta(
+                code="00001",
+                name="甲",
+                sector_group="other",
+                sector_group_source="rule",
+                data_flags=[],
+            )
+        )
+        old_snapshot = hkf.build_balance_snapshot(
+            "00001",
+            "2026-06-30",
+            "2026年中报",
+            _raw_items(),
+            [{"report_date": "2026-06-30", "currency": "HKD"}],
+            1.0,
+            "2026-06-30",
+        )
+        old_snapshot["ncav"] = 888.0
+        seed.add(HKBalanceSnapshot(**old_snapshot))
+        seed.commit()
+    frame = _fake_universe(
+        [_quote("00001", "甲", 10.0, 100.0, 1000.0, "2026-12-28")]
+    )
+    indicators = {
+        "00001": _indicator(report_date="2026-09-30", report_type="2026年三季报")
+    }
+    report_lists = {
+        "00001": [
+            {"report_date": "2026-09-30", "report_type": "三季报", "currency": "HKD"}
+        ]
+    }
+
+    def fake_balances(
+        date_groups: dict[str, list[str]],
+        workers: int = 4,
+        failures: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        assert set(date_groups) == {"2026-09-30"}
+        if failures is not None:
+            failures.append(
+                {
+                    "report_date": "2026-09-30",
+                    "codes": ["00001"],
+                    "reason": "东财 F10 请求失败：返回数据为空",
+                }
+            )
+        return {}
+
+    monkeypatch.setattr(hkf, "init_db", lambda: None)
+    monkeypatch.setattr(hkf, "SessionLocal", factory)
+    monkeypatch.setattr(hk, "hk_universe", lambda: frame)
+    monkeypatch.setattr(
+        f10, "fetch_indicators", lambda codes, today=None, workers=4: indicators
+    )
+    monkeypatch.setattr(f10, "fetch_report_lists", lambda codes, workers=8: report_lists)
+    monkeypatch.setattr(f10, "fetch_balances", fake_balances)
+    monkeypatch.setattr(hkf, "cny_hkd_rate", lambda: (1.0, "2026-12-28"))
+    monkeypatch.setattr(
+        hkf,
+        "_fetch_tencent_points",
+        lambda codes, workers=5: {code: [] for code in codes},
+    )
+    from stock_agent import screener
+
+    panel_calls: list[tuple[list[str], bool]] = []
+
+    def fake_panel_sync(
+        codes: list[str], *, force: bool = False
+    ) -> dict[str, dict[str, Any]]:
+        panel_calls.append((list(codes), force))
+        return {"00001": {}}
+
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", fake_panel_sync)
+
+    result = hkf.run_hk_fundamentals_sync_job()
+
+    assert "error" not in result
+    assert result["balance_rows"] == 0
+    assert result["balance_failed"] == 1
+    assert result["panel_fundamentals"] == 1
+    assert panel_calls == [(["00001"], True)]
+    assert result["balance_failures"] == [
+        {
+            "code": "00001",
+            "report_date": "2026-09-30",
+            "reason": "东财 F10 请求失败：返回数据为空",
+        }
+    ]
+    with factory() as check:
+        balances = {
+            row.report_date: row
+            for row in check.scalars(select(HKBalanceSnapshot)).all()
+        }
+        assert set(balances) == {"2026-06-30"}
+        assert balances["2026-06-30"].ncav == pytest.approx(888.0)
+        markets = list(check.scalars(select(HKMarketSnapshot)).all())
+        assert len(markets) == 1
+        assert markets[0].report_date_used == "2026-06-30"
 
 
 def test_sync_job_wrappers_isolate_init_failure(monkeypatch: pytest.MonkeyPatch) -> None:
