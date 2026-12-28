@@ -1415,16 +1415,28 @@ export interface ScreenerMetric {
 export interface ScreenerCondition {
   metric: string
   op: string
-  value: number
+  value: number | string
 }
 
-/** 某个市场能用的指标、运算符和默认条件。 */
+/** 后端给出的研究口径预置：点一下载入条件，可继续改。 */
+export interface ScreenerResearchPreset {
+  key: string
+  name: string
+  desc: string
+  logic: 'and' | 'or'
+  conditions: ScreenerCondition[]
+  sort: string
+  descending: boolean
+}
+
+/** 某个市场能用的指标、运算符、默认条件和研究口径预置。 */
 export interface ScreenerMetrics {
   market: 'A' | 'HK'
   metrics: ScreenerMetric[]
   operators: { op: string; label: string }[]
   defaults: ScreenerCondition[]
   default_sort: string
+  research_presets: ScreenerResearchPreset[]
 }
 
 /** 筛出来的一行：面板原始数据 + 我的口径命中数 + 风格分。 */
@@ -1449,7 +1461,7 @@ export interface ScreenerFilterResult {
     label: string
     op: string
     op_label: string
-    value: number
+    value: number | string
     remaining: number
   }[]
   items: ScreenerFilterItem[]

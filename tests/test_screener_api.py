@@ -474,3 +474,121 @@ def test_filter_carries_style_match(client, monkeypatch) -> None:
     # 这一行本身就在样本里：比出来的只能是「另一只」，不能是自己
     assert row["style_match"] == "另一只"
     assert 0 <= row["style_score"] < 100
+
+def test_hk_metrics_endpoint_exposes_research_presets(client) -> None:
+    """港股指标接口下发 4 个可编辑研究预置，A 股不给；旧默认条件和排序不变。"""
+    payload = client.get("/api/screener/metrics?market=HK").json()
+
+    assert payload["research_presets"] == screener.research_presets("HK")
+    assert [item["name"] for item in payload["research_presets"]] == [
+        "严格净净资产",
+        "净现金>市值",
+        "宽口径深价值",
+        "风险观察",
+    ]
+    assert payload["defaults"] == screener.HK_DEFAULT_CONDITIONS
+    assert payload["default_sort"] == "dividend_yield_pct"
+    metrics = {item["key"]: item for item in payload["metrics"]}
+    assert metrics["pb_self"]["label"] == "市净率(自算)"
+    assert metrics["market_cap_check"]["kind"] == "text"
+
+    a_share = client.get("/api/screener/metrics?market=A").json()
+    assert a_share["research_presets"] == []
+    assert a_share["defaults"] == screener.DEFAULT_CONDITIONS
+    assert a_share["default_sort"] == "total_yield_pct"
+
+
+def test_hk_research_preset_runs_through_filter_api(client, monkeypatch) -> None:
+    """预置条件可以从接口直接提交筛选；文字条件、排序、空态和坏运算符都对。"""
+    panel = pd.DataFrame(
+        [
+            {
+                "code": "00909",
+                "name": "明源云",
+                "sector_group": "其他",
+                "board": "主板",
+                "listing_years": 6.2,
+                "market_cap_check": "ok",
+                "stale_days": 181.0,
+                "market_cap": 1.3e9,
+                "adt20": 2.6e6,
+                "mc_to_ncav": 0.45,
+                "adj_ncav_to_mc": 1.95,
+                "net_cash_strict": 1.6e9,
+                "net_cash_strict_to_mc": 1.2,
+                "pb_self": 0.28,
+                "dividend_yield_pct": 13.9,
+            },
+            {
+                "code": "01516",
+                "name": "融创服务",
+                "sector_group": "物业管理",
+                "board": "主板",
+                "listing_years": 6.0,
+                "market_cap_check": "ok",
+                "stale_days": 181.0,
+                "market_cap": 1.95e9,
+                "adt20": 1.4e6,
+                "mc_to_ncav": 0.58,
+                "adj_ncav_to_mc": 1.5,
+                "net_cash_strict": 1.0,
+                "net_cash_strict_to_mc": 0.1,
+                "pb_self": 0.32,
+                "dividend_yield_pct": 2.0,
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        screener, "_PANEL_CACHE", {"HK": (time.monotonic(), (panel, _HK_META))}
+    )
+    presets = {
+        item["key"]: item
+        for item in client.get("/api/screener/metrics?market=HK").json()["research_presets"]
+    }
+    strict = presets["strict_net_net"]
+
+    response = client.post(
+        "/api/screener/filter",
+        json={
+            "market": "HK",
+            "conditions": strict["conditions"],
+            "logic": strict["logic"],
+            "sort": strict["sort"],
+            "descending": strict["descending"],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ready"] is True
+    assert [item["code"] for item in body["items"]] == ["00909"]
+    assert body["counts"]["passed"] == 1
+    assert body["steps"][0]["value"] == "其他"
+    assert body["steps"][1]["value"] == "主板"
+    assert body["steps"][-1]["remaining"] == 1
+
+    empty = client.post(
+        "/api/screener/filter",
+        json={
+            "market": "HK",
+            "conditions": [{"metric": "board", "op": "eq", "value": "GEM"}],
+            "sort": "mc_to_ncav",
+            "descending": False,
+        },
+    )
+    assert empty.status_code == 200
+    empty_body = empty.json()
+    assert empty_body["counts"] == {"universe": 2, "passed": 0, "returned": 0}
+    assert empty_body["items"] == []
+    assert empty_body["steps"][0]["remaining"] == 0
+    assert empty_body["steps"][0]["value"] == "GEM"
+
+    bad = client.post(
+        "/api/screener/filter",
+        json={
+            "market": "HK",
+            "conditions": [{"metric": "board", "op": "gt", "value": "主板"}],
+        },
+    )
+    assert bad.status_code == 400
+    assert "是文字，只能用 = 或 ≠" in bad.json()["detail"]

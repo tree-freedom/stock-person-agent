@@ -942,6 +942,8 @@ a { color: inherit; }
   font-size: var(--fs-3); color: var(--muted);
 }
 .pool-filter-minhits { display: inline-flex; align-items: center; gap: 4px; }
+.pool-filter-sort { display: inline-flex; align-items: center; gap: 4px; }
+.pool-filter-sort-key { width: 160px; }
 .pool-filter-tool {
   padding: 2px 0; border: 0; background: transparent;
   color: var(--brand); font: inherit; font-size: var(--fs-3); cursor: pointer;
@@ -2020,6 +2022,10 @@ a { color: inherit; }
 .discover-hits { max-width: 640px; margin-bottom: 12px; }
 .discover-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 8px; }
 .discover-label { flex: 0 0 auto; font-size: var(--fs-2); color: var(--muted); }
+.discover-preset-desc {
+  font-size: var(--fs-2); color: var(--muted); line-height: 1.5;
+  padding: 8px 10px; border-radius: 10px; background: var(--surface-2, var(--accent-soft));
+}
 .discover-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .discover-chip {
   display: inline-flex; align-items: center; gap: 4px;
@@ -4591,6 +4597,8 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   }
   .app-content .pool-filter-tools { flex-wrap: wrap; gap: 8px 12px; }
   .app-content .pool-filter-minhits { flex-wrap: wrap; }
+  .app-content .pool-filter-sort { flex-wrap: wrap; }
+  .app-content .pool-filter-sort-key { flex: 1 1 130px; width: auto !important; min-width: 0; max-width: 100%; }
   .app-content .pool-filter-minhits .ant-input-number { width: 80px; }
   .app-content .pool-filter-tool {
     display: inline-flex; align-items: center; min-height: var(--touch-min); padding: 0 4px;

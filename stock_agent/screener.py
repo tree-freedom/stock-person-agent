@@ -212,6 +212,149 @@ HK_METRICS: tuple[Metric, ...] = (
     _m("change_pct", "涨跌幅", "市场", "%", "", "当日涨跌幅"),
     _m("amount", "成交额", "市场", "港元", "", "当日成交额"),
     _m("turnover_pct", "换手率", "市场", "%", "", "成交额 ÷ 港股市值"),
+
+    # 烟蒂股研究口径 B2：来自 B1 的 hk_balance_snapshots / hk_market_snapshots /
+    # hk_security_meta。原有 pb 保留不动，自算 PB 用新字段 pb_self。
+    _m(
+        "pb_self",
+        "市净率(自算)",
+        "估值",
+        "倍",
+        "low",
+        "总市值 ÷ 归母权益；人民币报表按 HKD/CNY 折算，其他币种不再重复换算",
+    ),
+    _m(
+        "mc_to_ncav",
+        "市值/NCAV",
+        "估值",
+        "倍",
+        "low",
+        "总市值 ÷ 净流动资产(NCAV)；只在两者都大于 0 时计算",
+    ),
+    _m(
+        "adj_ncav_to_mc",
+        "调整后NCAV/市值",
+        "估值",
+        "倍",
+        "high",
+        "调整后NCAV ÷ 总市值；大于 1 表示保守折扣后仍高于市值",
+    ),
+
+    _m(
+        "ncav",
+        "净流动资产(NCAV)",
+        "资产质量",
+        "港元",
+        "high",
+        "流动资产 − 总负债；金融企业口径不可比",
+    ),
+    _m(
+        "adj_ncav",
+        "调整后NCAV",
+        "资产质量",
+        "港元",
+        "high",
+        "广义流动资产 + 0.7×(应收+0.5×合同资产) + 0.5×存货 + 0.3×发展中物业 − 总负债",
+    ),
+    _m("net_cash_strict", "狭义净现金", "净现金", "港元", "high", "现金及等价物 − 债务类合计"),
+    _m(
+        "net_cash_broad",
+        "广义净现金",
+        "净现金",
+        "港元",
+        "high",
+        "广义流动资产 − 债务类合计；不含受限现金",
+    ),
+    _m(
+        "net_cash_strict_to_mc",
+        "狭义净现金/市值",
+        "净现金",
+        "倍",
+        "high",
+        "狭义净现金 ÷ 总市值；大于 1 即狭义净现金超过市值",
+    ),
+    _m(
+        "net_cash_broad_to_mc",
+        "广义净现金/市值",
+        "净现金",
+        "倍",
+        "high",
+        "广义净现金 ÷ 总市值；大于 1 即广义净现金超过市值",
+    ),
+    _m(
+        "broad_liquid_to_ca",
+        "广义流动资产/流动资产",
+        "资产质量",
+        "%",
+        "high",
+        "广义流动资产 ÷ 流动资产；不含受限现金",
+    ),
+    _m("cash_to_ca", "现金及等价物/流动资产", "资产质量", "%", "high", "现金及等价物 ÷ 流动资产"),
+    _m("receivables_to_ca", "应收/流动资产", "资产质量", "%", "low", "应收账款 ÷ 流动资产"),
+    _m(
+        "inventory_property_to_ca",
+        "存货+发展中物业/流动资产",
+        "资产质量",
+        "%",
+        "low",
+        "（存货 + 发展中物业）÷ 流动资产",
+    ),
+    _m(
+        "related_party_to_ca",
+        "应收关联方/流动资产",
+        "资产质量",
+        "%",
+        "low",
+        "应收关联方款项 ÷ 流动资产",
+    ),
+
+    _m(
+        "adt20",
+        "20日均成交额",
+        "流动性",
+        "港元",
+        "high",
+        "最近 20 个交易日成交额均值；冷启动用腾讯日线 close×volume 近似",
+    ),
+    _m(
+        "stale_days",
+        "报告滞后期",
+        "数据",
+        "天",
+        "low",
+        "行情快照日期 − 最新报告期；超过 365 天算 stale",
+    ),
+    _m("listing_years", "上市年数", "数据", "年", "", "按上市日期到面板生成日计算"),
+    Metric(
+        "market_cap_check",
+        "市值校验",
+        "数据",
+        "",
+        "text",
+        "low",
+        "东财市值与 价格×已发行股本 比值在 0.9–1.1 为 ok，否则 fail/missing",
+    ),
+
+    Metric("report_date", "报告期", "数据", "", "text", "", "最新资产负债表报告期（YYYY-MM-DD）"),
+    Metric(
+        "currency",
+        "报表币种",
+        "数据",
+        "",
+        "text",
+        "",
+        "原始报表币种；只有 CNY 报表再按 HKD/CNY 折算，其余东财已折成港元",
+    ),
+    Metric("board", "上市板块", "分类", "", "text", "", "港股主板或 GEM"),
+    Metric(
+        "sector_group",
+        "行业分组",
+        "分类",
+        "",
+        "text",
+        "",
+        "金融 / 地产开发 / 建筑 / 物业管理 / 其他",
+    ),
 )
 HK_METRIC_BY_KEY = {metric.key: metric for metric in HK_METRICS}
 
@@ -563,11 +706,310 @@ def _sync_hk_fundamentals(codes: list[str]) -> dict[str, dict[str, Any]]:
     return fresh
 
 
+HK_SECTOR_GROUP_LABELS: dict[str, str] = {
+    "financial": "金融",
+    "property_dev": "地产开发",
+    "construction": "建筑",
+    "property_mgmt": "物业管理",
+    "other": "其他",
+}
+
+_HK_BALANCE_FIELDS = (
+    "report_date",
+    "statement_currency",
+    "ncav",
+    "adj_ncav",
+    "net_cash_strict",
+    "net_cash_broad",
+    "broad_liquid_to_ca",
+    "cash_to_ca",
+    "receivables_to_ca",
+    "inventory_property_to_ca",
+    "related_party_to_ca",
+)
+_HK_MARKET_FIELDS = (
+    "trade_date",
+    "market_cap_f10",
+    "market_cap_check",
+    "pb_self",
+    "mc_to_ncav",
+    "adt20",
+    "adt20_days",
+    "report_date_used",
+    "stale_days",
+)
+_HK_META_FIELDS = ("board", "listing_date", "sector_group")
+
+
+def _empty_hk_snapshot_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    return (
+        pd.DataFrame(columns=["code", *_HK_BALANCE_FIELDS]),
+        pd.DataFrame(columns=["code", *_HK_MARKET_FIELDS]),
+        pd.DataFrame(columns=["code", *_HK_META_FIELDS]),
+    )
+
+
+def _latest_snapshot_frame(
+    rows: list[Any],
+    fields: tuple[str, ...],
+    date_field: str | None = None,
+) -> pd.DataFrame:
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        data = dict(row._mapping)
+        code = str(data.get("code") or "").strip().zfill(5)
+        data["code"] = code
+        old = latest.get(code)
+        if old is None or (
+            date_field is not None
+            and str(data.get(date_field) or "") > str(old.get(date_field) or "")
+        ):
+            latest[code] = data
+    if not latest:
+        return pd.DataFrame(columns=["code", *fields])
+    return pd.DataFrame(list(latest.values()), columns=["code", *fields])
+
+
+def _load_hk_snapshot_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """读 B1 三张港股快照表的最新行。
+
+    表还没建或库文件不存在时返回空表，旧指标照常可用——B2 的字段是增量能力，
+    不该把旧筛选面板一起拖死。
+    """
+    try:
+        from pathlib import Path
+
+        from sqlalchemy import select
+        from sqlalchemy.exc import OperationalError, ProgrammingError
+
+        from stock_agent.database import (
+            HKBalanceSnapshot,
+            HKMarketSnapshot,
+            HKSecurityMeta,
+            SessionLocal,
+            engine,
+        )
+
+        db_path = engine.url.database
+        if (
+            engine.url.get_backend_name() == "sqlite"
+            and db_path
+            and db_path != ":memory:"
+            and not Path(db_path).exists()
+        ):
+            return _empty_hk_snapshot_frames()
+        session = SessionLocal()
+        try:
+            balance_rows = session.execute(
+                select(
+                    HKBalanceSnapshot.code,
+                    *(getattr(HKBalanceSnapshot, field) for field in _HK_BALANCE_FIELDS),
+                )
+            ).all()
+            market_rows = session.execute(
+                select(
+                    HKMarketSnapshot.code,
+                    *(getattr(HKMarketSnapshot, field) for field in _HK_MARKET_FIELDS),
+                )
+            ).all()
+            meta_rows = session.execute(
+                select(
+                    HKSecurityMeta.code,
+                    *(getattr(HKSecurityMeta, field) for field in _HK_META_FIELDS),
+                )
+            ).all()
+        finally:
+            session.close()
+    except (OperationalError, ProgrammingError) as exc:
+        logger.warning("港股烟蒂快照表暂不可用，B2 指标先留空：%s", exc)
+        return _empty_hk_snapshot_frames()
+    return (
+        _latest_snapshot_frame(balance_rows, _HK_BALANCE_FIELDS, "report_date"),
+        _latest_snapshot_frame(market_rows, _HK_MARKET_FIELDS, "trade_date"),
+        _latest_snapshot_frame(meta_rows, _HK_META_FIELDS),
+    )
+
+
+def _merge_hk_snapshot_frames(
+    frame: pd.DataFrame,
+    balances: pd.DataFrame,
+    markets: pd.DataFrame,
+    metas: pd.DataFrame,
+    *,
+    as_of: date | None = None,
+) -> pd.DataFrame:
+    """把 B1 快照的烟蒂口径列并进港股面板，并算交叉比值。"""
+    panel = frame.copy()
+    panel["code"] = panel["code"].astype(str).str.strip().str.zfill(5)
+    fallback_report = (
+        panel["report_date"].fillna("").astype(str).str.strip().str.slice(0, 10).tolist()
+        if "report_date" in panel.columns
+        else [""] * len(panel)
+    )
+    drop_cols = [
+        "report_date",
+        "currency",
+        "ncav",
+        "adj_ncav",
+        "net_cash_strict",
+        "net_cash_broad",
+        "broad_liquid_to_ca",
+        "cash_to_ca",
+        "receivables_to_ca",
+        "inventory_property_to_ca",
+        "related_party_to_ca",
+        "adj_ncav_to_mc",
+        "net_cash_strict_to_mc",
+        "net_cash_broad_to_mc",
+        "pb_self",
+        "mc_to_ncav",
+        "adt20",
+        "adt20_days",
+        "snapshot_report_date",
+        "balance_report_date",
+        "stale_days",
+        "market_cap_check",
+        "market_cap_f10",
+        "board",
+        "listing_date",
+        "sector_group",
+    ]
+    panel = panel.drop(columns=[col for col in drop_cols if col in panel.columns])
+
+    if balances is not None and not balances.empty:
+        b = balances.copy()
+        for col in _HK_BALANCE_FIELDS:
+            if col not in b.columns:
+                b[col] = float("nan")
+        b["code"] = b["code"].astype(str).str.strip().str.zfill(5)
+        b = b[["code", *_HK_BALANCE_FIELDS]].drop_duplicates("code", keep="last")
+        b = b.rename(
+            columns={
+                "report_date": "balance_report_date",
+                "statement_currency": "currency",
+            }
+        )
+        panel = panel.merge(b, on="code", how="left")
+    if markets is not None and not markets.empty:
+        m = markets.copy()
+        for col in _HK_MARKET_FIELDS:
+            if col not in m.columns:
+                m[col] = float("nan")
+        m["code"] = m["code"].astype(str).str.strip().str.zfill(5)
+        m = m[["code", *_HK_MARKET_FIELDS]].drop_duplicates("code", keep="last")
+        m = m.rename(columns={"report_date_used": "snapshot_report_date"})
+        panel = panel.merge(m, on="code", how="left")
+    if metas is not None and not metas.empty:
+        mt = metas.copy()
+        for col in _HK_META_FIELDS:
+            if col not in mt.columns:
+                mt[col] = ""
+        mt["code"] = mt["code"].astype(str).str.strip().str.zfill(5)
+        mt = mt[["code", *_HK_META_FIELDS]].drop_duplicates("code", keep="last")
+        raw_group = mt["sector_group"]
+        mt["sector_group"] = raw_group.map(
+            lambda value: HK_SECTOR_GROUP_LABELS.get(str(value), str(value))
+            if pd.notna(value) and str(value).strip()
+            else ""
+        )
+        panel = panel.merge(mt, on="code", how="left")
+
+    text_cols = (
+        "currency",
+        "board",
+        "listing_date",
+        "sector_group",
+        "market_cap_check",
+        "snapshot_report_date",
+        "balance_report_date",
+    )
+    for col in text_cols:
+        if col not in panel.columns:
+            panel[col] = ""
+
+    def _text(col: str, limit: int | None = None) -> pd.Series:
+        series = panel[col].fillna("").astype(str).str.strip()
+        return series.str.slice(0, limit) if limit else series
+
+    snapshot_report = _text("snapshot_report_date", 10)
+    balance_report = _text("balance_report_date", 10)
+    fund_report = pd.Series(fallback_report, index=panel.index)
+    report_date = snapshot_report.where(snapshot_report != "", balance_report)
+    panel["report_date"] = report_date.where(report_date != "", fund_report)
+    for col in ("currency", "board", "sector_group", "market_cap_check"):
+        panel[col] = _text(col)
+    panel["listing_date"] = _text("listing_date", 10)
+
+    numeric_cols = (
+        "ncav",
+        "adj_ncav",
+        "net_cash_strict",
+        "net_cash_broad",
+        "broad_liquid_to_ca",
+        "cash_to_ca",
+        "receivables_to_ca",
+        "inventory_property_to_ca",
+        "related_party_to_ca",
+        "market_cap_f10",
+        "pb_self",
+        "mc_to_ncav",
+        "adt20",
+        "adt20_days",
+        "stale_days",
+    )
+    for col in numeric_cols:
+        if col not in panel.columns:
+            panel[col] = float("nan")
+        panel[col] = pd.to_numeric(panel[col], errors="coerce")
+    for col in (
+        "broad_liquid_to_ca",
+        "cash_to_ca",
+        "receivables_to_ca",
+        "inventory_property_to_ca",
+        "related_party_to_ca",
+    ):
+        panel[col] = panel[col] * 100
+
+    base_cap = (
+        pd.to_numeric(panel["market_cap"], errors="coerce")
+        if "market_cap" in panel.columns
+        else pd.Series(float("nan"), index=panel.index, dtype="float64")
+    )
+    cap = panel["market_cap_f10"].where(panel["market_cap_f10"].notna(), base_cap)
+    positive_cap = cap.where(cap > 0)
+    panel["adj_ncav_to_mc"] = panel["adj_ncav"] / positive_cap
+    panel["net_cash_strict_to_mc"] = panel["net_cash_strict"] / positive_cap
+    panel["net_cash_broad_to_mc"] = panel["net_cash_broad"] / positive_cap
+    # 行情/财务没有市值时用东财 F10 市值补上：预置里的「市值≥1亿」等条件和面板显示要一致。
+    panel["market_cap"] = base_cap.where(base_cap.notna(), panel["market_cap_f10"])
+
+    as_of_day = as_of or _today()
+
+    def _listing_years(value: Any) -> float:
+        text = "" if value is None else str(value).strip()
+        if len(text) < 10:
+            return float("nan")
+        try:
+            listed = date.fromisoformat(text[:10])
+        except ValueError:
+            return float("nan")
+        return (as_of_day - listed).days / 365.25
+
+    panel["listing_years"] = panel["listing_date"].map(_listing_years).astype(float)
+    report_dates = pd.to_datetime(panel["report_date"], errors="coerce")
+    fallback_stale = (pd.Timestamp(as_of_day) - report_dates).dt.days
+    panel["stale_days"] = panel["stale_days"].where(
+        panel["stale_days"].notna(), fallback_stale
+    )
+    return panel
+
+
 def build_hk_panel() -> tuple[pd.DataFrame, dict[str, Any]]:
-    """港股全市场面板：新浪行情 + 东财 datacenter 落库的财务指标。
+    """港股全市场面板：新浪行情 + 东财财务指标 + B1 烟蒂快照。
 
     财务指标是逐只取的，第一次要几分钟，之后走增量。取不到的股票只有行情没有财务，
-    不会被丢掉——面板仍是全市场，只是它那几列空着。
+    不会被丢掉——面板仍是全市场，只是它那几列空着。B1 三张快照表的字段不联网，
+    直接读库；表还没数据时这些列留空，旧筛选指标照常工作。
     """
     _stage("港股行情", "HK")
     universe = hk.hk_universe()
@@ -576,9 +1018,16 @@ def build_hk_panel() -> tuple[pd.DataFrame, dict[str, Any]]:
     frame = pd.DataFrame.from_dict(fundamentals, orient="index")
     frame.index.name = "code"
     panel = universe.merge(frame.reset_index(), on="code", how="left")
+    _stage("港股烟蒂快照", "HK")
+    balances, markets, metas = _load_hk_snapshot_frames()
+    panel = _merge_hk_snapshot_frames(panel, balances, markets, metas)
     for metric in HK_METRICS:
         if metric.key not in panel.columns:
-            panel[metric.key] = float("nan")
+            panel[metric.key] = "" if metric.kind == "text" else float("nan")
+        elif metric.kind == "number":
+            panel[metric.key] = pd.to_numeric(panel[metric.key], errors="coerce")
+        else:
+            panel[metric.key] = panel[metric.key].fillna("").astype(str)
     # 换手率 = 成交额 ÷ 港股市值；没有港股市值就算不出来
     turnover = panel["amount"] / panel["float_cap"] * 100
     panel["turnover_pct"] = turnover.where(
@@ -944,6 +1393,96 @@ HK_DEFAULT_CONDITIONS: list[dict[str, Any]] = [
     {"metric": "dividend_yield_pct", "op": "gt", "value": 3},
 ]
 
+# 烟蒂股研究口径预置（B2）：只是可编辑的筛选模板，不覆盖上面的默认条件，
+# 也不写进用户的 screen_presets。点一下载入条件后可以继续改，再存成自己的预设。
+# 阈值对应研究文档第 4/5 节口径；仅用于事实筛选，不是买入建议。
+HK_RESEARCH_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "strict_net_net",
+        "name": "严格净净资产",
+        "desc": (
+            "主板、上市≥3年、非金融/地产开发/建筑/物业管理的其他行业；市值≥1亿港元、"
+            "20日均成交额≥100万；市值≤2/3 NCAV 且保守折扣后 NCAV 仍高于市值。"
+            "仅作研究筛选，不是买入建议。"
+        ),
+        "logic": "and",
+        "conditions": [
+            {"metric": "sector_group", "op": "eq", "value": "其他"},
+            {"metric": "board", "op": "eq", "value": "主板"},
+            {"metric": "listing_years", "op": "gte", "value": 3},
+            {"metric": "market_cap_check", "op": "eq", "value": "ok"},
+            {"metric": "stale_days", "op": "lte", "value": 365},
+            {"metric": "market_cap", "op": "gte", "value": 1e8},
+            {"metric": "adt20", "op": "gte", "value": 1e6},
+            {"metric": "mc_to_ncav", "op": "lte", "value": 2 / 3},
+            {"metric": "adj_ncav_to_mc", "op": "gt", "value": 1},
+        ],
+        "sort": "mc_to_ncav",
+        "descending": False,
+    },
+    {
+        "key": "net_cash_over_cap",
+        "name": "净现金>市值",
+        "desc": (
+            "非金融、市值校验通过、报告≤365天，且狭义净现金（现金等价物 − 债务类合计）"
+            "大于总市值。先看现金能否动用、是否受限/存关联方，仅作研究观察。"
+        ),
+        "logic": "and",
+        "conditions": [
+            {"metric": "sector_group", "op": "ne", "value": "金融"},
+            {"metric": "market_cap_check", "op": "eq", "value": "ok"},
+            {"metric": "stale_days", "op": "lte", "value": 365},
+            {"metric": "net_cash_strict_to_mc", "op": "gt", "value": 1},
+        ],
+        "sort": "net_cash_strict_to_mc",
+        "descending": True,
+    },
+    {
+        "key": "wide_deep_value",
+        "name": "宽口径深价值",
+        "desc": (
+            "非金融、市值校验通过、报告≤365天，自算 PB<0.5、狭义净现金>0、股息率≥4%、"
+            "市值≥10亿港元、20日均成交额≥200万。高股息可能含一次性，仅作研究观察。"
+        ),
+        "logic": "and",
+        "conditions": [
+            {"metric": "sector_group", "op": "ne", "value": "金融"},
+            {"metric": "market_cap_check", "op": "eq", "value": "ok"},
+            {"metric": "stale_days", "op": "lte", "value": 365},
+            {"metric": "pb_self", "op": "lt", "value": 0.5},
+            {"metric": "net_cash_strict", "op": "gt", "value": 0},
+            {"metric": "dividend_yield_pct", "op": "gte", "value": 4},
+            {"metric": "market_cap", "op": "gte", "value": 1e9},
+            {"metric": "adt20", "op": "gte", "value": 2e6},
+        ],
+        "sort": "pb_self",
+        "descending": False,
+    },
+    {
+        "key": "risk_watch",
+        "name": "风险观察",
+        "desc": (
+            "主板、上市≥3年、非金融/地产开发/建筑/物业管理的其他行业，市值≥1亿、"
+            "20日均成交额≥100万且市值≤2/3 NCAV，但保守折扣后 NCAV 不高于市值；"
+            "只作风险观察，不进入严格池。"
+        ),
+        "logic": "and",
+        "conditions": [
+            {"metric": "sector_group", "op": "eq", "value": "其他"},
+            {"metric": "board", "op": "eq", "value": "主板"},
+            {"metric": "listing_years", "op": "gte", "value": 3},
+            {"metric": "market_cap_check", "op": "eq", "value": "ok"},
+            {"metric": "stale_days", "op": "lte", "value": 365},
+            {"metric": "market_cap", "op": "gte", "value": 1e8},
+            {"metric": "adt20", "op": "gte", "value": 1e6},
+            {"metric": "mc_to_ncav", "op": "lte", "value": 2 / 3},
+            {"metric": "adj_ncav_to_mc", "op": "lte", "value": 1},
+        ],
+        "sort": "mc_to_ncav",
+        "descending": False,
+    },
+)
+
 DEFAULT_SORTS = {"A": "total_yield_pct", "HK": "dividend_yield_pct"}
 
 
@@ -954,3 +1493,28 @@ def default_conditions(market: str = "A") -> list[dict[str, Any]]:
 def default_sort(market: str = "A") -> str:
     catalog_of(market)
     return DEFAULT_SORTS[market]
+
+
+def research_presets(market: str = "A") -> list[dict[str, Any]]:
+    """港股烟蒂研究口径预置（可编辑副本）；A 股暂不提供。"""
+    _, by_key = catalog_of(market)
+    if market != "HK":
+        return []
+    presets: list[dict[str, Any]] = []
+    for item in HK_RESEARCH_PRESETS:
+        conditions = validate_conditions(list(item["conditions"]), market)
+        sort = str(item["sort"])
+        if sort not in by_key:
+            raise ValueError(f"预置「{item['name']}」的排序字段「{sort}」不在港股目录里")
+        presets.append(
+            {
+                "key": item["key"],
+                "name": item["name"],
+                "desc": item["desc"],
+                "logic": item["logic"],
+                "conditions": conditions,
+                "sort": sort,
+                "descending": bool(item["descending"]),
+            }
+        )
+    return presets
