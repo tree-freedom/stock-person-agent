@@ -165,6 +165,7 @@ from stock_agent.screener import (
     metric_catalog,
     panel_state,
     rank_panel,
+    research_presets,
     start_panel_build,
     validate_conditions,
 )
@@ -1323,6 +1324,7 @@ def screener_metrics(market: ScreenMarket = "A"):
         "operators": [{"op": op, "label": OPERATOR_LABELS[op]} for op in OPERATORS],
         "defaults": default_conditions(market),
         "default_sort": default_sort(market),
+        "research_presets": research_presets(market),
     }
 
 
