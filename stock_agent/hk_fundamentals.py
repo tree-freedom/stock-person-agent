@@ -1107,28 +1107,32 @@ def bootstrap_hk_fundamentals(
 
 def run_hk_meta_sync_job() -> dict[str, object]:
     """给调度器用：定时刷新证券/公司元数据；异常不外抛，保留旧数据。"""
-    init_db()
-    db = SessionLocal()
+    db = None
     try:
+        init_db()
+        db = SessionLocal()
         return sync_hk_meta(db)
     except Exception:  # noqa: BLE001 - 定时任务不该把调度器带崩
         logger.warning("港股元数据同步失败", exc_info=True)
         return {"error": "同步失败"}
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
 
 def run_hk_fundamentals_sync_job() -> dict[str, object]:
     """给调度器用：每日收盘后同步财报底座与行情快照；异常不外抛，保留旧快照。"""
-    init_db()
-    db = SessionLocal()
+    db = None
     try:
+        init_db()
+        db = SessionLocal()
         return sync_hk_fundamentals(db)
     except Exception:  # noqa: BLE001 - 定时任务不该把调度器带崩
         logger.warning("港股财报底座同步失败", exc_info=True)
         return {"error": "同步失败"}
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
 
 def main(argv: list[str] | None = None) -> None:

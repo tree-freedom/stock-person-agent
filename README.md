@@ -114,7 +114,7 @@ python app.py
 
 默认节拍（Asia/Shanghai）：记忆整理每小时 :05 / :35；计划与阻碍每小时 :10 / :40；今日推荐每小时 :20 / :50；公告监控工作日 08:30、12:30、18:30、22:30；哨兵口径扫描每日 18:10；证据刷新 18:20；判断点复核 18:40；估值刷新 17:00；信号扫描 19:05；标的池同步 08:40（行业同步 08:45 / 08:50）；数据源体检每小时第 7 分；价格轮询每 5 分钟；通知分发每 30 秒；数据库备份每日 03:00；周日 20:00 推送周报。
 
-后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`。A 股全市场行情由交易所官方名单定成员，新浪全表做备源；港股代码表仍由新浪港股全表定成员（中文名与行情），港交所官方名单做备源/交叉校验；东财完整时当加速层，不可用时 A 股退回腾讯批量估值（不提供 60 日涨跌幅），港股 PB 继续缺省。
+后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`、`ENABLE_HK_FUNDAMENTALS_SYNC=false`。港股烟蒂股数据底座默认关闭；设 `ENABLE_HK_FUNDAMENTALS_SYNC=true` 后每日 09:00 刷新港股证券/公司元数据、17:40 写入财报与行情快照（Asia/Shanghai）。首次可先运行 `.venv/bin/python -m stock_agent.hk_fundamentals bootstrap` 建库并核对，再打开开关。A 股全市场行情由交易所官方名单定成员，新浪全表做备源；港股代码表仍由新浪港股全表定成员（中文名与行情），港交所官方名单做备源/交叉校验；东财完整时当加速层，不可用时 A 股退回腾讯批量估值（不提供 60 日涨跌幅），港股 PB 继续缺省。
 
 ## 连接
 
