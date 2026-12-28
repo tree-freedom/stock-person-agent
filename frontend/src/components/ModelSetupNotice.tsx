@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button } from 'antd'
 import { api } from '../api'
+import { isOwner, useAuth } from '../auth'
 
 /**
  * 未配置模型服务时固定在「今天」和设置页顶部的提示条。
@@ -10,9 +11,15 @@ import { api } from '../api'
 export default function ModelSetupNotice() {
   const navigate = useNavigate()
   const location = useLocation()
+  const { me } = useAuth()
+  const owner = isOwner(me)
   const [missing, setMissing] = useState(false)
 
   useEffect(() => {
+    if (!owner) {
+      setMissing(false)
+      return
+    }
     let alive = true
     const refresh = () => {
       api
@@ -32,7 +39,7 @@ export default function ModelSetupNotice() {
       window.removeEventListener('sa-connections-changed', refresh)
       window.removeEventListener('sa-settings-changed', refresh)
     }
-  }, [])
+  }, [owner])
 
   const goConfigure = () => {
     const onSettings = location.pathname === '/settings'
@@ -48,7 +55,7 @@ export default function ModelSetupNotice() {
     }, 60)
   }
 
-  if (!missing) return null
+  if (!owner || !missing) return null
 
   return (
     <div className="model-setup-notice" role="status">

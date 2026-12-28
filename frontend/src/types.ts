@@ -1895,6 +1895,18 @@ export interface AuthUserInfo {
   id: number
   username: string
   display_name: string
+  role: string
+}
+
+/** 主人管理页账号资料：接口永不返回密码或密码哈希。 */
+export interface AdminUser {
+  id: number
+  username: string
+  display_name: string
+  role: string
+  disabled: boolean
+  created_at: string | null
+  last_login_at: string | null
 }
 
 export interface AuthMe {

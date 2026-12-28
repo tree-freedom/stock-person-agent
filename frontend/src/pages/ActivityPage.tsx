@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Input, Skeleton, Switch, message } from 'antd'
 import { api } from '../api'
+import { isOwner, useAuth } from '../auth'
 import { date, dateTime } from '../format'
 import { StateTag } from '../components/StateTag'
 import type { Tone } from '../components/StateTag'
@@ -66,6 +67,8 @@ export default function ActivityPage() {
 
 function ActivityView() {
   const navigate = useNavigate()
+  const { me } = useAuth()
+  const owner = isOwner(me)
   const [days, setDays] = useState(7)
   const [includeQuiet, setIncludeQuiet] = useState(false)
   const [filter, setFilter] = useState<FilterKey>('all')
@@ -262,12 +265,14 @@ function ActivityView() {
             </div>
           </div>
 
-          <KernelPanel
-            autonomy={data.autonomy}
-            busy={kernelBusy}
-            onToggle={toggleKernel}
-            onWake={wakeKernel}
-          />
+          {owner ? (
+            <KernelPanel
+              autonomy={data.autonomy}
+              busy={kernelBusy}
+              onToggle={toggleKernel}
+              onWake={wakeKernel}
+            />
+          ) : null}
 
           <section className="activity-panel">
             <div className="activity-panel-head">

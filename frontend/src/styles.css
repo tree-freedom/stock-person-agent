@@ -4946,3 +4946,51 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- 主人管理：账号管理（批 2） ---------- */
+.admin-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.admin-title {
+  margin: 0; font-family: var(--font-display); font-size: var(--fs-5);
+  font-weight: 700; line-height: 1.3; color: var(--ink);
+}
+.admin-sub {
+  margin: 4px 0 0; max-width: 780px; font-size: var(--fs-2);
+  line-height: 1.55; color: var(--muted);
+}
+.admin-card .ant-card-body { padding: 12px 16px 16px; }
+.admin-card .ant-table-content { overflow-x: auto; max-width: 100%; }
+.admin-card .ant-table-cell { vertical-align: middle; }
+.admin-user-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.admin-user-cell strong {
+  color: var(--ink); font-size: var(--fs-3); font-weight: 600; overflow-wrap: anywhere;
+}
+.admin-user-cell span, .admin-muted {
+  color: var(--muted); font-size: var(--fs-2); overflow-wrap: anywhere;
+}
+.admin-role-select { min-width: 110px; }
+.admin-error-block {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 16px 4px; color: var(--tone-bad-fg); font-size: var(--fs-2);
+}
+.admin-form { display: flex; flex-direction: column; gap: 12px; }
+.admin-field { display: flex; flex-direction: column; gap: 6px; }
+.admin-field > label { font-size: var(--fs-2); color: var(--muted); }
+.admin-password-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.admin-password-row .ant-input-affix-wrapper { flex: 1 1 200px; min-width: 0; }
+.admin-form-error {
+  font-size: var(--fs-2); line-height: 1.45; color: var(--tone-bad-fg);
+  overflow-wrap: anywhere;
+}
+.admin-form-note { margin: 0; font-size: var(--fs-1); line-height: 1.55; color: var(--muted); }
+.settings-grid--single { grid-template-columns: minmax(0, 1fr); }
+.settings-role-note {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--border-soft);
+  border-radius: var(--radius-s); background: var(--surface); color: var(--muted);
+  font-size: var(--fs-2); line-height: 1.55;
+}
+@media (max-width: 1079px) {
+  .admin-card .ant-card-body { padding: 12px; }
+  .admin-password-row .ant-input-affix-wrapper { flex-basis: 100%; }
+  .admin-password-row .ant-btn { width: 100%; min-height: var(--touch-min); }
+  .admin-form .ant-input, .admin-form .ant-input-affix-wrapper { font-size: 16px; }
+}

@@ -1,9 +1,10 @@
 """应用内账号登录：账号密码登录、会话 cookie 与请求级鉴权。
 
 账户来自本机 auth_users（角色 owner / user / test），业务数据按 user_id 严格隔离；
-旧 guest 账号在迁移时停用并清会话，不开放注册（主人建号入口在后续批次）。
+旧 guest 账号在迁移时停用并清会话，不开放注册（主人通过管理页或 CLI 建号）。
 - 未登录访问 /api/* 返回 401；
 - 登录后请求只读写当前账号的个人数据（主数据与全局配置共享）；
+- 系统设置与账号管理接口仅主人（owner）可调用，非主人返回 403；
 - 公网暴露时在反向代理前开启 HTTPS，并设置 AUTH_ENABLED=true 与账号密码。
 """
 
@@ -20,6 +21,7 @@ from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
 
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -67,6 +69,21 @@ _current_user: ContextVar[AuthContext | None] = ContextVar(
 
 def current_user() -> AuthContext | None:
     return _current_user.get()
+
+
+def require_owner() -> AuthContext | None:
+    """FastAPI 依赖：系统设置与账号管理接口仅主人可用。
+
+    未开启登录时按本地主人放行；开启后未登录回 401，非 owner 回 403。
+    """
+    if not auth_enabled():
+        return None
+    ctx = current_user()
+    if ctx is None:
+        raise HTTPException(401, "请先登录")
+    if ctx.role != "owner":
+        raise HTTPException(403, "仅主人可以执行此操作")
+    return ctx
 
 
 def auth_enabled() -> bool:
@@ -262,7 +279,12 @@ def me_payload(ctx: AuthContext | None) -> dict[str, Any]:
         return {
             "authenticated": True,
             "auth_enabled": False,
-            "user": {"id": 0, "username": "local", "display_name": "本地"},
+            "user": {
+                "id": 0,
+                "username": "local",
+                "display_name": "本地",
+                "role": "owner",
+            },
         }
     if ctx is None:
         return {"authenticated": False, "auth_enabled": True, "user": None}
@@ -273,6 +295,7 @@ def me_payload(ctx: AuthContext | None) -> dict[str, Any]:
             "id": ctx.id,
             "username": ctx.username,
             "display_name": ctx.display_name,
+            "role": ctx.role,
         },
     }
 

@@ -170,7 +170,20 @@ python app.py
 
 - 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录；个人数据归到本地主人工作区（`auth_users` 里 role=owner 的账号，默认 id=1）。
 - 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时仅在账号不存在时创建主人账号（role=owner），不会重置已有账号的密码、角色或停用状态。旧访客账号（guest）在迁移时统一停用并清掉其登录会话（保留账号记录）。登录后通过 `POST /api/auth/logout` 退出。
-- 多账号隔离：自选、交易、持仓、记忆文档、研究判断、助理会话与个人权限等 46 张个人表都按 `user_id` 隔离，每个账号只能读写自己的数据（主人也一样看不到别的账号业务数据）；证券主数据、行情估值与全局模型 / 内核配置等全局表共享。角色分为 `owner`（唯一主人）、`user`、`test` 三种。不开放注册，主人建号入口（CLI 与管理页）在后续批次提供；助理的长期授权与个人 digest 从 `app_settings` 迁到 `user_settings`，按账号各存一份；个人后台定时任务按主人作用域运行。
+- 多账号隔离：自选、交易、持仓、记忆文档、研究判断、助理会话与个人权限等 46 张个人表都按 `user_id` 隔离，每个账号只能读写自己的数据（主人也一样看不到别的账号业务数据）；证券主数据、行情估值与全局模型 / 内核配置等全局表共享。角色分为 `owner`（唯一主人）、`user`、`test` 三种。不开放注册：主人登录后可从左侧导航「账号」（`/admin/users`）建号、停用 / 启用、改角色与重置密码，或用下面的命令行；主人账号不能停用或改角色，旧 `guest` 不出现在管理列表。密码只保存 scrypt 哈希，管理页与接口都不回显密码；停用或重置密码会立即清掉该账号全部登录会话。助理的长期授权与个人 digest 从 `app_settings` 迁到 `user_settings`，按账号各存一份；个人后台定时任务按主人作用域运行。
+- 角色权限：系统设置与运维接口（`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`/api/datasource/health?live=1`）及 `/api/admin/users*` 仅主人可调用，普通账号与测试账号返回 403；前端对非主人隐藏「账号」入口、设置页的研究模型 / 系统区、模型未配置提示条与活动页的内核操作。非主人设置页只保留个人记忆与退出登录。数据源体检 `GET /api/datasource/health` 不带 `live` 时仍公开给探针。
+- 账号管理命令行（在应用环境里执行，默认连接 `DATABASE_URL`）：
+
+  ```bash
+  python -m stock_agent.accounts list
+  python -m stock_agent.accounts create alice --role user --generate-password
+  python -m stock_agent.accounts disable alice
+  python -m stock_agent.accounts enable alice
+  python -m stock_agent.accounts set-role alice --role test
+  python -m stock_agent.accounts reset-password alice --generate-password
+  ```
+
+  `create` / `reset-password` 用 `--generate-password` 由系统生成随机密码，只在本次终端输出一次；用 `--password` 由主人设置时输出里不会出现密码。命令行同样不能建 / 改主人，也不能停用主人。
 - 从旧单账号库升级：先备份数据库，再运行迁移脚本（`--dry-run` 只读预览；`--apply` 单事务执行，中途失败整体回滚；同一个库重复运行会直接跳过）：
 
   ```bash
@@ -179,7 +192,7 @@ python app.py
   ```
 
   脚本会重建 46 张个人表（补 `user_id` 外键与索引、唯一键改为含 `user_id` 的复合键）、创建 `user_settings` 与 `schema_migrations`、迁移个人键、把 id=1 主人角色改为 `owner`、停用旧 guest 并清会话。迁移后不再兼容旧版单账号镜像，回滚需恢复迁移前备份（或先停用非主人账号并清其会话）。
-- 登录接口为 `POST /api/auth/login`；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
+- 登录接口为 `POST /api/auth/login`；`GET /api/auth/me` 返回当前账号与角色（`role`）。会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
 - 兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`。开启后除登录、退出、当前账号与数据源体检外，`/api/*` 均要求已登录。
 
 ### 行情数据源

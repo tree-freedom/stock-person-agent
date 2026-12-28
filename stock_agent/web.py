@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent import (
     activity,
+    admin_routes,
     assistant,
     assistant_permissions,
     auth,
@@ -421,6 +422,7 @@ app.add_middleware(auth.AuthMiddleware)
 # 后加的中间件包在最外层，401/静态资源响应也能带上安全头
 app.add_middleware(http_security.SecurityHeadersMiddleware)
 app.include_router(auth_routes.router)
+app.include_router(admin_routes.router)
 
 
 def _iso(value) -> str | None:
@@ -889,7 +891,7 @@ def remove_watchlist_item(security_id: int, db: DbSession):
     return {"ok": True}
 
 
-@app.post("/api/securities/universe/sync")
+@app.post("/api/securities/universe/sync", dependencies=[Depends(auth.require_owner)])
 def sync_security_universe(db: DbSession):
     """手动刷新标的池。每日 08:40 会自动跑一次，这里只用于应急。"""
     return {"ok": True, **sync_universe(db)}
@@ -2735,13 +2737,13 @@ class AgentKernelToggleIn(BaseModel):
     enabled: bool = True
 
 
-@app.get("/api/agent-kernel")
+@app.get("/api/agent-kernel", dependencies=[Depends(auth.require_owner)])
 def get_agent_kernel(db: DbSession):
     """常驻智能体内核概况：开关、下次醒来、今日唤醒次数与行程。"""
     return kernel.overview(db)
 
 
-@app.post("/api/agent-kernel/toggle")
+@app.post("/api/agent-kernel/toggle", dependencies=[Depends(auth.require_owner)])
 def toggle_agent_kernel(payload: AgentKernelToggleIn, db: DbSession):
     """暂停 / 恢复常驻内核；恢复时顺便把下次醒来拨到现在。"""
     kernel.set_enabled(db, payload.enabled)
@@ -2750,7 +2752,7 @@ def toggle_agent_kernel(payload: AgentKernelToggleIn, db: DbSession):
     return kernel.overview(db)
 
 
-@app.post("/api/agent-kernel/wake")
+@app.post("/api/agent-kernel/wake", dependencies=[Depends(auth.require_owner)])
 def wake_agent_kernel(db: DbSession):
     """手动唤醒：把下次醒来拨到现在，调度器下一分钟接上。"""
     kernel.request_wake(db, "手动唤醒")
@@ -2769,7 +2771,7 @@ def notify_dispatch(tasks: BackgroundTasks):
     return {"ok": True, "message": "通知分发已开始"}
 
 
-@app.post("/api/feishu/test")
+@app.post("/api/feishu/test", dependencies=[Depends(auth.require_owner)])
 def test_feishu():
     try:
         sent = FeishuNotifier(settings).send(
@@ -2784,12 +2786,12 @@ def test_feishu():
         raise HTTPException(400, str(exc)) from exc
 
 
-@app.get("/api/feishu/status")
+@app.get("/api/feishu/status", dependencies=[Depends(auth.require_owner)])
 def feishu_status():
     return integration_status(settings)
 
 
-@app.post("/api/feishu/connect")
+@app.post("/api/feishu/connect", dependencies=[Depends(auth.require_owner)])
 def connect_feishu():
     if integration_status(settings)["connected"]:
         raise HTTPException(409, "飞书已经连接，如需更换账号请先断开")
@@ -2797,7 +2799,7 @@ def connect_feishu():
     return session.public()
 
 
-@app.get("/api/feishu/connect/{session_id}")
+@app.get("/api/feishu/connect/{session_id}", dependencies=[Depends(auth.require_owner)])
 def feishu_connect_status(session_id: str):
     session = feishu_registration.get(session_id)
     if not session:
@@ -2805,7 +2807,7 @@ def feishu_connect_status(session_id: str):
     return session.public()
 
 
-@app.delete("/api/feishu/connection")
+@app.delete("/api/feishu/connection", dependencies=[Depends(auth.require_owner)])
 def disconnect_feishu():
     feishu_registration.store.remove()
     return {"ok": True}
@@ -2825,6 +2827,8 @@ def datasource_health(db: DbSession, live: bool = False):
     否则备用源顶住的时候会一直误报。live=1 会当场跑一次体检，耗时约 40 秒。
     """
     if live:
+        # 手动体检会真实访问外部数据源，开启登录后只允许主人触发；Gatus 不带 live 的探活仍公开
+        auth.require_owner()
         probe_datasources()
     report = datasource_status(db)
     return JSONResponse(report, status_code=200 if report["healthy"] else 503)
@@ -2845,7 +2849,7 @@ def _runtime_payload(runtime: Any) -> dict[str, Any]:
     }
 
 
-@app.get("/api/settings")
+@app.get("/api/settings", dependencies=[Depends(auth.require_owner)])
 def read_settings(db: DbSession) -> dict:
     """研究模型、按功能选模型与运行参数。模型清单来自网关，失败时退回兜底。"""
     models = available_models(settings)
@@ -2869,7 +2873,7 @@ def read_settings(db: DbSession) -> dict:
     }
 
 
-@app.patch("/api/settings")
+@app.patch("/api/settings", dependencies=[Depends(auth.require_owner)])
 def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
     if (
         payload.research_model is None
@@ -2911,7 +2915,7 @@ def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
     }
 
 
-@app.post("/api/backup")
+@app.post("/api/backup", dependencies=[Depends(auth.require_owner)])
 def trigger_backup():
     """手动备份：定时任务之外，想立刻留一份就点这个。"""
     try:
@@ -2920,12 +2924,12 @@ def trigger_backup():
         raise HTTPException(500, f"备份失败：{exc}") from exc
 
 
-@app.get("/api/backup")
+@app.get("/api/backup", dependencies=[Depends(auth.require_owner)])
 def read_backup():
     return {"latest": latest_backup(settings), "keep": 7}
 
 
-@app.get("/api/ifind/status")
+@app.get("/api/ifind/status", dependencies=[Depends(auth.require_owner)])
 def ifind_status() -> dict:
     """iFinD（同花顺）接入状态：钥匙取到了没有、今天还能调多少次。
 
@@ -2958,13 +2962,13 @@ def ifind_status() -> dict:
     }
 
 
-@app.get("/api/connections")
+@app.get("/api/connections", dependencies=[Depends(auth.require_owner)])
 def read_connections() -> dict:
     """所有外部连接（通知渠道 / 模型服务 / 数据源）的当前状态；不回密钥明文。"""
     return {"items": connections.list_public(settings)}
 
 
-@app.put("/api/connections/{kind}")
+@app.put("/api/connections/{kind}", dependencies=[Depends(auth.require_owner)])
 def write_connection(
     kind: str, payload: Annotated[dict[str, Any] | None, Body()] = None
 ) -> dict:
@@ -2975,7 +2979,7 @@ def write_connection(
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/connections/{kind}")
+@app.delete("/api/connections/{kind}", dependencies=[Depends(auth.require_owner)])
 def delete_connection(kind: str) -> dict:
     try:
         item = connections.remove_connection(kind, settings)
@@ -2984,7 +2988,7 @@ def delete_connection(kind: str) -> dict:
     return {"ok": True, "item": item}
 
 
-@app.post("/api/connections/llm/profiles")
+@app.post("/api/connections/llm/profiles", dependencies=[Depends(auth.require_owner)])
 def create_llm_profile(
     payload: Annotated[dict[str, Any] | None, Body()] = None,
 ) -> dict:
@@ -2995,7 +2999,7 @@ def create_llm_profile(
     return {"ok": True, "item": item}
 
 
-@app.put("/api/connections/llm/profiles/{profile_id}")
+@app.put("/api/connections/llm/profiles/{profile_id}", dependencies=[Depends(auth.require_owner)])
 def update_llm_profile(
     profile_id: str,
     payload: Annotated[dict[str, Any] | None, Body()] = None,
@@ -3007,7 +3011,10 @@ def update_llm_profile(
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/connections/llm/profiles/{profile_id}")
+@app.delete(
+    "/api/connections/llm/profiles/{profile_id}",
+    dependencies=[Depends(auth.require_owner)],
+)
 def delete_llm_profile(profile_id: str) -> dict:
     try:
         item = connections.remove_llm_profile(profile_id, settings)
@@ -3016,7 +3023,10 @@ def delete_llm_profile(profile_id: str) -> dict:
     return {"ok": True, "item": item}
 
 
-@app.post("/api/connections/llm/profiles/{profile_id}/test")
+@app.post(
+    "/api/connections/llm/profiles/{profile_id}/test",
+    dependencies=[Depends(auth.require_owner)],
+)
 def test_llm_profile(profile_id: str) -> dict:
     ok, message = test_llm_connection(settings, profile_id=profile_id)
     if not ok:
@@ -3024,7 +3034,7 @@ def test_llm_profile(profile_id: str) -> dict:
     return {"ok": True, "message": message}
 
 
-@app.post("/api/connections/{kind}/test")
+@app.post("/api/connections/{kind}/test", dependencies=[Depends(auth.require_owner)])
 def test_connection(kind: str) -> dict:
     try:
         return connections.test_connection(kind, settings)

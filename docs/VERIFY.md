@@ -40,6 +40,7 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
 - 若改动落在模型 / AI 调用链（例如账户隔离批 1 的助理作用域），按用户约定还要在隔离实例里用真实模型服务商跑一遍主链路（凭据只从本机环境注入，不写进仓库、日志或回报；记录实际模型名与落库归属），本机假网关仍用于错误分支与边界。
 - 改了行情数据源 / 标的池同步时：在隔离实例里真实调用一次 `POST /api/securities/universe/sync` 与 `GET /api/datasource/health?live=1`（只连临时库）；试坏用一次性脚本 monkeypatch 主源抛错，确认 A 股退新浪备源、港股退港交所官方名单（或旧数据不被标记退市）、东财失败不拖垮港股成员且整轮同步不被单项拖垮。
 - 验证账号与数据隔离（批 1）：迁移演练只用旧库副本（`--dry-run` 与 `--apply` 各跑两遍确认幂等，中途失败用测试脚本注入确认整事务回滚；逐表核对行数 / 数据摘要、`PRAGMA quick_check`）。隔离实例里开启 `AUTH_ENABLED=true`，用两个账号分别登录（测试账号只建在临时库里；不要读生产账号密码）：各自只能看到自己的自选 / 交易 / 记忆 / 助理会话，跨账号读写返回 404 或查无数据，主人也看不到对方业务数据；个人后台任务只写主人作用域。助理链路用真实模型服务商跑一条对话并核对会话 / 消息的 `user_id` 与实际 `model`；接口与单元回归见 `tests/test_accounts_batch1.py`。
+- 验证角色与建号入口（批 2）：隔离实例开启 `AUTH_ENABLED=true`（同一镜像 + 线上库副本，账号用隔离实例自己的；不要读用户账号密码），用主人登录走查 `/admin/users` 或 `python -m stock_agent.accounts`：建一个普通账号与一个测试账号（密码可现场设置或随机生成），分别登录确认互相看不到对方数据、主人也看不到新账号业务数据；普通 / 测试账号调 `/api/admin/users*` 与系统设置 / 运维接口（`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`/api/datasource/health?live=1`）全部 403；界面只看到个人记忆与退出登录，不出现账号导航、研究模型 / 系统区、模型未配置提示条和内核操作；主人管理页可停用 / 启用、改角色（下一请求立即生效）、重置密码（旧会话立即失效、旧密码失效）；确认列表 / 接口 / 页面源码都不出现密码或密码哈希。桌面 1440 与手机 390 都走一遍并截图（无横向溢出）；涉及模型配置 / 调用链路时按用户约定用真实模型服务商验证主人仍能正常读写设置与调用模型；接口与单元回归见 `tests/test_accounts_batch2.py`。
 
 ## 3. 在浏览器里试坏它
 
@@ -105,3 +106,21 @@ export DATABASE_URL="sqlite:///$VERIFY_DIR/verify.db" \
   - 全页面巡检（1440）：两个账号各走今天 / 自选资讯 / 找股 / 交易 / 我的（持仓、自选、提醒、交易、模拟、框架）/ 复盘 / 活动 / 设置 / 个股详情 2 只，共 15 页全部渲染、无 MissingUserScope / 加载失败文案、无横向溢出、`/api/` 4xx+ 0 条、console 错误 0、JS 异常 0。
   - 响应式（测试账号 390×844 / 360×800 / 768×1024）：今天 / 自选 / 设置 / 助理抽屉 `scrollWidth === innerWidth`（768 设置页 758≤768），输入控件字号 ≥16px，设置记忆文本框 16px。截图 `/tmp/verify-accounts-batch1/shots/*.png`（不入库）。首轮走查 console 有 2 条预期网络错误（跨账号读会话 404、错误密码登录 401），无 JS 异常；全页面巡检脚本 0 条。
 - 未跑 / 边界：没有推送 GitHub、没有合并 main、没有上线或替换容器、没有在生产库执行迁移或在生产建账号；只读副本演练不代表已对生产执行迁移。真实模型只跑了一条最小对话（流式中断 / 超时 / 配额等分支继续由单测与假网关覆盖）。
+
+## 8. 实测基线（2026-12-28，账户与角色批 2：主人建号入口与系统设置权限）
+
+- 环境：工作树 `.worktrees/accounts-batch2`（分支 `feat/accounts-batch2`，已 rebase 到 main `e4cf9e4`，含港股 B1 与手机筛股页溢出修复）；Python 用主仓库 `.venv/bin/python`；前端按门禁把 `frontend/node_modules` 临时软链到主仓库依赖后跑 lint + build（验证完删除软链）。
+- `.venv/bin/python -m ruff check .`：退出码 0，`All checks passed!`。
+- `.venv/bin/python -m pytest -q`（`FEISHU_*` / `ARK_API_KEY` 置空）：退出码 0，`1106 passed in 615.13s (0:10:15)`（新增 `tests/test_accounts_batch2.py` 11 条；批 1 基线 1063 passed，main 合入港股 B1 后增加 32 条）。
+- `(cd frontend && corepack pnpm run lint && corepack pnpm run build)`：退出码 0，`eslint .` 通过，`tsc -b && vite build` 通过（1.20s）。
+- 定向回归：`tests/test_accounts_batch2.py tests/test_auth.py` 22 passed in 83.15s；再跑 `tests/test_settings.py tests/test_connections.py tests/test_kernel.py tests/test_accounts_batch1.py tests/test_accounts_batch2.py tests/test_auth.py` 97 passed in 203.27s（均退出码 0）。
+- 隔离实例真实浏览器回归（工作树代码 + 生产库只读副本 `/tmp/verify-accounts-batch2/verify.db`，`AUTH_ENABLED=true`，端口 18878，主人密码用隔离实例 CLI `reset-password owner --generate-password` 生成且不打印；临时进程验证后已停止）：
+  - 角色与建号：`/api/auth/me` 分别返回 `owner` / `user` / `test`；主人在 `/admin/users` 界面建普通账号（手设密码）与测试账号（界面「随机生成」密码），操作成功；列表响应无 `password` / `password_hash`，页面源码无密码或 scrypt 哈希；主人行只读「主人账号受保护」；CLI `list` 只显示账号字段、无密码。
+  - 非主人限制：普通与测试账号设置页只显示「记忆」标题、角色标签与说明、退出登录，不出现账号导航、研究模型 / 系统区、连接与模型未配置提示条；访问 `/admin/users` 重定向 `/`；24 个管理 / 系统接口（含 `GET/PATCH /api/settings`、`/api/backup*`、`/api/connections*`、`/api/agent-kernel*`、`/api/feishu*`、`/api/ifind/status`、`POST /api/securities/universe/sync`、`/api/datasource/health?live=1` 与 `/api/admin/users*`）全部 403 且 detail 为「仅主人可以执行此操作」；`/api/dashboard`、不带 `live` 的 `/api/datasource/health`、`/api/auth/me` 仍 200；活动页无内核操作区。
+  - 数据隔离：普通与测试账号的记忆标记各自只出现在自己的文档；主人文档不含两者标记；主人自选 88 只、记忆长度 12541 在走查前后不变；普通账号通过接口添加 000001（id=2）后自选 1 只、测试账号 0 只、主人仍 88 只且不含 000001。
+  - 停用 / 启用与改角色：停用普通账号后其已有会话 `/api/dashboard` 401 并显示登录页；重新启用后旧会话仍失效、重新登录成功；主人把普通账号改为 `test` 后同一会话下一请求 `/api/auth/me` 角色即 `test`，`/api/admin/users`、`/api/settings`、`/api/backup` 均 403「仅主人可以执行此操作」；改回 `user` 后 `/api/auth/me` 角色恢复 `user`、`/api/dashboard` 200、`/api/settings` 仍 403；主人角色受保护不可停用 / 改角色。
+  - 重置密码：界面随机生成新密码后旧会话 401、旧密码登录被拒、新密码登录成功、记忆保留；接口与页面不回显密码。
+  - 真实模型服务商：`POST /api/connections/llm/test` 返回 200、`ok=true`、`message=连接成功，模型已响应`；主人 `GET /api/settings` 200（`ark_configured=true`、`research_model=deepseek-v4.1-flash`），`PATCH /api/settings` 写入并恢复成功。
+  - 响应式（1440×900 / 390×844）：桌面主人管理页与设置页排版正常；390 下普通 / 测试设置页与主人管理页均 `scrollWidth === innerWidth === 390`，主人管理表格只在容器内横滚，新建弹窗宽度不溢出；手机抽屉完全展开后 x=0、宽 280，主人菜单含「账号」且高亮，非主人菜单无「账号」。
+  - 浏览器日志：JS 异常 0；console 网络错误 37 条均为走查故意触发（33 条 403 越权校验、3 条 401 停用 / 重置后的旧会话、1 条被后续补验替代的 422 自选请求），补验自选请求已 200。截图 16 张在 `/tmp/verify-accounts-batch2/shots/`（`01-owner-admin-1440.png`、`02-owner-admin-two-accounts-1440.png`、`03-user-settings-1440.png`、`04-user-activity-1440.png`、`05-user-settings-390.png`、`06b-user-menu-390.png`、`07-test-settings-1440.png`、`08-test-activity-1440.png`、`09-test-settings-390.png`、`10-owner-admin-disabled-1440.png`、`11-owner-admin-final-1440.png`、`12-owner-admin-390.png`、`13b-owner-menu-390.png`、`14-owner-admin-create-390.png`，另有 06 / 13 为动画中间帧），结果在 `/tmp/verify-accounts-batch2/result.json`（不入库）。
+- 未跑 / 边界：本批没有推送 GitHub、没有合回 main、没有部署上线、没有动线上容器与生产库；批 3 的非主人外发通知限制与按账号模型额度未在本批实施；账号删除不在本批范围；真实数据源与飞书未调用。
