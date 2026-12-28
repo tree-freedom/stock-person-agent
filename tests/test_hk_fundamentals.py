@@ -731,13 +731,28 @@ def test_sync_hk_fundamentals_end_to_end_and_reuse(
         "_fetch_tencent_points",
         lambda codes, workers=5: {code: tencent_points for code in codes},
     )
+    from stock_agent import screener
 
-    stats = hkf.sync_hk_fundamentals(db, frame=frame, today=date(2026, 12, 28))
+    panel_calls: list[tuple[list[str], bool]] = []
+
+    def fake_panel_sync(
+        codes: list[str], *, force: bool = False
+    ) -> dict[str, dict[str, Any]]:
+        panel_calls.append((list(codes), force))
+        return {"00001": {}}
+
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", fake_panel_sync)
+
+    stats = hkf.sync_hk_fundamentals(
+        db, frame=frame, today=date(2026, 12, 28), refresh_panel=True
+    )
 
     assert stats["universe"] == 3
     assert stats["trade_date"] == "2026-12-28"
     assert stats["balance_rows"] == 3
     assert stats["market_rows"] == 3
+    assert panel_calls == [(["00001", "00002", "00003"], True)]
+    assert stats["panel_fundamentals"] == 1
     assert balance_calls == [
         {"2025-12-31": ["00001", "00002"], "2026-06-30": ["00001"]}
     ]
@@ -1146,6 +1161,23 @@ def test_sync_job_wrappers_isolate_errors(monkeypatch: pytest.MonkeyPatch) -> No
     assert hkf.run_hk_meta_sync_job() == {"error": "同步失败"}
     assert hkf.run_hk_fundamentals_sync_job() == {"error": "同步失败"}
     assert closed == [True, True]
+
+
+def test_sync_job_wrapper_refreshes_panel_fundamentals(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    closed: list[bool] = []
+
+    def fake_sync(db: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        return {"universe": 1}
+
+    monkeypatch.setattr(hkf, "init_db", lambda: None)
+    monkeypatch.setattr(hkf, "SessionLocal", lambda: _dummy_factory(closed))
+    monkeypatch.setattr(hkf, "sync_hk_fundamentals", fake_sync)
+
+    assert hkf.run_hk_fundamentals_sync_job() == {"universe": 1}
+    assert calls == [{"refresh_panel": True}]
+    assert closed == [True]
 
 
 def _dummy_factory(closed: list[bool]) -> Any:

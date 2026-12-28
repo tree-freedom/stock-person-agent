@@ -197,7 +197,14 @@ HK_METRICS: tuple[Metric, ...] = (
 
     _m("dividend_yield_pct", "股息率", "回报", "%", "high", "每股股息 TTM ÷ 现价，东财 F10 口径"),
     _m("payout_ratio_pct", "派息比率", "回报", "%", "", "分红 ÷ 净利润"),
-    _m("dividend_per_share", "每股股息", "回报", "报表币种", "high", "最近 12 个月每股派息"),
+    _m(
+        "dividend_per_share",
+        "每股股息",
+        "回报",
+        "港元",
+        "high",
+        "最近 12 个月每股派息，东财 F10 港元口径",
+    ),
 
     _m(
         "ocf_per_share",
@@ -660,11 +667,13 @@ def _as_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def _sync_hk_fundamentals(codes: list[str]) -> dict[str, dict[str, Any]]:
+def _sync_hk_fundamentals(
+    codes: list[str], *, force: bool = False
+) -> dict[str, dict[str, Any]]:
     """港股财务指标落库 + 增量更新：库里新鲜的直接用，只补缺失和过期的。
 
     东财 datacenter 逐只给，一次两千多只要几分钟；不落库的话每半小时就要重来一遍，
-    慢而且容易把上游打疼。
+    慢而且容易把上游打疼。force=True 绕过 24 小时 TTL，给每日定时同步用。
     """
     from stock_agent.database import HKFundamental, SessionLocal
 
@@ -681,7 +690,12 @@ def _sync_hk_fundamentals(codes: list[str]) -> dict[str, dict[str, Any]]:
     stale: list[str] = []
     for code in codes:
         payload, updated_at = stored.get(code, ({}, None))
-        if payload and updated_at is not None and _as_utc(updated_at) > cutoff:
+        if (
+            not force
+            and payload
+            and updated_at is not None
+            and _as_utc(updated_at) > cutoff
+        ):
             fresh[code] = payload
         else:
             stale.append(code)
