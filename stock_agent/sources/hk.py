@@ -94,6 +94,12 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     code = frame["symbol"].astype(str).str.strip().str.zfill(5)
     name = frame["name"].astype(str).str.strip()
     keep = ~code.str.startswith("8")
+    tick = (
+        frame["ticktime"].astype(str).str.strip()
+        if "ticktime" in frame.columns
+        else pd.Series([""] * len(frame), index=frame.index)
+    )
+    trade_date = pd.to_datetime(tick, errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
     return pd.DataFrame(
         {
             "code": code[keep],
@@ -102,6 +108,7 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
             "change_pct": pd.to_numeric(frame["changepercent"], errors="coerce")[keep],
             "volume": pd.to_numeric(frame["volume"], errors="coerce")[keep],
             "amount": pd.to_numeric(frame["amount"], errors="coerce")[keep],
+            "trade_date": trade_date[keep],
         }
     ).drop_duplicates("code").reset_index(drop=True)
 
