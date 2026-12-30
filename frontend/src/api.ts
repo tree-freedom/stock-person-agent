@@ -1,4 +1,4 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -588,6 +588,35 @@ export const api = {
       handlers,
       '重新生成失败',
     ),
+  // 收费公路 REIT「按假设算账」：假设方案增删改查、不保存的试算、508001 示例
+  reitValuationLoadExample: (name = '') =>
+    request<ReitValuationProfile>('/api/reit-valuations/example/load', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  reitValuationProfiles: (securityId?: number) =>
+    request<{ items: ReitValuationProfile[]; total: number }>(
+      '/api/reit-valuations/profiles' + (securityId != null ? `?security_id=${securityId}` : ''),
+    ),
+  reitValuationCreateProfile: (payload: ReitValuationPayload) =>
+    request<ReitValuationProfile>('/api/reit-valuations/profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  reitValuationUpdateProfile: (id: number, payload: ReitValuationPayload) =>
+    request<ReitValuationProfile>(`/api/reit-valuations/profiles/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  reitValuationDeleteProfile: (id: number) =>
+    request<{ ok: boolean; deleted_id: number }>(`/api/reit-valuations/profiles/${id}`, {
+      method: 'DELETE',
+    }),
+  reitValuationCalculate: (payload: ReitValuationPayload) =>
+    request<ReitValuationResult>('/api/reit-valuations/calculate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 /** 助理 SSE 流式请求：chat 与重新生成共用解析；payload 为 null 时不带请求体。 */

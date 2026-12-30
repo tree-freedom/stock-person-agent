@@ -5002,3 +5002,133 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .admin-password-row .ant-btn { width: 100%; min-height: var(--touch-min); }
   .admin-form .ant-input, .admin-form .ant-input-affix-wrapper { font-size: 16px; }
 }
+
+/* ---------- 个股页：估值测算（收费公路 REIT，批 3） ---------- */
+.reit-valuation { margin-bottom: 12px; }
+.app-content .reit-valuation .ant-card {
+  border-color: var(--hairline-soft); border-radius: var(--radius-m);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--hud) 100%);
+  box-shadow: var(--shadow-card);
+}
+.reit-valuation .ant-card-head { border-bottom-color: var(--hairline-soft); }
+.reit-valuation .ant-card-body { padding: 14px 24px 18px; }
+.reit-disclaimer { margin: 0 0 12px; font-size: var(--fs-3); line-height: 1.5; color: var(--ink-2); }
+.reit-grid { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.reit-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.reit-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.reit-name-row { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 320px; min-width: 0; }
+.reit-name-row .ant-input { flex: 1 1 180px; min-width: 0; }
+.reit-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.reit-example-note {
+  display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline;
+  padding: 8px 12px; border-radius: var(--radius-s); background: var(--warn-soft);
+  box-shadow: inset 0 0 0 1px var(--warn); font-size: var(--fs-3); line-height: 1.5; color: var(--ink-2);
+}
+.reit-example-note strong { color: var(--warn-ink); font-weight: 600; }
+.reit-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.reit-block-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.reit-block-head strong { font-size: var(--fs-4); font-weight: 600; color: var(--ink); }
+.reit-block-meta { font-size: var(--fs-2); color: var(--muted); }
+.reit-field-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
+.reit-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.reit-field > span { font-size: var(--fs-2); color: var(--muted); }
+.reit-field-wide { grid-column: 1 / -1; }
+.reit-buy-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.reit-buy-row .ant-input { flex: 1 1 auto; min-width: 0; max-width: 240px; }
+.reit-targets { display: flex; flex-wrap: wrap; gap: 8px; }
+.reit-target { display: inline-flex; align-items: center; gap: 4px; }
+.reit-target-input.ant-input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.reit-target-unit { font-size: var(--fs-3); color: var(--muted); }
+.reit-mini-btn.ant-btn { padding: 0 6px; font-size: var(--fs-2); color: var(--muted); }
+.reit-mini-btn.ant-btn:not(:disabled):hover { color: var(--tone-bad-fg); background: var(--tone-bad-bg); }
+.reit-scenario {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--border-soft); border-radius: var(--radius-s); background: var(--surface-2);
+}
+.reit-scenario-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.reit-scenario-head .ant-input { flex: 1 1 140px; min-width: 0; max-width: 240px; }
+.reit-scenario-meta { font-family: var(--font-mono); font-size: var(--fs-2); color: var(--muted); }
+.reit-cash-table { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.reit-cash-head, .reit-cash-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 48px; gap: 8px; align-items: center; }
+.reit-cash-head { font-size: var(--fs-2); color: var(--muted); }
+.reit-cash-row .ant-input { font-variant-numeric: tabular-nums; min-width: 0; }
+.reit-add-row.ant-btn { align-self: flex-start; font-size: var(--fs-2); color: var(--accent-ink); }
+.reit-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.reit-source {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; min-width: 0;
+  border: 1px solid var(--border-soft); border-radius: var(--radius-s); background: var(--surface-2);
+}
+.reit-source-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.reit-source-label { font-size: var(--fs-2); font-weight: 600; color: var(--ink-2); }
+.reit-source-kind.ant-select { min-width: 88px; }
+.reit-source-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.reit-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.reit-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.reit-result, .reit-profiles {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; min-width: 0;
+  border: 1px solid var(--border-soft); border-radius: var(--radius-s); background: var(--surface-2);
+}
+.reit-result-head, .reit-profiles-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.reit-result-head strong, .reit-profiles-head strong { font-size: var(--fs-4); font-weight: 700; color: var(--ink); }
+.reit-result-head span, .reit-profiles-head span { font-family: var(--font-mono); font-size: var(--fs-2); color: var(--muted); }
+.reit-missing {
+  padding: 8px 10px; border-radius: var(--radius-s); background: var(--warn-soft);
+  box-shadow: inset 0 0 0 1px var(--warn); color: var(--warn-ink); font-size: var(--fs-3); line-height: 1.5;
+}
+.reit-warning {
+  padding: 6px 10px; border-radius: var(--radius-s); background: var(--accent-ghost);
+  box-shadow: inset 0 0 0 1px var(--accent-line); color: var(--accent-ink); font-size: var(--fs-2); line-height: 1.5;
+}
+.reit-error {
+  padding: 8px 10px; border-radius: var(--radius-s); background: var(--tone-bad-bg);
+  box-shadow: inset 0 0 0 1px var(--up); color: var(--tone-bad-fg); font-size: var(--fs-3); line-height: 1.5; overflow-wrap: anywhere;
+}
+.reit-hint { font-size: var(--fs-2); color: var(--muted); line-height: 1.55; }
+.reit-results { display: flex; flex-direction: column; gap: 8px; }
+.reit-result-row {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--hairline-soft); border-radius: var(--radius-s); background: var(--surface);
+}
+.reit-result-name { font-size: var(--fs-4); font-weight: 600; color: var(--ink); }
+.reit-result-pv { display: flex; align-items: baseline; gap: 8px; }
+.reit-result-pv strong {
+  font-family: var(--font-num); font-size: var(--fs-5); font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.reit-result-label { min-width: 56px; font-size: var(--fs-2); color: var(--muted); }
+.reit-result-line {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px;
+  font-size: var(--fs-3); color: var(--ink-2); font-variant-numeric: tabular-nums;
+}
+.reit-threshold-list { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.reit-threshold { display: inline-flex; align-items: baseline; gap: 4px; }
+.reit-threshold-rate { font-size: var(--fs-2); color: var(--muted); }
+.reit-threshold strong { color: var(--ink); font-weight: 600; }
+.reit-profiles-list { display: flex; flex-direction: column; gap: 6px; }
+.reit-profile-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0; border-top: 1px solid var(--border-soft);
+}
+.reit-profile-row:first-child { border-top: 0; }
+.reit-profile-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.reit-profile-main strong { font-size: var(--fs-3); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.reit-profile-main span { font-size: var(--fs-2); color: var(--muted); overflow-wrap: anywhere; }
+.reit-profile-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+@media (max-width: 1079px) {
+  .reit-valuation .ant-card-body { padding: 12px 14px 14px; }
+  .reit-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .reit-field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reit-field-grid > .reit-field:first-child { grid-column: 1 / -1; }
+  .reit-sources { grid-template-columns: minmax(0, 1fr); }
+  .reit-name-row .ant-input { flex-basis: 100%; }
+  .reit-name-row .ant-btn, .reit-toolbar-actions .ant-btn, .reit-actions .ant-btn,
+  .reit-profile-actions .ant-btn, .reit-mini-btn.ant-btn, .reit-add-row.ant-btn,
+  .reit-block-head .ant-btn { min-height: var(--touch-min); }
+  .reit-mini-btn.ant-btn { min-width: var(--touch-min); }
+  .reit-profile-actions .ant-btn { min-width: var(--touch-min); }
+  .reit-target-input.ant-input { width: 76px; }
+  .reit-cash-head, .reit-cash-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--touch-min); }
+  .reit-scenario-head .ant-input { max-width: none; flex: 1 1 120px; }
+  .reit-buy-row .ant-input { max-width: none; }
+  .reit-result-row { padding: 10px 12px; }
+}

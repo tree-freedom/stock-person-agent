@@ -62,6 +62,7 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
 - Docker 容器化部署（非 root 运行、健康检查）
 - 可选的应用内账号登录与按账号数据隔离（默认关闭，本机直接使用；公网部署时开启账号密码保护）
+- 收费公路 REIT 个股页的「估值测算」：按你填的逐年现金流、折现率区间、买入价与目标年化算「按假设算的现值区间」、实际年化与门槛价，可保存 / 载入 / 删除自己的假设方案，可一键载入 508001 示例（调研假设、非事实、可改）；缺项只提示「还缺：…」，不编现金流、到期年或买入价
 
 ## 本机启动
 

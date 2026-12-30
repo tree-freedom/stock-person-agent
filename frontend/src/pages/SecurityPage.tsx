@@ -48,6 +48,7 @@ import KLineChart, {
 import MinuteChart from '../components/MinuteChart'
 import RecordTradeModal from '../components/RecordTradeModal'
 import TriggerModal from '../components/TriggerModal'
+import ReitValuationSection, { isReitIndustry } from '../components/ReitValuationSection'
 import { StateTag, type Tone } from '../components/StateTag'
 import { pnlClass } from '../trainingShared'
 
@@ -1346,6 +1347,7 @@ export default function SecurityPage() {
   if (stats) outlineNodes.push({ key: 'stats', label: '关键统计', target: '.security-insight-card[aria-label="关键统计"]' })
   if (financials) outlineNodes.push({ key: 'financials', label: '财务摘要', target: '.security-insight-card[aria-label="财务摘要"]' })
   if (peers) outlineNodes.push({ key: 'peers', label: '同行比较', target: '.security-insight-card[aria-label="同行比较"]' })
+  if (isReitIndustry(security.industry)) outlineNodes.push({ key: 'reit', label: '估值测算', target: '.reit-valuation' })
   if (report) {
     outlineNodes.push({
       key: 'research',
@@ -1426,6 +1428,14 @@ export default function SecurityPage() {
           <FinancialsCard key={financials?.security.id ?? 'fin'} data={financials} />
           <PeersTable data={peers} onOpen={(row) => { void openPeer(row) }} />
         </div>
+      ) : null}
+      {isReitIndustry(security.industry) ? (
+        <ReitValuationSection
+          key={security.id}
+          security={{ id: security.id, code: security.code, name: security.name, industry: security.industry, market: security.market }}
+          latestPrice={priceValue}
+          latestQuoteAt={quote?.as_of ?? brief?.as_of ?? null}
+        />
       ) : null}
       {!report ? (
         <Card title="公告" className="security-docs" extra={<span className="card-extra-meta">{docMeta}</span>}>
