@@ -120,6 +120,25 @@ def test_sync_deactivates_delisted_symbol(monkeypatch: pytest.MonkeyPatch) -> No
     assert rows["000001.SZ"].is_active is True
 
 
+def test_sync_ignores_reit_industry_from_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _session()
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [
+            _row("A", "508001", "508001.SH", "示例REIT", "REIT"),
+            _row("A", "508002", "508002.SH", "示例REIT二号", "房地产投资信托"),
+        ],
+    )
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    universe.sync_universe(session)
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["508001.SH"].industry == "未知"
+    assert rows["508002.SH"].industry == "未知"
+
+
 def test_sync_keeps_data_when_source_returns_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     session = _session()
     monkeypatch.setattr(

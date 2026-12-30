@@ -43,6 +43,7 @@ from stock_agent.database import (
     ensure_schema,
     personal_table_names,
 )
+from stock_agent.reit_registry import is_reit_like, reit_codes
 
 OWNER_PASSWORD = "owner-pass-123"
 MEMBER_PASSWORD = "member-pass-123"
@@ -436,6 +437,145 @@ def test_example_load_cannot_register_reit_for_non_owner(accounts_env):
     with accounts_env.factory() as db:
         database.bind_user_scope(db, 3)
         assert db.scalars(select(ReitValuationProfile)).all() == []
+
+
+def test_open_security_cannot_register_reit_for_non_owner(accounts_env):
+    """非主人经 /api/securities/open 传 REIT 类行业不能把标的登记成 REIT。"""
+    with accounts_env.factory() as db:
+        db.add(
+            SecurityUniverse(
+                market="A",
+                code="508001",
+                symbol="508001.SH",
+                name="浙商沪杭甬REIT",
+                industry="未知",
+                is_active=True,
+            )
+        )
+        db.commit()
+
+    member = _client()
+    _login(member, "member", MEMBER_PASSWORD)
+    for industry in ("REIT", " reit ", "REITs", "房地产投资信托", "不动产投资信托"):
+        response = member.post(
+            "/api/securities/open",
+            json={"market": "A", "code": "508001", "industry": industry},
+        )
+        assert response.status_code == 200, response.text
+        with accounts_env.factory() as db:
+            security = db.scalar(select(Security).where(Security.code == "508001"))
+            assert security is not None
+            assert security.industry == "未知"
+            assert not is_reit_like(security.industry)
+    security_id = response.json()["id"]
+
+    # 建档后仍不能当 REIT 保存方案或试算
+    create = member.post(
+        "/api/reit-valuations/profiles", json=_profile_body(security_id)
+    )
+    assert create.status_code == 422, create.text
+    assert "REIT" in create.json()["detail"]
+    calc = member.post(
+        "/api/reit-valuations/calculate", json=_profile_body(security_id)
+    )
+    assert calc.status_code == 422, calc.text
+    assert "REIT" in calc.json()["detail"]
+    by_code = member.post(
+        "/api/reit-valuations/calculate",
+        json={
+            "code": "508001",
+            "maturity_year": 2031,
+            "scenarios": [_neutral_scenario()],
+        },
+    )
+    assert by_code.status_code == 422
+    assert "REIT" in by_code.json()["detail"]
+
+    # 主人走手工登记接口仍正常
+    owner = _client()
+    _login(owner, "owner", OWNER_PASSWORD)
+    registered = _register_reit(owner, code="508001", name="浙商沪杭甬REIT")
+    assert registered["industry"] == "REIT"
+    with accounts_env.factory() as db:
+        security = db.scalar(select(Security).where(Security.code == "508001"))
+        universe_row = db.scalar(
+            select(SecurityUniverse).where(SecurityUniverse.code == "508001")
+        )
+        assert security is not None and security.industry == "REIT"
+        assert universe_row is not None and universe_row.industry == "REIT"
+
+
+def test_watchlist_ignores_reit_industry_from_polluted_universe(accounts_env):
+    """标的池里被污染成 REITs 的行，非主人加自选建档时也不能写成 REIT。"""
+    with accounts_env.factory() as db:
+        row = SecurityUniverse(
+            market="A",
+            code="508003",
+            symbol="508003.SH",
+            name="污染候选REIT",
+            industry="REITs",
+            is_active=True,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        universe_id = row.id
+
+    member = _client()
+    _login(member, "member", MEMBER_PASSWORD)
+    added = member.post("/api/watchlist", json={"universe_id": universe_id})
+    assert added.status_code == 200, added.text
+    security_id = added.json()["security"]["id"]
+    with accounts_env.factory() as db:
+        security = db.get(Security, security_id)
+        assert security is not None
+        assert security.industry == "未知"
+        assert not is_reit_like(security.industry)
+
+    calc = member.post(
+        "/api/reit-valuations/calculate", json=_profile_body(security_id)
+    )
+    assert calc.status_code == 422, calc.text
+    assert "REIT" in calc.json()["detail"]
+
+
+def test_half_registered_reit_is_not_treated_as_registered(accounts_env):
+    """只写了一张表（Security=REIT、标的池缺行）不算已登记，估值接口与 reit_codes 同口径。"""
+    with accounts_env.factory() as db:
+        row = Security(
+            market="A",
+            code="508005",
+            symbol="508005.SH",
+            name="半登记REIT",
+            industry="REIT",
+        )
+        db.add(row)
+        db.commit()
+        security_id = row.id
+        assert "508005" not in reit_codes(session=db, market="A")
+
+    member = _client()
+    _login(member, "member", MEMBER_PASSWORD)
+    create = member.post(
+        "/api/reit-valuations/profiles", json=_profile_body(security_id)
+    )
+    assert create.status_code == 422, create.text
+    assert "还没登记" in create.json()["detail"]
+    calc = member.post(
+        "/api/reit-valuations/calculate", json=_profile_body(security_id)
+    )
+    assert calc.status_code == 422, calc.text
+    assert "还没登记" in calc.json()["detail"]
+    by_code = member.post(
+        "/api/reit-valuations/calculate",
+        json={
+            "code": "508005",
+            "maturity_year": 2031,
+            "scenarios": [_neutral_scenario()],
+        },
+    )
+    assert by_code.status_code == 422
+    assert "还没登记" in by_code.json()["detail"]
 
 
 # ---------------------------------------------------------------- 方案存取与隔离

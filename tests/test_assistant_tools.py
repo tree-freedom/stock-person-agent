@@ -910,6 +910,22 @@ def _add_reit_security(session, code: str = "508001") -> Security:
         industry="REIT",
     )
     session.add(row)
+    if (
+        session.scalar(
+            select(SecurityUniverse).where(SecurityUniverse.symbol == row.symbol)
+        )
+        is None
+    ):
+        session.add(
+            SecurityUniverse(
+                market="A",
+                code=code,
+                symbol=f"{code}.SH",
+                name="浙商沪杭甬REIT",
+                industry="REIT",
+                is_active=True,
+            )
+        )
     session.commit()
     return row
 

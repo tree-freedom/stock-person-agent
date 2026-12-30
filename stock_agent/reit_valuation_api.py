@@ -29,7 +29,6 @@ from stock_agent.database import (
     ReitValuationProfile,
     ReitValuationRun,
     Security,
-    SecurityUniverse,
     get_db,
     utcnow,
 )
@@ -37,6 +36,7 @@ from stock_agent.reit_registry import (
     is_reit,
     normalize_reit_code,
     register_reit_security,
+    registered_reit_security,
 )
 from stock_agent.reit_valuation import (
     DEFAULT_DISCOUNT_RANGE,
@@ -167,7 +167,9 @@ def _resolve_security(
         security = db.get(Security, int(security_id))
         if security is None:
             raise HTTPException(404, "标的不存在")
-        if not is_reit(security.industry):
+        if not registered_reit_security(db, security):
+            if is_reit(security.industry):
+                raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
             raise ReitValuationError("只支持已登记为 REIT 的收费公路标的，请先手工登记")
         return security
     if code is not None and str(code).strip():
@@ -184,7 +186,9 @@ def _resolve_security(
             )
         if security is None:
             raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
-        if not is_reit(security.industry):
+        if not registered_reit_security(db, security):
+            if is_reit(security.industry):
+                raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
             raise ReitValuationError("只支持已登记为 REIT 的收费公路标的，请先手工登记")
         return security
     if allow_missing:
@@ -539,24 +543,13 @@ def get_example() -> dict[str, Any]:
 def _registered_reit_security(
     db: Session, *, market: str, code: str, symbol: str
 ) -> Security | None:
-    """当前库里已登记为收费公路 REIT 的标的（标的池与已建档标的都标了 REIT 才算）。"""
+    """当前库里已登记为收费公路 REIT 的标的（与 _resolve_security 同口径：两张表都是 REIT）。"""
     security = db.scalar(select(Security).where(Security.symbol == symbol))
     if security is None:
         security = db.scalar(
             select(Security).where(Security.market == market, Security.code == code)
         )
-    if security is None or not is_reit(security.industry):
-        return None
-    universe = db.scalar(
-        select(SecurityUniverse).where(SecurityUniverse.symbol == symbol)
-    )
-    if universe is None:
-        universe = db.scalar(
-            select(SecurityUniverse).where(
-                SecurityUniverse.market == market, SecurityUniverse.code == code
-            )
-        )
-    if universe is None or not is_reit(universe.industry):
+    if security is None or not registered_reit_security(db, security):
         return None
     return security
 
@@ -784,7 +777,9 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
             )
         elif profile is not None:
             security = db.get(Security, profile.security_id)
-            if security is not None and not is_reit(security.industry):
+            if security is not None and not registered_reit_security(db, security):
+                if is_reit(security.industry):
+                    raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
                 raise ReitValuationError(
                     "只支持已登记为 REIT 的收费公路标的，请先手工登记"
                 )

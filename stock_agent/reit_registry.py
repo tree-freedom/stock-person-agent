@@ -13,9 +13,10 @@ PE 分位）通过这里的 reit_codes() / drop_reit_frame() 把 REIT 排除掉�
 from __future__ import annotations
 
 import logging
+import unicodedata
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
 from stock_agent import database
@@ -29,10 +30,45 @@ REIT_INDUSTRY = "REIT"
 # 已存在的标的如果属于这些类别，允许被手工登记改成 REIT；
 # 已经是有正经股票行业的代码不允许改，免得把股票污染成 REIT。
 _CONVERTIBLE_INDUSTRIES = frozenset({"", "未知", "ETF", "B股", "REIT"})
+# 写保护用：只要行业值看起来像 REIT（含大小写、空格、REITs、常见中文别名），
+# 除主人手工登记（register_reit_security）外一律不写，避免别的入口把标的登记成 REIT。
+_REIT_LIKE_MARKERS = ("REIT", "不动产投资信托", "房地产投资信托", "房托基金")
 
 
 def is_reit(industry: str | None) -> bool:
     return (industry or "").strip().upper() == REIT_INDUSTRY
+
+
+def is_reit_like(industry: str | None) -> bool:
+    """行业值是不是 REIT 类（大小写、空白、REITs、常见中文别名都算）。
+
+    注意：它只用于写入保护，不代表已经登记；是否已登记看 registered_reit_security。
+    """
+    text = unicodedata.normalize("NFKC", str(industry or "")).upper()
+    compact = "".join(text.split()).replace("-", "").replace("_", "")
+    if not compact:
+        return False
+    return any(marker in compact for marker in _REIT_LIKE_MARKERS)
+
+
+def registered_reit_security(db: Session, security: Security | None) -> bool:
+    """已登记为收费公路 REIT：已建档标的与标的池两张表都标着 REIT。
+
+    手工登记 register_reit_security 同时写这两张表；只写了一张的半登记不算登记。
+    """
+    if security is None or not is_reit(security.industry):
+        return False
+    universe = db.scalar(
+        select(SecurityUniverse).where(SecurityUniverse.symbol == security.symbol)
+    )
+    if universe is None:
+        universe = db.scalar(
+            select(SecurityUniverse).where(
+                SecurityUniverse.market == security.market,
+                SecurityUniverse.code == security.code,
+            )
+        )
+    return universe is not None and is_reit(universe.industry)
 
 
 def normalize_reit_code(raw: str) -> tuple[str, str, str]:
@@ -147,7 +183,11 @@ def register_reit_security(
 
 
 def reit_codes(session: Session | None = None, market: str | None = None) -> set[str]:
-    """当前库里标了 REIT 的代码集合（按市场可选）。表不存在时返回空集合。"""
+    """当前库里已登记 REIT 的代码集合（按市场可选）。
+
+    与 registered_reit_security 同一口径：Security 与 SecurityUniverse 两张表都标 REIT
+    才算登记；表不存在时返回空集合。
+    """
     own_session = session is None
     db = session
     if db is None:
@@ -156,15 +196,24 @@ def reit_codes(session: Session | None = None, market: str | None = None) -> set
         except Exception:  # noqa: BLE001 - 取不到库就不排除，不能把页面拖垮
             return set()
     try:
-        codes: set[str] = set()
-        for model in (SecurityUniverse, Security):
-            stmt = select(model.code).where(
-                func.upper(model.industry) == REIT_INDUSTRY
+        stmt = (
+            select(Security.code)
+            .distinct()
+            .join(
+                SecurityUniverse,
+                and_(
+                    SecurityUniverse.market == Security.market,
+                    SecurityUniverse.code == Security.code,
+                ),
             )
-            if market:
-                stmt = stmt.where(model.market == market)
-            codes.update(str(code) for code in db.scalars(stmt).all() if code)
-        return codes
+            .where(
+                func.upper(func.trim(Security.industry)) == REIT_INDUSTRY,
+                func.upper(func.trim(SecurityUniverse.industry)) == REIT_INDUSTRY,
+            )
+        )
+        if market:
+            stmt = stmt.where(Security.market == market)
+        return {str(code) for code in db.scalars(stmt).all() if code}
     except Exception as exc:  # noqa: BLE001 - 读标记失败按没有 REIT 处理
         logger.debug("读取 REIT 标的标记失败：%s", exc)
         if own_session and db is not None and hasattr(db, "rollback"):

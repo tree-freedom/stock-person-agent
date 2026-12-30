@@ -141,7 +141,7 @@ from stock_agent.progress import (
     read_status,
 )
 from stock_agent.ranking import latest_replay as ranking_latest
-from stock_agent.reit_registry import drop_reit_frame
+from stock_agent.reit_registry import drop_reit_frame, is_reit_like
 from stock_agent.repository import (
     add_to_watchlist,
     latest_report,
@@ -928,8 +928,16 @@ def open_security(payload: SecurityOpen, db: DbSession):
     if row is None:
         raise HTTPException(404, "标的池里没有这只票")
     security = upsert_security(db, to_candidate(row))
-    if payload.industry.strip() and security.industry in ("", "未知"):
-        security.industry = payload.industry.strip()
+    supplied_industry = payload.industry.strip()
+    # REIT 类行业值只能由主人走手工登记接口写入；打开标的时忽略它。
+    # 忽略而不是报错：已登记 REIT 从搜索框打开时也会带 industry="REIT"，
+    # 忽略后未登记的仍是原行业，已登记的保持 REIT 不变。
+    if (
+        supplied_industry
+        and not is_reit_like(supplied_industry)
+        and security.industry in ("", "未知")
+    ):
+        security.industry = supplied_industry
         db.commit()
     return {
         "id": security.id,

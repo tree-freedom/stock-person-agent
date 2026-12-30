@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent.database import SecurityUniverse, SessionLocal
 from stock_agent.models import SecurityCandidate
-from stock_agent.reit_registry import is_reit
+from stock_agent.reit_registry import is_reit_like
 from stock_agent.sectors import classify_sector
 from stock_agent.sources.market import (
     _first,
@@ -214,7 +214,7 @@ GROUP_HK = "hk"
 def _group_of(market: str, industry: str) -> str:
     if market == "HK":
         return GROUP_HK
-    if is_reit(industry):
+    if is_reit_like(industry):
         return GROUP_REIT
     if industry == "ETF":
         return GROUP_ETF
@@ -271,6 +271,8 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
             added = updated = 0
             for row in rows:
                 item = existing.get(row["symbol"])
+                # REIT 只能由主人手工登记；行情代码表里即使出现 REIT 类行业也忽略
+                source_reit_like = is_reit_like(row["industry"])
                 if item is None:
                     db.add(
                         SecurityUniverse(
@@ -278,7 +280,7 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                             code=row["code"],
                             symbol=row["symbol"],
                             name=row["name"],
-                            industry=row["industry"],
+                            industry="未知" if source_reit_like else row["industry"],
                             pinyin=pinyin_initials(row["name"]),
                             is_active=True,
                             updated_at=now,
@@ -286,7 +288,7 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                     )
                     added += 1
                 else:
-                    if is_reit(item.industry):
+                    if is_reit_like(item.industry):
                         # 手工登记的 REIT 不被行情代码表改回 ETF / 未知，也不被停用
                         item.is_active = True
                         item.updated_at = now
@@ -294,7 +296,8 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                     item.market = row["market"]
                     item.code = row["code"]
                     item.name = row["name"]
-                    item.industry = row["industry"]
+                    if not source_reit_like:
+                        item.industry = row["industry"]
                     item.pinyin = pinyin_initials(row["name"])
                     item.is_active = True
                     item.updated_at = now
