@@ -1776,6 +1776,21 @@ class ReitValuationRun(UserOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class OfficialIndexCache(Base):
+    """官方指数对照的跨重启缓存（全局公共参考数据，不是个人表）。
+
+    恒生资料表 PDF 有 4MB+，首次拉取要十几秒；放本表后重启还能复用上次成功值，
+    刷新失败时退回缓存并带上原日期。新表由 ensure_schema 的 create_all 自动建，
+    不动任何旧表，也不需要手写迁移。
+    """
+
+    __tablename__ = "official_index_cache"
+
+    cache_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_json: Mapped[str] = mapped_column(Text, default="")
+    stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SchemaMigration(Base):
     """数据库迁移记录：脚本按名字判断是否已经跑过，保证可重跑。"""
 

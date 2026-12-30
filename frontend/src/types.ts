@@ -2108,6 +2108,51 @@ export interface ReitScenarioResult {
   target_prices: ReitTargetPrice[]
 }
 
+/** 官方指数对照（找股页顶部卡片）：每条指数的点位、区间涨跌、银行 / 四大行权重。 */
+export interface OfficialIndexQuote {
+  status: 'ok' | 'cached' | 'unavailable'
+  last: number | null
+  change_pct: number | null
+  as_of: string | null
+  source: string
+}
+
+export interface OfficialIndexReturns {
+  status: 'ok' | 'unavailable'
+  one_month_pct: number | null
+  ytd_pct: number | null
+  one_year_pct: number | null
+  as_of: string | null
+}
+
+export interface OfficialIndexWeights {
+  status: 'ok' | 'cached' | 'unavailable'
+  bank_pct: number | null
+  big4_pct: number | null
+  as_of: string | null
+  source_name: string
+  source_url: string
+  data_url: string
+  note: string
+}
+
+export interface OfficialIndexItem {
+  market: 'A' | 'HK'
+  code: string
+  name: string
+  symbol: string
+  official_url: string
+  quote: OfficialIndexQuote
+  returns: OfficialIndexReturns
+  weights: OfficialIndexWeights
+}
+
+export interface OfficialIndexesData {
+  generated_at: string
+  notes: { big4: string; quote: string }
+  items: OfficialIndexItem[]
+}
+
 /** POST /api/reit-valuations/calculate：缺项时 ready=false + missing；有数时带 result_name。 */
 export interface ReitValuationResult {
   ready: boolean
