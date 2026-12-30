@@ -74,6 +74,9 @@ def scan(
             SecurityIndustry.level1 != "",
         )
     ).all()
+    from stock_agent.reit_registry import reit_codes
+
+    excluded = reit_codes(session=db, market=clean_market)
     # 候选多数不在已建档的 Security 里，先用全市场标的池兜底，再用已建档名称覆盖。
     names = {
         str(code): name
@@ -95,6 +98,8 @@ def scan(
     )
     by_industry: dict[str, list[Any]] = {}
     for level1, code, pe_pct, pb_pct, roe_trend in rows:
+        if str(code) in excluded:
+            continue
         by_industry.setdefault(str(level1), []).append((code, pe_pct, pb_pct, roe_trend))
 
     industries: list[dict[str, Any]] = []
