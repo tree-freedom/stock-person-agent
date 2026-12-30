@@ -12,6 +12,10 @@ from stock_agent.config import Settings
 from stock_agent.criteria import run_scheduled_scan
 from stock_agent.datasource import probe_and_store
 from stock_agent.evidence import refresh_evidence
+from stock_agent.hk_fundamentals import (
+    run_hk_fundamentals_sync_job,
+    run_hk_meta_sync_job,
+)
 from stock_agent.industry_data import sync_a_industries_job, sync_hk_industries
 from stock_agent.memory_maintenance import run_scheduled_refresh
 from stock_agent.plans import run_scheduled_plans
@@ -196,6 +200,27 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         max_instances=1,
         misfire_grace_time=3 * 3600,
     )
+    # 港股烟蒂股数据底座（默认关闭）：09:00 元数据排在 08:40 标的池与 08:50
+    # 港股行业增量之后；17:40 财报/行情快照排在 17:00 估值刷新之后、18:10 哨兵之前。
+    if settings.enable_hk_fundamentals_sync:
+        scheduler.add_job(
+            run_hk_meta_sync_job,
+            CronTrigger(hour=9, minute=0, timezone=tz),
+            id="hk_meta_sync",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,
+        )
+        scheduler.add_job(
+            run_hk_fundamentals_sync_job,
+            CronTrigger(hour=17, minute=40, timezone=tz),
+            id="hk_fundamentals_sync",
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3 * 3600,
+        )
     # 信号扫描：等 17:00 的估值刷新跑完，再看有没有票穿过我的线。
     # 线来自我自己的历史买入分位，所以它会跟着我的记录变。
     scheduler.add_job(

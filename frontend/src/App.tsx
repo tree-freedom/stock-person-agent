@@ -7,10 +7,12 @@ import MyPage from './pages/MyPage'
 import ReviewPage from './pages/ReviewPage'
 import SettingsPage from './pages/SettingsPage'
 import SecurityPage from './pages/SecurityPage'
+import AdminUsersPage from './pages/AdminUsersPage'
 import SimAccountView from './components/SimAccountView'
 import AssistantDrawer from './components/AssistantDrawer'
+import MobileNav from './components/MobileNav'
 import LoginPage from './pages/LoginPage'
-import { useAuth } from './auth'
+import { isOwner, useAuth } from './auth'
 
 /** 六个入口：今天看要处理的事，自选资讯看全部公告，找股去挑票，交易看自选/K线做模拟，我的管自己的东西，复盘每周回来看一眼。 */
 const NAV = [
@@ -87,6 +89,19 @@ const ACTIVITY_NAV = {
   ),
 }
 
+/** 账号管理：仅主人可见。 */
+const ADMIN_NAV = {
+  label: '账号',
+  value: '/admin/users',
+  icon: (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="9" cy="8" r="3" />
+      <path d="M3.5 19c.7-3 2.8-4.5 5.5-4.5s4.8 1.5 5.5 4.5" />
+      <path d="M16 5.5a3 3 0 0 1 0 5.5M17.5 14.8c1.8.6 3 2 3.5 4.2" />
+    </svg>
+  ),
+}
+
 /**
  * 桌面工作台：左侧 64px 导航栏（品牌标 + 竖排页签 + 设置），内容区按页面各自排。
  * 个股页和设置页各有自己的「返回」，内容区仍保留侧栏方便切换。
@@ -97,6 +112,7 @@ export default function App() {
   const location = useLocation()
   const { me, loading } = useAuth()
   const onSettings = location.pathname === '/settings'
+  const onAdmin = location.pathname.startsWith('/admin')
   const active = location.pathname.startsWith('/notices')
     ? '/notices'
     : location.pathname.startsWith('/discover')
@@ -109,9 +125,20 @@ export default function App() {
           ? '/review'
           : location.pathname.startsWith('/activity')
             ? '/activity'
-            : location.pathname === '/'
-            ? '/'
-            : null
+            : onAdmin
+              ? '/admin/users'
+              : location.pathname === '/'
+                ? '/'
+                : null
+
+  const allNav = isOwner(me) ? [...NAV, ACTIVITY_NAV, ADMIN_NAV] : [...NAV, ACTIVITY_NAV]
+  const currentLabel = onSettings
+    ? '设置'
+    : onAdmin
+      ? '账号'
+      : location.pathname.startsWith('/security/')
+        ? '个股详情'
+        : allNav.find((item) => item.value === active)?.label ?? '今天'
 
   if (loading) {
     return (
@@ -124,6 +151,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <MobileNav items={allNav} active={active} onSettings={onSettings} pageTitle={currentLabel} />
       <aside className="rail">
         <button type="button" className="rail-brand" title="stock-person-agent · 投研终端" aria-label="stock-person-agent 投研终端，返回今天" onClick={() => navigate('/')}>
           <span className="rail-mark">S</span>
@@ -133,7 +161,7 @@ export default function App() {
           </span>
         </button>
         <nav className="rail-nav" aria-label="主导航">
-          {[...NAV, ACTIVITY_NAV].map((item) => (
+          {allNav.map((item) => (
             <button
               key={item.value}
               type="button"
@@ -173,6 +201,7 @@ export default function App() {
           <Route path="/activity" element={<ActivityPage />} />
           <Route path="/security/:id" element={<SecurityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/admin/users" element={<AdminUsersPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <footer className="app-disclaimer" role="note">

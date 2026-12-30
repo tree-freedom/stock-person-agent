@@ -43,8 +43,15 @@ class Settings:
         os.getenv("CONNECTIONS_FILE", str(document_dir.parent / "connections.json"))
     )
     enable_scheduler: bool = _bool("ENABLE_SCHEDULER", True)
+    # 港股烟蒂股数据底座：09:00 元数据 / 17:40 财报行情快照；默认关闭，
+    # 先手动 bootstrap 建库并核对，再打开开关
+    enable_hk_fundamentals_sync: bool = _bool("ENABLE_HK_FUNDAMENTALS_SYNC", False)
     # 常驻智能体内核：总开关、每日唤醒预算、单轮工具轮数 / 排任务上限、唤醒间隔
     enable_kernel: bool = _bool("ENABLE_KERNEL", True)
+    # B 股自动深研：B 股缺可解析的财报/重大公告源，自动排队会每天白失败；
+    # 默认关闭（只拦自动排队与自动执行，A 股不受影响，手动发起研究不受影响），
+    # 资料源补齐后把 ENABLE_B_SHARE_AUTO_RESEARCH 设为 true 即可恢复。
+    enable_b_share_auto_research: bool = _bool("ENABLE_B_SHARE_AUTO_RESEARCH", False)
     kernel_max_wakes_per_day: int = int(os.getenv("AGENT_KERNEL_MAX_WAKES_PER_DAY", "24"))
     kernel_max_tool_rounds: int = int(os.getenv("AGENT_KERNEL_MAX_TOOL_ROUNDS", "6"))
     kernel_max_tasks_per_tick: int = int(os.getenv("AGENT_KERNEL_MAX_TASKS_PER_TICK", "3"))
@@ -60,7 +67,7 @@ class Settings:
     undervalued_threshold_pct: float = float(os.getenv("UNDERVALUED_THRESHOLD_PCT", "20"))
     multi_role_enabled: bool = _bool("MULTI_ROLE_ENABLED", True)
 
-    # 单账号登录：本机自用默认关闭；公网部署时设 AUTH_ENABLED=true 并配置账号密码。
+    # 应用内账号登录：本机自用默认关闭；公网部署时设 AUTH_ENABLED=true 并配置账号密码。
     # 兼容旧变量名 AUTH_OWNER_USERNAME / AUTH_OWNER_PASSWORD。
     auth_enabled: bool = _bool("AUTH_ENABLED", False)
     auth_username: str = os.getenv("AUTH_USERNAME") or os.getenv("AUTH_OWNER_USERNAME", "")

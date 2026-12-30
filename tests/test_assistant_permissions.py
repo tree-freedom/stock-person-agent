@@ -1,4 +1,4 @@
-"""AI 投资助理权限：注册表与长期授权存取（存 app_settings，不改 schema）。"""
+"""AI 投资助理权限：注册表与按账号长期授权存取（存 user_settings）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from stock_agent import assistant_permissions
-from stock_agent.database import AppSetting, Base
+from stock_agent.database import Base, UserSetting
 
 
 @pytest.fixture()
@@ -44,14 +44,16 @@ def test_registry_has_expected_permissions() -> None:
     assert assistant_permissions.describe("delete_everything") is None
 
 
-def test_grant_persists_in_app_settings_and_lists(session) -> None:
+def test_grant_persists_in_user_settings_and_lists(session) -> None:
     assert assistant_permissions.has_permission(session, "auto_archive_security") is False
     assert assistant_permissions.list_granted(session) == []
     granted = assistant_permissions.grant(session, "auto_archive_security")
     assert granted["granted"] is True
     assert granted["label"] == "自动补建档"
     assert granted["granted_at"]
-    row = session.get(AppSetting, "assistant_perm:auto_archive_security")
+    row = session.scalar(
+        select(UserSetting).where(UserSetting.key == "assistant_perm:auto_archive_security")
+    )
     assert row is not None and row.value == granted["granted_at"]
     assert assistant_permissions.has_permission(session, "auto_archive_security") is True
     items = assistant_permissions.list_granted(session)
@@ -60,13 +62,13 @@ def test_grant_persists_in_app_settings_and_lists(session) -> None:
     # 再授权只更新时间，不新增一行
     again = assistant_permissions.grant(session, "auto_archive_security")
     assert again["granted_at"] >= granted["granted_at"]
-    assert len(session.scalars(select(AppSetting)).all()) == 1
+    assert len(session.scalars(select(UserSetting)).all()) == 1
 
 
 def test_grant_unknown_permission_raises(session) -> None:
     with pytest.raises(ValueError, match="未知权限"):
         assistant_permissions.grant(session, "nope")
-    assert session.scalars(select(AppSetting)).all() == []
+    assert session.scalars(select(UserSetting)).all() == []
 
 
 def test_revoke_removes_grant(session) -> None:

@@ -439,7 +439,7 @@ def _fake_client(monkeypatch, verdicts) -> _Capture:
     capture = _Capture()
 
     class _Client:
-        def __init__(self, settings, model=None, effort="") -> None:
+        def __init__(self, settings, model=None, effort="", llm=None) -> None:
             pass
 
         def judge_checkpoints(self, items, evidence) -> CheckpointVerdictBatch:
@@ -848,7 +848,7 @@ def test_failed_batch_is_reported_not_swallowed(db, monkeypatch):
     _seed_document(db)
 
     class _Boom:
-        def __init__(self, settings, model=None, effort="") -> None:
+        def __init__(self, settings, model=None, effort="", llm=None) -> None:
             pass
 
         def judge_checkpoints(self, items, evidence):

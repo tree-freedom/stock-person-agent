@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -17,6 +19,7 @@ from sqlalchemy.orm import Session
 from stock_agent.database import MemoryDocument, MemoryRevision
 from stock_agent.preferences import preference_profile
 
+# 旧版单账号记忆文档固定用 id=1；多账号后按 user_id 各存一行，这里只保留常量兼容
 DOCUMENT_ID = 1
 MAX_CHARS = 20000
 # 助理「记进记忆」一次最多写多少字
@@ -26,6 +29,28 @@ MANUAL_MERGE_SECONDS = 300
 REVISION_LIMIT = 30
 PREVIEW_CHARS = 200
 
+# 记忆文档固定四块：顺序固定，助理读取时「偏好与纠正」「研究约定」优先
+SECTION_ABOUT = "关于我"
+SECTION_PREFERENCES = "偏好与纠正"
+SECTION_RULES = "研究约定"
+SECTION_AVOID = "不碰什么"
+SECTIONS: tuple[str, ...] = (
+    SECTION_ABOUT,
+    SECTION_PREFERENCES,
+    SECTION_RULES,
+    SECTION_AVOID,
+)
+PRIORITY_SECTIONS: tuple[str, ...] = (SECTION_PREFERENCES, SECTION_RULES)
+_SECTION_LINE = re.compile(
+    r"^\s{0,3}#{1,6}\s*(关于我|偏好与纠正|研究约定|不碰什么)\s*$"
+)
+_LEGACY_SECTION_MAP: dict[str, str] = {
+    "训练场规则": SECTION_RULES,
+    "我说过的": SECTION_PREFERENCES,
+    "我不碰的行业": SECTION_AVOID,
+}
+BEIJING = ZoneInfo("Asia/Shanghai")
+
 SOURCE_LABELS: dict[str, str] = {
     "prefill": "旧记忆预填",
     "baseline": "修改前",
@@ -33,6 +58,8 @@ SOURCE_LABELS: dict[str, str] = {
     "auto": "自动整理",
     "assistant": "助理记入",
     "restore": "恢复历史",
+    "migrate": "加分区标题",
+    "correction": "纠正确认",
 }
 
 
@@ -40,10 +67,192 @@ class MemoryConflict(ValueError):
     """整理期间文档被改过：这次不覆盖，等下一轮再整理。"""
 
 
+def _current_document(db: Session) -> MemoryDocument | None:
+    """当前用户自己的记忆文档；会话已按 user_id 作用域过滤，一人至多一行。"""
+    return db.scalars(select(MemoryDocument).order_by(MemoryDocument.id).limit(1)).first()
+
+
+def _normalize_newlines(content: str) -> str:
+    return (content or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _section_names(content: str) -> set[str]:
+    names: set[str] = set()
+    for line in _normalize_newlines(content).split("\n"):
+        match = _SECTION_LINE.match(line)
+        if match:
+            names.add(match.group(1))
+    return names
+
+
+def is_sectioned(content: str) -> bool:
+    """是否已经包含四个固定小标题。"""
+    return _section_names(content) >= set(SECTIONS)
+
+
+def split_sections(content: str) -> dict[str, str]:
+    """按固定小标题拆成四块；不属于任何小标题的文本归到「关于我」，不丢内容。"""
+    sections = {name: "" for name in SECTIONS}
+    current: str | None = None
+    prefix: list[str] = []
+    for line in _normalize_newlines(content).split("\n"):
+        match = _SECTION_LINE.match(line)
+        if match:
+            current = match.group(1)
+            continue
+        if current is None:
+            prefix.append(line)
+        else:
+            body = sections[current]
+            sections[current] = f"{body}\n{line}" if body else line
+    prefix_text = "\n".join(prefix).strip("\n")
+    if prefix_text:
+        body = sections[SECTION_ABOUT]
+        sections[SECTION_ABOUT] = f"{prefix_text}\n\n{body}" if body.strip() else prefix_text
+    return {name: body.strip("\n") for name, body in sections.items()}
+
+
+def render_sections(sections: dict[str, str]) -> str:
+    """按固定顺序渲染四个小标题；空的块只留小标题。"""
+    blocks: list[str] = []
+    for name in SECTIONS:
+        body = (sections.get(name) or "").strip("\n")
+        heading = f"## {name}"
+        blocks.append(f"{heading}\n\n{body}" if body.strip() else heading)
+    return "\n\n".join(blocks)
+
+
+def _legacy_sections(content: str) -> dict[str, str]:
+    """旧格式文档拆进四个分区：旧预填小标题按语义归位，其余原文归「关于我」。"""
+    text = _normalize_newlines(content)
+    sections = {name: "" for name in SECTIONS}
+    if not text.strip():
+        return sections
+    lines = text.split("\n")
+    has_legacy_heading = False
+    for line in lines:
+        key = line.strip()
+        if key.startswith("#"):
+            key = key.lstrip("#").strip()
+        if key in _LEGACY_SECTION_MAP:
+            has_legacy_heading = True
+            break
+    if not has_legacy_heading:
+        # 任意旧正文整段原样放进「关于我」，一个字都不改
+        sections[SECTION_ABOUT] = text.rstrip("\n")
+        return sections
+    buckets: dict[str, list[str]] = {name: [] for name in SECTIONS}
+    current = SECTION_ABOUT
+    for line in lines:
+        key = line.strip()
+        if key.startswith("#"):
+            key = key.lstrip("#").strip()
+        mapped = _LEGACY_SECTION_MAP.get(key)
+        if mapped is not None:
+            current = mapped
+        buckets[current].append(line)
+    for name in SECTIONS:
+        sections[name] = "\n".join(buckets[name]).strip("\n")
+    return sections
+
+
+def ensure_sections(content: str) -> str:
+    """把旧格式 / 部分分区补成四个固定小标题；已经完整分区的文档原样返回。"""
+    text = content or ""
+    if is_sectioned(text):
+        return text
+    if not text.strip():
+        return render_sections({})
+    if _section_names(text):
+        return render_sections(split_sections(text))
+    return render_sections(_legacy_sections(text))
+
+
+def prioritized_content(content: str, limit: int | None = None) -> str:
+    """助理读记忆时先读「偏好与纠正」「研究约定」，再读其余部分，避免重点被截掉。"""
+    text = (content or "").strip()
+    if not text:
+        return ""
+    if is_sectioned(text):
+        sections = split_sections(text)
+        ordered = [
+            *PRIORITY_SECTIONS,
+            *(name for name in SECTIONS if name not in PRIORITY_SECTIONS),
+        ]
+        blocks: list[str] = []
+        for name in ordered:
+            body = (sections.get(name) or "").strip("\n")
+            blocks.append(f"## {name}\n\n{body}" if body.strip() else f"## {name}")
+        text = "\n\n".join(blocks)
+    if limit is not None and len(text) > limit:
+        text = text[: max(limit - 1, 0)].rstrip() + "…"
+    return text
+
+
+def fit_sections(content: str, limit: int = MAX_CHARS) -> str:
+    """超长时优先压缩「关于我」「不碰什么」，尽量保住重点分区和四个小标题。"""
+    text = content or ""
+    if len(text) <= limit:
+        return text
+    if not is_sectioned(text):
+        return text[:limit].rstrip()
+    sections = split_sections(text)
+    for name in (SECTION_ABOUT, SECTION_AVOID, SECTION_PREFERENCES, SECTION_RULES):
+        rendered = render_sections(sections)
+        excess = len(rendered) - limit
+        if excess <= 0:
+            break
+        body = sections.get(name) or ""
+        if not body.strip():
+            continue
+        keep = len(body) - excess - 1
+        sections[name] = (body[:keep].rstrip() + "…") if keep > 0 else ""
+    result = render_sections(sections)
+    if len(result) > limit:
+        result = result[: max(limit - 1, 0)].rstrip() + "…"
+    return result
+
+
+def migrate_legacy_document(db: Session) -> bool:
+    """启动迁移：给旧文档加四个固定小标题，改前先留一份「修改前」版本。"""
+    row = _current_document(db)
+    if row is None:
+        return False
+    old = row.content or ""
+    if not old.strip() or is_sectioned(old):
+        return False
+    new_content = ensure_sections(old)
+    if new_content == old:
+        return False
+    now = datetime.now(UTC)
+    db.add(
+        MemoryRevision(
+            content=old,
+            summary="修改前的记忆",
+            source="baseline",
+            created_at=now,
+        )
+    )
+    db.flush()
+    row.content = new_content
+    row.updated_at = now
+    db.add(
+        MemoryRevision(
+            content=new_content,
+            summary="加上「关于我 / 偏好与纠正 / 研究约定 / 不碰什么」四个分区小标题",
+            source="migrate",
+            created_at=now,
+        )
+    )
+    db.commit()
+    db.refresh(row)
+    return True
+
+
 def _initial_content(db: Session) -> str:
-    """把现有的三块记忆拼成一段能直接改的文字；都没有就是空串。"""
+    """把现有三块记忆拼成带四个固定小标题的预填文字；都没有就是空串。"""
     profile = preference_profile(db)
-    parts: list[str] = []
+    sections = {name: "" for name in SECTIONS}
 
     rules = [
         str(rule.get("text") or "").strip()
@@ -51,7 +260,10 @@ def _initial_content(db: Session) -> str:
     ]
     rules = [text for text in rules if text]
     if rules:
-        parts.append("训练场规则\n" + "\n".join(f"- {text}" for text in rules))
+        # 保留旧小标题文字，方便老用户对上原来的预填内容
+        sections[SECTION_RULES] = "训练场规则\n" + "\n".join(
+            f"- {text}" for text in rules
+        )
 
     notes: list[str] = []
     for note in profile.get("memories") or []:
@@ -63,7 +275,7 @@ def _initial_content(db: Session) -> str:
         meta = " · ".join(part for part in (subject, reason) if part)
         notes.append(f"- {text}" + (f"（{meta}）" if meta else ""))
     if notes:
-        parts.append("我说过的\n" + "\n".join(notes))
+        sections[SECTION_PREFERENCES] = "我说过的\n" + "\n".join(notes)
 
     industries = [
         str(name).strip()
@@ -71,8 +283,10 @@ def _initial_content(db: Session) -> str:
         if str(name).strip()
     ]
     if industries:
-        parts.append("我不碰的行业\n" + "、".join(industries))
-    return "\n\n".join(parts)
+        sections[SECTION_AVOID] = "我不碰的行业\n" + "、".join(industries)
+    if not any(body.strip() for body in sections.values()):
+        return ""
+    return render_sections(sections)
 
 
 def _aware(stamp: datetime | None) -> datetime | None:
@@ -118,7 +332,7 @@ def _payload(db: Session, row: MemoryDocument | None, content: str) -> dict[str,
 
 def get_document(db: Session) -> dict[str, Any]:
     """读文档：保存过就返回保存的内容，没保存过返回按现有记忆拼出的初始文字。"""
-    row = db.get(MemoryDocument, DOCUMENT_ID)
+    row = _current_document(db)
     if row is None:
         return _payload(db, None, _initial_content(db))
     return _payload(db, row, row.content or "")
@@ -181,7 +395,7 @@ def save_document(
     if expected is not None:
         # 自动整理在模型调用期间可能有人手动保存：先丢掉缓存，再比对基准内容
         db.expire_all()
-    row = db.get(MemoryDocument, DOCUMENT_ID)
+    row = _current_document(db)
     old_content = (row.content or "") if row is not None else _initial_content(db)
     if expected is not None and old_content != expected:
         raise MemoryConflict("记忆在整理期间被修改过")
@@ -199,7 +413,7 @@ def save_document(
         )
         db.flush()
     if row is None:
-        row = MemoryDocument(id=DOCUMENT_ID, content=content)
+        row = MemoryDocument(content=content)
         db.add(row)
     elif changed:
         row.content = content
@@ -212,6 +426,10 @@ def save_document(
     db.commit()
     db.refresh(row)
     return _payload(db, row, row.content or "")
+
+
+def today_beijing() -> str:
+    return datetime.now(UTC).astimezone(BEIJING).date().isoformat()
 
 
 def add_assistant_note(
@@ -229,7 +447,14 @@ def add_assistant_note(
         payload["added"] = False
         return payload
     line = f"- {value}"
-    content = f"{current.rstrip()}\n{line}" if current.strip() else line
+    if is_sectioned(current):
+        # 已分区的文档追加到「偏好与纠正」；旧格式文档保持原来的末尾追加
+        sections = split_sections(current)
+        body = sections[SECTION_PREFERENCES]
+        sections[SECTION_PREFERENCES] = f"{body}\n{line}" if body.strip() else line
+        content = render_sections(sections)
+    else:
+        content = f"{current.rstrip()}\n{line}" if current.strip() else line
     if len(content) > MAX_CHARS:
         raise ValueError(f"记忆文档最多 {MAX_CHARS} 字")
     payload = save_document(
@@ -239,6 +464,50 @@ def add_assistant_note(
         summary=(summary or f"记入：{value[:40]}").strip(),
     )
     payload["added"] = True
+    return payload
+
+
+def save_correction(
+    db: Session,
+    *,
+    quote: str,
+    content: str,
+    date: str = "",
+) -> dict[str, Any]:
+    """用户点了记忆纠正确认卡：把纠正写进「偏好与纠正」，留历史版本可回滚。"""
+    original = (quote or "").strip()
+    text = " ".join((content or "").split())
+    if not original:
+        raise ValueError("缺少用户原话")
+    if not text:
+        raise ValueError("纠正内容不能为空")
+    if len(original) > MAX_NOTE_CHARS:
+        raise ValueError(f"用户原话最多 {MAX_NOTE_CHARS} 字")
+    if len(text) > MAX_NOTE_CHARS:
+        raise ValueError(f"一次最多记 {MAX_NOTE_CHARS} 字")
+    day = (date or "").strip() or today_beijing()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise ValueError("日期格式应为 YYYY-MM-DD")
+    current = get_document(db)["content"]
+    sections = split_sections(ensure_sections(current))
+    entry = f"- {day}：{text}（原话：{original}）"
+    body = sections[SECTION_PREFERENCES]
+    if entry in body.splitlines():
+        payload = get_document(db)
+        payload["added"] = False
+    else:
+        sections[SECTION_PREFERENCES] = f"{body}\n{entry}" if body.strip() else entry
+        new_content = render_sections(sections)
+        if len(new_content) > MAX_CHARS:
+            raise ValueError(f"记忆文档最多 {MAX_CHARS} 字")
+        payload = save_document(
+            db,
+            new_content,
+            source="correction",
+            summary=f"纠正确认：{text[:40]}",
+        )
+        payload["added"] = True
+    payload["section"] = SECTION_PREFERENCES
     return payload
 
 

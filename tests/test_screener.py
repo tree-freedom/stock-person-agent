@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -599,8 +599,122 @@ def _fake_hk_fundamentals() -> dict[str, dict[str, object]]:
     }
 
 
+def test_sync_hk_fundamentals_keeps_stale_store_when_refresh_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """上游刷新失败时保留库里旧指标，别把全市场基本面清空成 0 只。"""
+    from stock_agent import database
+
+    stale_at = datetime.now(UTC) - timedelta(days=3)
+    old_payload = {"pe_ttm": 8.0, "dividend_yield_pct": 4.0}
+    new_payload = {"pe_ttm": 9.0, "dividend_yield_pct": 3.5}
+    added: list[object] = []
+
+    class _Row:
+        def __init__(self, code: str, payload: dict[str, float]) -> None:
+            self.code = code
+            self.payload = payload
+            self.updated_at = stale_at
+
+    class _Query:
+        def all(self) -> list[_Row]:
+            return [_Row("00005", old_payload), _Row("00700", old_payload)]
+
+    class _Session:
+        def query(self, _model: object) -> _Query:
+            return _Query()
+
+        def get(self, _model: object, _code: str) -> None:
+            return None
+
+        def add(self, row: object) -> None:
+            added.append(row)
+
+        def commit(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(database, "SessionLocal", _Session)
+    monkeypatch.setattr(
+        screener.hk, "hk_indicators", lambda codes, progress=None: {"00005": new_payload}
+    )
+
+    result = screener._sync_hk_fundamentals(["00005", "00700"])
+
+    assert result["00005"] == new_payload
+    assert result["00700"] == old_payload
+    assert [getattr(row, "code", None) for row in added] == ["00005"]
+
+
+def test_sync_hk_fundamentals_force_refresh_bypasses_ttl_and_keeps_old_on_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """定时任务 force=True 时即使库里还新鲜也要重拉；拉不到的单只保留旧值。"""
+    from stock_agent import database
+
+    fresh_at = datetime.now(UTC)
+    old_payload = {"pe_ttm": 8.0, "dividend_yield_pct": 4.0, "payout_ratio_pct": 50.0}
+    new_payload = {"pe_ttm": 9.0, "dividend_yield_pct": 3.5, "payout_ratio_pct": 45.0}
+    added: list[object] = []
+    calls: list[list[str]] = []
+
+    class _Row:
+        def __init__(self, code: str, payload: dict[str, float]) -> None:
+            self.code = code
+            self.payload = payload
+            self.updated_at = fresh_at
+
+    rows = {
+        "00005": _Row("00005", old_payload),
+        "00700": _Row("00700", old_payload),
+    }
+
+    class _Query:
+        def all(self) -> list[_Row]:
+            return list(rows.values())
+
+    class _Session:
+        def query(self, _model: object) -> _Query:
+            return _Query()
+
+        def get(self, _model: object, code: str) -> _Row | None:
+            return rows.get(code)
+
+        def add(self, row: object) -> None:
+            added.append(row)
+
+        def commit(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def fake_indicators(
+        codes: list[str], progress: object = None
+    ) -> dict[str, dict[str, float]]:
+        calls.append(list(codes))
+        return {"00005": new_payload}
+
+    monkeypatch.setattr(database, "SessionLocal", _Session)
+    monkeypatch.setattr(screener.hk, "hk_indicators", fake_indicators)
+
+    fresh_result = screener._sync_hk_fundamentals(["00005", "00700"])
+
+    assert fresh_result == {"00005": old_payload, "00700": old_payload}
+    assert calls == []
+
+    result = screener._sync_hk_fundamentals(["00005", "00700"], force=True)
+
+    assert calls == [["00005", "00700"]]
+    assert result["00005"] == new_payload
+    assert result["00700"] == old_payload
+    assert added == []
+
+
 def test_hk_catalog_is_exactly_what_the_sources_give() -> None:
-    """港股目录：估值六项 + 盈利八项 + 回报三项 + 现金流一项 + 行情四项。
+    """港股目录：行情/财务 22 项 + B2 烟蒂研究口径 22 项。
 
     三个分位指标不是港股行情源给的，是估值分位模块算出来后并进来的，
     口径见 stock_agent/valuation.py。
@@ -612,6 +726,14 @@ def test_hk_catalog_is_exactly_what_the_sources_give() -> None:
         "dividend_yield_pct", "payout_ratio_pct", "dividend_per_share",
         "ocf_per_share",
         "price", "change_pct", "amount", "turnover_pct",
+        "pb_self", "mc_to_ncav", "adj_ncav_to_mc",
+        "ncav", "adj_ncav",
+        "net_cash_strict", "net_cash_broad",
+        "net_cash_strict_to_mc", "net_cash_broad_to_mc",
+        "broad_liquid_to_ca", "cash_to_ca", "receivables_to_ca",
+        "inventory_property_to_ca", "related_party_to_ca",
+        "adt20", "stale_days", "listing_years", "market_cap_check",
+        "report_date", "currency", "board", "sector_group",
     ]
     assert screener.default_sort("HK") == "dividend_yield_pct"
 
@@ -626,6 +748,7 @@ def test_hk_panel_merges_percentile_columns(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
     monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    monkeypatch.setattr(screener, "_load_hk_snapshot_frames", screener._empty_hk_snapshot_frames)
     frame = pd.DataFrame(
         {
             "pe_percentile_3y": [12.5, 30.0, 5.0],
@@ -649,6 +772,7 @@ def test_hk_panel_merges_quotes_with_fundamentals(monkeypatch: pytest.MonkeyPatc
     """行情来自新浪、财务指标来自逐只拉的两边要合成一张表；换手率自己算。"""
     monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
     monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    monkeypatch.setattr(screener, "_load_hk_snapshot_frames", screener._empty_hk_snapshot_frames)
 
     panel, meta = screener.build_hk_panel()
 
@@ -671,6 +795,7 @@ def test_hk_default_conditions_run_on_the_hk_panel(monkeypatch: pytest.MonkeyPat
     """港股默认口径 = PE 在 0 到 10 之间、ROE > 10、股息率 > 3；A 股指标进不来。"""
     monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
     monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    monkeypatch.setattr(screener, "_load_hk_snapshot_frames", screener._empty_hk_snapshot_frames)
     panel, _ = screener.build_hk_panel()
 
     result = screener.apply_filters(
@@ -688,3 +813,540 @@ def test_hk_default_conditions_run_on_the_hk_panel(monkeypatch: pytest.MonkeyPat
         screener.apply_filters(
             panel, [{"metric": "股息率连续三年", "op": "gt", "value": 3}], market="HK"
         )
+
+# ---------- 港股烟蒂研究口径 B2 ----------
+
+def _b2_snapshot_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    balances = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "report_date": "2026-06-30",
+                "statement_currency": "CNY",
+                "ncav": 1000.0,
+                "adj_ncav": 800.0,
+                "net_cash_strict": 500.0,
+                "net_cash_broad": 600.0,
+                "broad_liquid_to_ca": 0.6,
+                "cash_to_ca": 0.25,
+                "receivables_to_ca": 0.2,
+                "inventory_property_to_ca": 0.1,
+                "related_party_to_ca": 0.02,
+            },
+            {
+                "code": "00883",
+                "report_date": "2026-03-31",
+                "statement_currency": "HKD",
+                "ncav": 200.0,
+                "adj_ncav": 150.0,
+                "net_cash_strict": 80.0,
+                "net_cash_broad": 90.0,
+                "broad_liquid_to_ca": 0.5,
+                "cash_to_ca": 0.2,
+                "receivables_to_ca": 0.1,
+                "inventory_property_to_ca": 0.05,
+                "related_party_to_ca": 0.01,
+            },
+        ]
+    )
+    markets = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "trade_date": "2026-12-28",
+                "market_cap_f10": 1000.0,
+                "market_cap_check": "ok",
+                "pb_self": 0.4,
+                "mc_to_ncav": 0.5,
+                "adt20": 2e6,
+                "adt20_days": 20,
+                "report_date_used": "2026-06-30",
+                "stale_days": 181,
+            },
+            {
+                "code": "00883",
+                "trade_date": "2026-12-28",
+                "market_cap_f10": 500.0,
+                "market_cap_check": "fail",
+                "pb_self": 0.8,
+                "mc_to_ncav": 0.9,
+                "adt20": 1e6,
+                "adt20_days": 20,
+                "report_date_used": "",
+                "stale_days": None,
+            },
+        ]
+    )
+    metas = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "board": "主板",
+                "listing_date": "2020-01-01",
+                "sector_group": "other",
+            },
+            {
+                "code": "00883",
+                "board": "主板",
+                "listing_date": "2001-01-01",
+                "sector_group": "financial",
+            },
+        ]
+    )
+    return balances, markets, metas
+
+
+def test_hk_snapshot_merge_computes_b2_metrics() -> None:
+    """B1 三张快照表合进港股面板：百分比、交叉比值、上市年数和缺失回退都要对。"""
+    panel = pd.DataFrame(
+        {
+            "code": ["00700", "00883", "09988"],
+            "name": ["腾讯控股", "中国海洋石油", "阿里巴巴-W"],
+            "market_cap": [1000.0, float("nan"), float("nan")],
+            "report_date": ["2026-05-31", "", "2026-05-31"],
+            "price": [10.0, 20.0, 30.0],
+        }
+    )
+    balances, markets, metas = _b2_snapshot_frames()
+
+    merged = screener._merge_hk_snapshot_frames(
+        panel, balances, markets, metas, as_of=date(2026, 12, 28)
+    )
+
+    row = merged.set_index("code").loc["00700"]
+    assert row["report_date"] == "2026-06-30"
+    assert row["currency"] == "CNY"
+    assert row["board"] == "主板"
+    assert row["sector_group"] == "其他"
+    assert row["pb_self"] == pytest.approx(0.4)
+    assert row["mc_to_ncav"] == pytest.approx(0.5)
+    assert row["adj_ncav_to_mc"] == pytest.approx(0.8)
+    assert row["net_cash_strict_to_mc"] == pytest.approx(0.5)
+    assert row["net_cash_broad_to_mc"] == pytest.approx(0.6)
+    assert row["broad_liquid_to_ca"] == pytest.approx(60.0)
+    assert row["cash_to_ca"] == pytest.approx(25.0)
+    assert row["receivables_to_ca"] == pytest.approx(20.0)
+    assert row["inventory_property_to_ca"] == pytest.approx(10.0)
+    assert row["related_party_to_ca"] == pytest.approx(2.0)
+    assert row["adt20"] == pytest.approx(2e6)
+    assert row["stale_days"] == pytest.approx(181)
+    assert row["listing_years"] == pytest.approx(
+        (date(2026, 12, 28) - date(2020, 1, 1)).days / 365.25
+    )
+
+    # 没有行情/报价市值的票用东财 F10 市值补上；报告期和 stale 回退到报表快照
+    second = merged.set_index("code").loc["00883"]
+    assert second["market_cap"] == pytest.approx(500.0)
+    assert second["report_date"] == "2026-03-31"
+    assert second["currency"] == "HKD"
+    assert second["sector_group"] == "金融"
+    assert second["stale_days"] == pytest.approx(
+        (date(2026, 12, 28) - date(2026, 3, 31)).days
+    )
+
+    # 三张表都没有的票保留，新指标是缺失而不是 0；旧 report_date 回退算 stale
+    missing = merged.set_index("code").loc["09988"]
+    assert missing["sector_group"] == ""
+    assert missing["board"] == ""
+    assert missing["market_cap_check"] == ""
+    assert pd.isna(missing["ncav"])
+    assert pd.isna(missing["mc_to_ncav"])
+    assert pd.isna(missing["adj_ncav_to_mc"])
+    assert missing["report_date"] == "2026-05-31"
+    assert missing["stale_days"] == pytest.approx(
+        (date(2026, 12, 28) - date(2026, 5, 31)).days
+    )
+
+
+def test_hk_snapshot_merge_with_empty_frames_keeps_old_panel() -> None:
+    """B1 表还没数据时，旧指标照常可用，新指标是空列，不伪造 0。"""
+    panel = pd.DataFrame(
+        {
+            "code": ["00700"],
+            "name": ["腾讯控股"],
+            "market_cap": [3.17e12],
+            "pe_ttm": [11.61],
+            "dividend_yield_pct": [1.52],
+        }
+    )
+    balances, markets, metas = screener._empty_hk_snapshot_frames()
+
+    merged = screener._merge_hk_snapshot_frames(panel, balances, markets, metas)
+
+    assert merged.loc[0, "pe_ttm"] == pytest.approx(11.61)
+    assert merged.loc[0, "market_cap"] == pytest.approx(3.17e12)
+    assert pd.isna(merged.loc[0, "ncav"])
+    assert pd.isna(merged.loc[0, "mc_to_ncav"])
+    assert merged.loc[0, "sector_group"] == ""
+    assert merged.loc[0, "report_date"] == ""
+
+
+def test_hk_research_presets_are_editable_and_keep_defaults() -> None:
+    """4 个研究预置只读下发、可编辑副本；不改旧港股默认条件和默认排序。"""
+    presets = screener.research_presets("HK")
+
+    assert [item["name"] for item in presets] == [
+        "严格净净资产",
+        "净现金>市值",
+        "宽口径深价值",
+        "风险观察",
+    ]
+    assert [item["key"] for item in presets] == [
+        "strict_net_net",
+        "net_cash_over_cap",
+        "wide_deep_value",
+        "risk_watch",
+    ]
+    _, by_key = screener.catalog_of("HK")
+    for item in presets:
+        assert item["logic"] == "and"
+        assert item["conditions"]
+        assert item["sort"] in by_key
+        assert isinstance(item["descending"], bool)
+        assert screener.validate_conditions(item["conditions"], "HK") == item["conditions"]
+
+    # 严格预置必须带回可编辑的文字条件和派生比值条件
+    strict_metrics = [item["metric"] for item in presets[0]["conditions"]]
+    assert "sector_group" in strict_metrics
+    assert "board" in strict_metrics
+    assert "market_cap_check" in strict_metrics
+    assert "adj_ncav_to_mc" in strict_metrics
+
+    # 旧默认条件和默认排序保持原样
+    assert screener.HK_DEFAULT_CONDITIONS == [
+        {"metric": "pe_ttm", "op": "gt", "value": 0},
+        {"metric": "pe_ttm", "op": "lt", "value": 10},
+        {"metric": "roe", "op": "gt", "value": 10},
+        {"metric": "dividend_yield_pct", "op": "gt", "value": 3},
+    ]
+    assert screener.default_sort("HK") == "dividend_yield_pct"
+
+    # 返回的是副本，改它不影响下一次下发
+    presets[0]["conditions"][0]["value"] = "被改掉"
+    presets[0]["conditions"].clear()
+    again = screener.research_presets("HK")
+    assert again[0]["conditions"][0] == {
+        "metric": "sector_group",
+        "op": "eq",
+        "value": "其他",
+    }
+    assert len(again[0]["conditions"]) == 9
+
+    assert screener.research_presets("A") == []
+    with pytest.raises(ValueError, match="没有「US」这个市场"):
+        screener.research_presets("US")
+
+
+def test_hk_text_conditions_validate_like_the_catalog() -> None:
+    """文字指标只接受 = / ≠（和 in 列表），数字操作符和空列表都要报错。"""
+    assert screener.validate_conditions(
+        [{"metric": "board", "op": "eq", "value": " 主板 "}], "HK"
+    ) == [{"metric": "board", "op": "eq", "value": "主板"}]
+    assert screener.validate_conditions(
+        [{"metric": "sector_group", "op": "in", "value": ["其他", "物业管理"]}], "HK"
+    ) == [{"metric": "sector_group", "op": "in", "value": ["其他", "物业管理"]}]
+
+    with pytest.raises(ValueError, match="是文字，只能用 = 或 ≠"):
+        screener.validate_conditions([{"metric": "board", "op": "gt", "value": 1}], "HK")
+    with pytest.raises(ValueError, match="需要给一个非空列表"):
+        screener.validate_conditions([{"metric": "sector_group", "op": "in", "value": []}], "HK")
+    with pytest.raises(ValueError, match="取值必须是数字"):
+        screener.validate_conditions([{"metric": "ncav", "op": "gt", "value": "很多"}], "HK")
+
+
+def _b2_row(code: str, name: str, **overrides: object) -> dict[str, object]:
+    row: dict[str, object] = {
+        "code": code,
+        "name": name,
+        "sector_group": "其他",
+        "board": "主板",
+        "listing_years": 10.0,
+        "market_cap_check": "ok",
+        "stale_days": 100.0,
+        "market_cap": 2e9,
+        "adt20": 3e6,
+        "mc_to_ncav": 0.9,
+        "adj_ncav_to_mc": 0.8,
+        "net_cash_strict": 1e8,
+        "net_cash_strict_to_mc": 0.05,
+        "pb_self": 0.8,
+        "dividend_yield_pct": 1.0,
+    }
+    row.update(overrides)
+    return row
+
+
+def _b2_filter_panel() -> pd.DataFrame:
+    strict = {
+        "sector_group": "其他",
+        "board": "主板",
+        "listing_years": 10.0,
+        "market_cap_check": "ok",
+        "stale_days": 100.0,
+        "market_cap": 2e9,
+        "adt20": 3e6,
+        "adj_ncav_to_mc": 1.5,
+        "net_cash_strict": 5e8,
+        "net_cash_strict_to_mc": 2.5,
+        "pb_self": 0.3,
+        "dividend_yield_pct": 5.0,
+    }
+    rows = [
+        _b2_row("00001", "严格A", **{**strict, "mc_to_ncav": 0.5}),
+        _b2_row(
+            "00002",
+            "严格B",
+            **{
+                **strict,
+                "mc_to_ncav": 0.6,
+                "adj_ncav_to_mc": 1.2,
+                "net_cash_strict_to_mc": 1.5,
+                "market_cap": 5e9,
+                "pb_self": 0.4,
+                "dividend_yield_pct": 4.5,
+            },
+        ),
+        _b2_row("00003", "风险A", mc_to_ncav=0.5, adj_ncav_to_mc=0.9, market_cap=2e8),
+        _b2_row(
+            "00004", "物业排除", sector_group="物业管理", mc_to_ncav=0.5, adj_ncav_to_mc=1.5
+        ),
+        _b2_row(
+            "00005",
+            "金融排除",
+            sector_group="金融",
+            mc_to_ncav=0.5,
+            adj_ncav_to_mc=2.0,
+            net_cash_strict_to_mc=3.0,
+            pb_self=0.2,
+            dividend_yield_pct=6.0,
+        ),
+        _b2_row(
+            "00006",
+            "宽口径",
+            pb_self=0.45,
+            net_cash_strict=1e8,
+            net_cash_strict_to_mc=0.05,
+            dividend_yield_pct=6.0,
+        ),
+        _b2_row(
+            "00007",
+            "数据缺失",
+            listing_years=float("nan"),
+            market_cap_check="",
+            stale_days=float("nan"),
+            market_cap=float("nan"),
+            adt20=float("nan"),
+            mc_to_ncav=float("nan"),
+            adj_ncav_to_mc=float("nan"),
+            net_cash_strict=float("nan"),
+            net_cash_strict_to_mc=float("nan"),
+            pb_self=float("nan"),
+            dividend_yield_pct=float("nan"),
+        ),
+        _b2_row("00008", "GEM排除", board="GEM", mc_to_ncav=0.5, adj_ncav_to_mc=1.5),
+        _b2_row("00009", "滞后期排除", stale_days=400.0, mc_to_ncav=0.5, adj_ncav_to_mc=1.5),
+        _b2_row("00010", "风险B", mc_to_ncav=0.6, adj_ncav_to_mc=0.7, market_cap=2e8),
+        _b2_row("00011", "缺ADT", adt20=float("nan"), mc_to_ncav=0.5, adj_ncav_to_mc=1.5),
+        _b2_row("00012", "小市值", market_cap=5e7, mc_to_ncav=0.5, adj_ncav_to_mc=1.5),
+        _b2_row("00013", "宽口径ADT小", adt20=1.5e6, pb_self=0.4, dividend_yield_pct=6.0),
+        _b2_row("00014", "宽口径股息低", dividend_yield_pct=3.9, pb_self=0.4),
+        _b2_row(
+            "00015",
+            "宽口径净现金负",
+            net_cash_strict=-1.0,
+            pb_self=0.4,
+            dividend_yield_pct=6.0,
+        ),
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_hk_research_presets_filter_and_sort() -> None:
+    """4 个预置各自只留下符合口径的票，并按预置排序方向排列；缺失值不默认安全。"""
+    panel = _b2_filter_panel()
+    presets = {item["key"]: item for item in screener.research_presets("HK")}
+
+    expected = {
+        "strict_net_net": ["00001", "00002"],
+        "net_cash_over_cap": ["00001", "00002"],
+        "wide_deep_value": ["00001", "00002", "00006"],
+        "risk_watch": ["00003", "00010"],
+    }
+    for key, codes in expected.items():
+        preset = presets[key]
+        result = screener.apply_filters(
+            panel,
+            preset["conditions"],
+            logic=preset["logic"],
+            sort=preset["sort"],
+            descending=preset["descending"],
+            market="HK",
+        )
+        assert [item["code"] for item in result["items"]] == codes
+        assert result["counts"]["passed"] == len(codes)
+        assert len(result["steps"]) == len(preset["conditions"])
+        assert result["steps"][-1]["remaining"] == len(codes)
+
+    strict_steps = screener.apply_filters(
+        panel,
+        presets["strict_net_net"]["conditions"],
+        sort=presets["strict_net_net"]["sort"],
+        descending=presets["strict_net_net"]["descending"],
+        market="HK",
+    )["steps"]
+    assert strict_steps[0] == {
+        "metric": "sector_group",
+        "label": "行业分组",
+        "op": "eq",
+        "op_label": "=",
+        "value": "其他",
+        "remaining": 13,
+    }
+
+    # 空面板：4 个预置都返回 0 而不是报错
+    empty = panel.iloc[0:0]
+    for preset in presets.values():
+        result = screener.apply_filters(
+            empty,
+            preset["conditions"],
+            logic=preset["logic"],
+            sort=preset["sort"],
+            descending=preset["descending"],
+            market="HK",
+        )
+        assert result["counts"] == {"universe": 0, "passed": 0, "returned": 0}
+        assert result["items"] == []
+        assert [step["remaining"] for step in result["steps"]] == [
+            0
+        ] * len(preset["conditions"])
+
+
+def test_hk_build_panel_merges_b1_snapshot_into_research_preset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """端到端：build_hk_panel 读三张快照表后，严格净净资产预置能筛出目标票。"""
+    from stock_agent import valuation
+
+    monkeypatch.setattr(screener.hk, "hk_universe", _fake_hk_universe)
+    monkeypatch.setattr(screener, "_sync_hk_fundamentals", lambda codes: _fake_hk_fundamentals())
+    monkeypatch.setattr(screener, "_today", lambda: date(2026, 12, 28))
+    monkeypatch.setattr(
+        valuation,
+        "metric_frame",
+        lambda market: pd.DataFrame(
+            columns=["pe_percentile_3y", "pb_percentile_3y", "roe_trend_3y"],
+            index=pd.Index([], name="code"),
+        ),
+    )
+    balances = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "report_date": "2026-06-30",
+                "statement_currency": "CNY",
+                "ncav": 5e12,
+                "adj_ncav": 4e12,
+                "net_cash_strict": 2e12,
+                "net_cash_broad": 2.5e12,
+                "broad_liquid_to_ca": 0.85,
+                "cash_to_ca": 0.4,
+                "receivables_to_ca": 0.15,
+                "inventory_property_to_ca": 0.1,
+                "related_party_to_ca": 0.02,
+            },
+            {
+                "code": "00883",
+                "report_date": "2026-06-30",
+                "statement_currency": "HKD",
+                "ncav": 5e12,
+                "adj_ncav": 1e12,
+                "net_cash_strict": 1e12,
+                "net_cash_broad": 1.2e12,
+                "broad_liquid_to_ca": 0.5,
+                "cash_to_ca": 0.2,
+                "receivables_to_ca": 0.2,
+                "inventory_property_to_ca": 0.1,
+                "related_party_to_ca": 0.01,
+            },
+        ]
+    )
+    markets = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "trade_date": "2026-12-28",
+                "market_cap_f10": 3.17e12,
+                "market_cap_check": "ok",
+                "pb_self": 0.4,
+                "mc_to_ncav": 0.5,
+                "adt20": 2e6,
+                "adt20_days": 20,
+                "report_date_used": "2026-06-30",
+                "stale_days": 181,
+            },
+            {
+                "code": "00883",
+                "trade_date": "2026-12-28",
+                "market_cap_f10": 1.02e12,
+                "market_cap_check": "ok",
+                "pb_self": 0.8,
+                "mc_to_ncav": 0.9,
+                "adt20": 3e6,
+                "adt20_days": 20,
+                "report_date_used": "2026-06-30",
+                "stale_days": 181,
+            },
+        ]
+    )
+    metas = pd.DataFrame(
+        [
+            {
+                "code": "00700",
+                "board": "主板",
+                "listing_date": "2004-06-16",
+                "sector_group": "other",
+            },
+            {
+                "code": "00883",
+                "board": "主板",
+                "listing_date": "2001-02-28",
+                "sector_group": "other",
+            },
+        ]
+    )
+    monkeypatch.setattr(
+        screener, "_load_hk_snapshot_frames", lambda: (balances, markets, metas)
+    )
+
+    panel, _ = screener.build_hk_panel()
+    preset = next(
+        item for item in screener.research_presets("HK") if item["key"] == "strict_net_net"
+    )
+
+    assert [metric.key for metric in screener.HK_METRICS if metric.key not in panel.columns] == []
+    row = panel.set_index("code").loc["00700"]
+    assert row["sector_group"] == "其他"
+    assert row["report_date"] == "2026-06-30"
+    assert row["currency"] == "CNY"
+    assert row["market_cap_check"] == "ok"
+    assert row["pb_self"] == pytest.approx(0.4)
+    assert row["adj_ncav_to_mc"] == pytest.approx(4e12 / 3.17e12)
+    assert row["broad_liquid_to_ca"] == pytest.approx(85.0)
+    assert row["listing_years"] == pytest.approx(
+        (date(2026, 12, 28) - date(2004, 6, 16)).days / 365.25
+    )
+    missing = panel.set_index("code").loc["09988"]
+    assert missing["sector_group"] == ""
+    assert pd.isna(missing["mc_to_ncav"])
+
+    result = screener.apply_filters(
+        panel,
+        preset["conditions"],
+        logic=preset["logic"],
+        sort=preset["sort"],
+        descending=preset["descending"],
+        market="HK",
+    )
+    assert [item["code"] for item in result["items"]] == ["00700"]
+    assert result["counts"] == {"universe": 3, "passed": 1, "returned": 1}
+    assert result["steps"][-1]["remaining"] == 1

@@ -27,10 +27,21 @@ SINA_HK_URL = (
     "Market_Center.getHKStockData"
 )
 EM_HK_INDICATOR_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+# 用非 MAX 的全历史指标表：MAX 的 REPORT_DATE 对非 12 月财年公司会错位
+# （00016 实际 2026-06-30 却显示 2026-12-31，00018 实际 2026-09-30 却显示 2027-06-30）。
+EM_HK_INDICATOR_REPORT = "RPT_HKF10_FN_MAININDICATOR"
+# 非 MAX 表已下掉 DIVIDEND_TTM，且其 DPS_HKD 与页面「每股股息TTM(港元)」不是同一口径
+# （00398 页面 TTM 0.371，非 MAX 的 DPS_HKD 只有 0.093，季度派息公司会少算）。
+# 旧 MAX 表仍提供 DIVIDEND_TTM / DIVI_RATIO(%) / DIVIDEND_RATE(%)，与页面一致，
+# 所以股息三项单独从旧表取，报告期和其他指标仍走非 MAX 表。
+EM_HK_DIVIDEND_REPORT = "RPT_CUSTOM_HKF10_FN_MAININDICATORMAX"
 EM_HK_COLUMNS = (
-    "SECURITY_CODE,SECURITY_NAME_ABBR,REPORT_DATE,BASIC_EPS,BPS,DIVIDEND_TTM,DIVI_RATIO,"
-    "PER_NETCASH_OPERATE,DIVIDEND_RATE,TOTAL_MARKET_CAP,HKSK_MARKET_CAP,OPERATE_INCOME,"
+    "SECURITY_CODE,SECURITY_NAME_ABBR,REPORT_DATE,BASIC_EPS,BPS,"
+    "PER_NETCASH_OPERATE,TOTAL_MARKET_CAP,HKSK_MARKET_CAP,OPERATE_INCOME,"
     "NET_PROFIT_RATIO,HOLDER_PROFIT,ROE_AVG,PE_TTM,PB_TTM,ROA"
+)
+EM_HK_DIVIDEND_COLUMNS = (
+    "SECURITY_CODE,REPORT_DATE,DIVIDEND_TTM,DIVI_RATIO,DIVIDEND_RATE"
 )
 HK_PAGE_SIZE = 60
 HK_MAX_PAGES = 80
@@ -41,10 +52,7 @@ HK_TIMEOUT = 15
 INDICATOR_FIELDS: dict[str, str] = {
     "BASIC_EPS": "eps",
     "BPS": "bps",
-    "DIVIDEND_TTM": "dividend_per_share",
-    "DIVI_RATIO": "payout_ratio_pct",
     "PER_NETCASH_OPERATE": "ocf_per_share",
-    "DIVIDEND_RATE": "dividend_yield_pct",
     "TOTAL_MARKET_CAP": "market_cap",
     "HKSK_MARKET_CAP": "float_cap",
     "OPERATE_INCOME": "revenue",
@@ -54,6 +62,13 @@ INDICATOR_FIELDS: dict[str, str] = {
     "PE_TTM": "pe_ttm",
     "PB_TTM": "pb",
     "ROA": "roa",
+}
+
+# 旧 MAX 表的股息字段 → 面板 key；旧表 DIVI_RATIO / DIVIDEND_RATE 已经是百分数
+DIVIDEND_FIELDS: dict[str, str] = {
+    "DIVIDEND_TTM": "dividend_per_share",
+    "DIVI_RATIO": "payout_ratio_pct",
+    "DIVIDEND_RATE": "dividend_yield_pct",
 }
 
 _LOCAL = threading.local()
@@ -91,6 +106,12 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     code = frame["symbol"].astype(str).str.strip().str.zfill(5)
     name = frame["name"].astype(str).str.strip()
     keep = ~code.str.startswith("8")
+    tick = (
+        frame["ticktime"].astype(str).str.strip()
+        if "ticktime" in frame.columns
+        else pd.Series([""] * len(frame), index=frame.index)
+    )
+    trade_date = pd.to_datetime(tick, errors="coerce").dt.strftime("%Y-%m-%d").fillna("")
     return pd.DataFrame(
         {
             "code": code[keep],
@@ -99,6 +120,7 @@ def sina_rows_to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
             "change_pct": pd.to_numeric(frame["changepercent"], errors="coerce")[keep],
             "volume": pd.to_numeric(frame["volume"], errors="coerce")[keep],
             "amount": pd.to_numeric(frame["amount"], errors="coerce")[keep],
+            "trade_date": trade_date[keep],
         }
     ).drop_duplicates("code").reset_index(drop=True)
 
@@ -130,40 +152,62 @@ def hk_universe() -> pd.DataFrame:
     return sina_rows_to_frame(rows)
 
 
-def indicator_row_to_dict(row: dict[str, Any]) -> dict[str, Any]:
-    """东财 F10 的一行 → 面板里的指标字典。取不到的字段留 None，不填 0。"""
+def indicator_row_to_dict(
+    row: dict[str, Any], dividend_row: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """东财 F10 的一行 → 面板里的指标字典。取不到的字段留 None，不填 0。
+
+    row 来自非 MAX 表（报告期准确）；股息三项优先取 dividend_row（旧 MAX 表 TTM 口径）。
+    """
     payload: dict[str, Any] = {}
     for source_key, metric_key in INDICATOR_FIELDS.items():
         payload[metric_key] = _number(row.get(source_key))
+    dividend_source = dividend_row if dividend_row is not None else row
+    for source_key, metric_key in DIVIDEND_FIELDS.items():
+        payload[metric_key] = _number(dividend_source.get(source_key))
     payload["report_date"] = str(row.get("REPORT_DATE") or "")
     return payload
+
+
+def _indicator_row(
+    session: requests.Session, report_name: str, columns: str, code: str
+) -> dict[str, Any] | None:
+    """按报告名取东财 F10 指标的最新一行；没有数据返回 None。"""
+    response = session.get(
+        EM_HK_INDICATOR_URL,
+        params={
+            "reportName": report_name,
+            "columns": columns,
+            "quoteColumns": "",
+            "filter": f'(SECUCODE="{code}.HK")',
+            "pageNumber": "1",
+            "pageSize": "1",
+            "sortTypes": "-1",
+            "sortColumns": "REPORT_DATE",
+            "source": "F10",
+            "client": "PC",
+        },
+        timeout=HK_TIMEOUT,
+    )
+    response.raise_for_status()
+    rows = ((response.json().get("result") or {}).get("data")) or []
+    return rows[0] if rows else None
 
 
 def hk_indicator(code: str) -> dict[str, Any] | None:
     """一只港股的核心指标。取不到返回 None，不抛错——单只缺失不该拖垮整批。"""
     session = _session()
     try:
-        response = session.get(
-            EM_HK_INDICATOR_URL,
-            params={
-                "reportName": "RPT_CUSTOM_HKF10_FN_MAININDICATORMAX",
-                "columns": EM_HK_COLUMNS,
-                "quoteColumns": "",
-                "filter": f'(SECUCODE="{code}.HK")',
-                "pageNumber": "1",
-                "pageSize": "1",
-                "sortTypes": "-1",
-                "sortColumns": "REPORT_DATE",
-                "source": "F10",
-                "client": "PC",
-            },
-            timeout=HK_TIMEOUT,
-        )
-        response.raise_for_status()
-        rows = ((response.json().get("result") or {}).get("data")) or []
-        if not rows:
+        row = _indicator_row(session, EM_HK_INDICATOR_REPORT, EM_HK_COLUMNS, code)
+        if row is None:
             return None
-        return indicator_row_to_dict(rows[0])
+        dividend_row = _indicator_row(
+            session, EM_HK_DIVIDEND_REPORT, EM_HK_DIVIDEND_COLUMNS, code
+        )
+        if dividend_row is None:
+            logger.warning("港股股息指标 %s 取不到：返回为空", code)
+            return None
+        return indicator_row_to_dict(row, dividend_row)
     except Exception as exc:  # noqa: BLE001 - 单只失败只说明这只没有
         logger.warning("港股指标 %s 取不到：%s", code, exc)
         return None

@@ -220,6 +220,7 @@ export default function FrameworkPanel() {
           <Popover
             trigger="click"
             placement="bottomRight"
+            rootClassName="framework-pop"
             content={<LookbackList items={data.lookback?.items ?? []} />}
           >
             <button type="button" className="framework-lookback-btn">
@@ -230,6 +231,7 @@ export default function FrameworkPanel() {
             <Popover
               trigger="click"
               placement="bottomRight"
+              rootClassName="framework-pop"
               content={
                 <SuggestionList
                   items={data.suggestions}

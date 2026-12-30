@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent import (
     activity,
+    admin_routes,
     assistant,
     assistant_permissions,
     auth,
@@ -38,10 +39,16 @@ from stock_agent import (
 from stock_agent.app_settings import (
     EFFORT_LEVELS,
     available_models,
+    llm_runtime,
+    model_roles,
     research_effort,
     research_model,
+    role_profile_options,
+    set_llm_runtime,
+    set_model_roles,
     set_research_effort,
     set_research_model,
+    test_llm_connection,
 )
 from stock_agent.backup import latest_backup, run_backup
 from stock_agent.claims import (
@@ -99,8 +106,10 @@ from stock_agent.database import (
     TriggerEvent,
     TriggerEventAck,
     Watchlist,
+    bind_owner_scope,
     get_db,
     init_db,
+    session_user_id,
 )
 from stock_agent.datasource import probe_and_store as probe_datasources
 from stock_agent.datasource import probe_in_background
@@ -112,7 +121,9 @@ from stock_agent.memory_document import add_assistant_note as add_assistant_memo
 from stock_agent.memory_document import get_document as read_memory_document
 from stock_agent.memory_document import get_revision as get_memory_revision
 from stock_agent.memory_document import list_revisions as list_memory_revisions
+from stock_agent.memory_document import migrate_legacy_document as migrate_memory_document
 from stock_agent.memory_document import restore_revision as restore_memory_revision
+from stock_agent.memory_document import save_correction as save_memory_correction
 from stock_agent.memory_document import save_document as save_memory_document
 from stock_agent.memory_maintenance import MemoryMaintenanceError, refresh_memory
 from stock_agent.models import ResearchReport
@@ -154,6 +165,7 @@ from stock_agent.screener import (
     metric_catalog,
     panel_state,
     rank_panel,
+    research_presets,
     start_panel_build,
     validate_conditions,
 )
@@ -381,15 +393,19 @@ async def lifespan(_: FastAPI):
     # 就永远没有可跟踪的判断
     try:
         db = SessionLocal()
+        bind_owner_scope(db)
         try:
             created = backfill_checkpoints(db)
             repaired = repair_due_dates(db)
+            migrated_memory = migrate_memory_document(db)
         finally:
             db.close()
         if created:
             logger.info("已为存量研报补出 %s 条跟踪项", created)
         if repaired:
             logger.info("已修正 %s 条离谱的到期日", repaired)
+        if migrated_memory:
+            logger.info("旧记忆文档已加上四个固定分区小标题（改前版本已留历史）")
     except Exception:  # noqa: BLE001 - 回填失败不能挡住服务启动
         logger.warning("回填跟踪项失败", exc_info=True)
     ensure_universe_async()
@@ -407,6 +423,7 @@ app.add_middleware(auth.AuthMiddleware)
 # 后加的中间件包在最外层，401/静态资源响应也能带上安全头
 app.add_middleware(http_security.SecurityHeadersMiddleware)
 app.include_router(auth_routes.router)
+app.include_router(admin_routes.router)
 
 
 def _iso(value) -> str | None:
@@ -681,7 +698,7 @@ def dashboard(db: DbSession):
     # 目标价空间：现价与目标区间的距离。取价失败就少一只，不影响整页。
     spaces = watchlist_spaces(db)
     active_plans = plans.list_plans(db)
-    open_blockers = plans.list_open_blockers(db)
+    open_blockers = plans.list_open_blockers(db, settings)
     today_items = today_feed.list_today_items(db)
     return {
         "status": {
@@ -875,7 +892,7 @@ def remove_watchlist_item(security_id: int, db: DbSession):
     return {"ok": True}
 
 
-@app.post("/api/securities/universe/sync")
+@app.post("/api/securities/universe/sync", dependencies=[Depends(auth.require_owner)])
 def sync_security_universe(db: DbSession):
     """手动刷新标的池。每日 08:40 会自动跑一次，这里只用于应急。"""
     return {"ok": True, **sync_universe(db)}
@@ -1067,10 +1084,13 @@ def trigger_research(security_id: int, tasks: BackgroundTasks, db: DbSession):
     if current["running"]:
         # 重复点会并发跑两份研究：双倍模型费用，两份报告抢同一行版本号
         raise HTTPException(409, f"该标的研究正在进行（{current['stage']}），完成后再发起")
+    uid = session_user_id(db)
+    if uid is None:
+        raise HTTPException(401, "当前会话没有绑定用户作用域")
     # 先把"已提交"落库：BackgroundTasks 要等响应发完才执行，
     # 前端紧接着轮询时必须能立刻看到 running，否则又会回到"点了没反应"
-    ResearchProgress(security_id).start()
-    tasks.add_task(run_research_job, settings, security_id)
+    ResearchProgress(security_id, user_id=uid).start()
+    tasks.add_task(run_research_job, settings, security_id, uid)
     _safe_event(
         db,
         "research_start",
@@ -1099,7 +1119,11 @@ def cancel_research(security_id: int, db: DbSession):
     if row is None or row.status not in ("running", "cancelling"):
         raise HTTPException(409, "当前没有进行中的研究")
     if row.status == "running":
-        db.merge(ResearchCancel(security_id=security_id))
+        existing = db.scalar(
+            select(ResearchCancel).where(ResearchCancel.security_id == security_id)
+        )
+        if existing is None:
+            db.add(ResearchCancel(security_id=security_id))
         row.status = "cancelling"
         row.detail = "正在停止：当前步骤结束后退出"
         row.updated_at = datetime.now(UTC)
@@ -1218,9 +1242,9 @@ def signal_pending(db: DbSession):
     return {"items": pending_signals(db), "watching": watching_summary(db)}
 
 
-@app.post("/api/signals/scan")
+@app.post("/api/signals/scan", dependencies=[Depends(auth.require_owner)])
 def signal_scan():
-    """手动扫一次信号：算出穿过我这条线的票，写库并推一条飞书。"""
+    """手动扫一次信号：算出穿过我这条线的票，写库并推一条飞书（仅主人触发）。"""
     return {"detail": scan_valuation_signals(settings)}
 
 
@@ -1264,8 +1288,9 @@ def security_peers_view(security_id: int, db: DbSession):
     return security_peers(db, _security_or_404(db, security_id))
 
 
-@app.post("/api/monitor")
+@app.post("/api/monitor", dependencies=[Depends(auth.require_owner)])
 def trigger_monitor(tasks: BackgroundTasks):
+    """手动触发公告监控（会发外发通知的全局流水线，仅主人）。"""
     tasks.add_task(monitor_all, settings)
     return {"ok": True, "message": "监控任务已开始"}
 
@@ -1300,6 +1325,7 @@ def screener_metrics(market: ScreenMarket = "A"):
         "operators": [{"op": op, "label": OPERATOR_LABELS[op]} for op in OPERATORS],
         "defaults": default_conditions(market),
         "default_sort": default_sort(market),
+        "research_presets": research_presets(market),
     }
 
 
@@ -1654,9 +1680,9 @@ def criterion_update(criterion_id: int, payload: CriterionUpdate, db: DbSession)
     return {**updated, "rescan": rescan}
 
 
-@app.post("/api/sentinel/scan")
+@app.post("/api/sentinel/scan", dependencies=[Depends(auth.require_owner)])
 def sentinel_scan(db: DbSession, market: str = "A", limit: int = 50):
-    """手动重扫：和改完口径后的重扫走同一条路，同一时刻只跑一个。"""
+    """手动重扫全市场口径（全局任务，仅主人）；和改完口径后的重扫走同一条路。"""
     result = request_rescan((market,), limit=limit)
     return {
         "ok": True,
@@ -1804,6 +1830,26 @@ def preferences_note_update(note_id: int, payload: PreferenceNoteIn, db: DbSessi
 
 class MemoryDocumentIn(BaseModel):
     content: str = ""
+
+
+class MemoryCorrectionIn(BaseModel):
+    quote: str = ""
+    content: str = ""
+    date: str = ""
+
+
+@app.post("/api/preferences/document/correction")
+def preferences_document_correction(payload: MemoryCorrectionIn, db: DbSession):
+    """记忆纠正确认卡点「确认写入」：把纠正写进「偏好与纠正」并留历史可回滚。"""
+    try:
+        return save_memory_correction(
+            db,
+            quote=payload.quote,
+            content=payload.content,
+            date=payload.date,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/preferences/document")
@@ -2554,7 +2600,7 @@ class TodayItemStatusUpdate(BaseModel):
 @app.get("/api/plans")
 def get_plans(db: DbSession):
     """当前计划与待处理阻碍：今天页 / 设置页读取。"""
-    return {"items": plans.list_plans(db), "blockers": plans.list_open_blockers(db)}
+    return {"items": plans.list_plans(db), "blockers": plans.list_open_blockers(db, settings)}
 
 
 @app.post("/api/plans/refresh")
@@ -2694,13 +2740,13 @@ class AgentKernelToggleIn(BaseModel):
     enabled: bool = True
 
 
-@app.get("/api/agent-kernel")
+@app.get("/api/agent-kernel", dependencies=[Depends(auth.require_owner)])
 def get_agent_kernel(db: DbSession):
     """常驻智能体内核概况：开关、下次醒来、今日唤醒次数与行程。"""
     return kernel.overview(db)
 
 
-@app.post("/api/agent-kernel/toggle")
+@app.post("/api/agent-kernel/toggle", dependencies=[Depends(auth.require_owner)])
 def toggle_agent_kernel(payload: AgentKernelToggleIn, db: DbSession):
     """暂停 / 恢复常驻内核；恢复时顺便把下次醒来拨到现在。"""
     kernel.set_enabled(db, payload.enabled)
@@ -2709,26 +2755,28 @@ def toggle_agent_kernel(payload: AgentKernelToggleIn, db: DbSession):
     return kernel.overview(db)
 
 
-@app.post("/api/agent-kernel/wake")
+@app.post("/api/agent-kernel/wake", dependencies=[Depends(auth.require_owner)])
 def wake_agent_kernel(db: DbSession):
     """手动唤醒：把下次醒来拨到现在，调度器下一分钟接上。"""
     kernel.request_wake(db, "手动唤醒")
     return kernel.overview(db)
 
 
-@app.post("/api/trigger-poll")
+@app.post("/api/trigger-poll", dependencies=[Depends(auth.require_owner)])
 def trigger_poll(tasks: BackgroundTasks):
+    """手动触发价格轮询（全局流水线，仅主人）。"""
     tasks.add_task(poll_price_triggers, settings)
     return {"ok": True, "message": "价格轮询已开始"}
 
 
-@app.post("/api/notify-dispatch")
+@app.post("/api/notify-dispatch", dependencies=[Depends(auth.require_owner)])
 def notify_dispatch(tasks: BackgroundTasks):
+    """手动触发通知分发（会发外发通知，仅主人）。"""
     tasks.add_task(dispatch_notifications, settings)
     return {"ok": True, "message": "通知分发已开始"}
 
 
-@app.post("/api/feishu/test")
+@app.post("/api/feishu/test", dependencies=[Depends(auth.require_owner)])
 def test_feishu():
     try:
         sent = FeishuNotifier(settings).send(
@@ -2743,12 +2791,12 @@ def test_feishu():
         raise HTTPException(400, str(exc)) from exc
 
 
-@app.get("/api/feishu/status")
+@app.get("/api/feishu/status", dependencies=[Depends(auth.require_owner)])
 def feishu_status():
     return integration_status(settings)
 
 
-@app.post("/api/feishu/connect")
+@app.post("/api/feishu/connect", dependencies=[Depends(auth.require_owner)])
 def connect_feishu():
     if integration_status(settings)["connected"]:
         raise HTTPException(409, "飞书已经连接，如需更换账号请先断开")
@@ -2756,7 +2804,7 @@ def connect_feishu():
     return session.public()
 
 
-@app.get("/api/feishu/connect/{session_id}")
+@app.get("/api/feishu/connect/{session_id}", dependencies=[Depends(auth.require_owner)])
 def feishu_connect_status(session_id: str):
     session = feishu_registration.get(session_id)
     if not session:
@@ -2764,7 +2812,7 @@ def feishu_connect_status(session_id: str):
     return session.public()
 
 
-@app.delete("/api/feishu/connection")
+@app.delete("/api/feishu/connection", dependencies=[Depends(auth.require_owner)])
 def disconnect_feishu():
     feishu_registration.store.remove()
     return {"ok": True}
@@ -2784,6 +2832,8 @@ def datasource_health(db: DbSession, live: bool = False):
     否则备用源顶住的时候会一直误报。live=1 会当场跑一次体检，耗时约 40 秒。
     """
     if live:
+        # 手动体检会真实访问外部数据源，开启登录后只允许主人触发；Gatus 不带 live 的探活仍公开
+        auth.require_owner()
         probe_datasources()
     report = datasource_status(db)
     return JSONResponse(report, status_code=200 if report["healthy"] else 503)
@@ -2792,13 +2842,25 @@ def datasource_health(db: DbSession, live: bool = False):
 class SettingsUpdate(BaseModel):
     research_model: str | None = None
     research_effort: str | None = None
+    model_roles: dict[str, Any] | None = None
+    llm_runtime: dict[str, Any] | None = None
 
 
-@app.get("/api/settings")
+def _runtime_payload(runtime: Any) -> dict[str, Any]:
+    return {
+        "timeout_seconds": runtime.timeout_seconds,
+        "max_retries": runtime.max_retries,
+        "research_context_chars": runtime.research_context_chars,
+    }
+
+
+@app.get("/api/settings", dependencies=[Depends(auth.require_owner)])
 def read_settings(db: DbSession) -> dict:
-    """研究模型设置。模型清单来自网关，网关不可达时退回兜底清单。"""
+    """研究模型、按功能选模型与运行参数。模型清单来自网关，失败时退回兜底。"""
     models = available_models(settings)
     current = research_model(db, settings)
+    default_profile = connections.default_llm_profile(settings)
+    runtime = llm_runtime(db, settings)
     return {
         "research_model": current,
         "env_default_model": settings.ark_model,
@@ -2807,12 +2869,23 @@ def read_settings(db: DbSession) -> dict:
         "research_effort": research_effort(db, settings),
         "efforts": ["", *EFFORT_LEVELS],
         "undervalued_threshold_pct": settings.undervalued_threshold_pct,
+        "model_roles": model_roles(db),
+        "profile_options": role_profile_options(settings),
+        "default_profile_id": (
+            default_profile.id if default_profile else connections.LLM_ENV_PROFILE_ID
+        ),
+        "llm_runtime": _runtime_payload(runtime),
     }
 
 
-@app.patch("/api/settings")
+@app.patch("/api/settings", dependencies=[Depends(auth.require_owner)])
 def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
-    if payload.research_model is None and payload.research_effort is None:
+    if (
+        payload.research_model is None
+        and payload.research_effort is None
+        and payload.model_roles is None
+        and payload.llm_runtime is None
+    ):
         raise HTTPException(400, "没有要改的设置")
     if payload.research_model is not None:
         name = payload.research_model.strip()
@@ -2827,14 +2900,27 @@ def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
             set_research_effort(db, payload.research_effort)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+    if payload.model_roles is not None:
+        try:
+            set_model_roles(db, payload.model_roles, settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if payload.llm_runtime is not None:
+        try:
+            set_llm_runtime(db, payload.llm_runtime, settings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    runtime = llm_runtime(db, settings)
     return {
         "research_model": research_model(db, settings),
         "research_effort": research_effort(db, settings),
+        "model_roles": model_roles(db),
+        "llm_runtime": _runtime_payload(runtime),
         "ok": True,
     }
 
 
-@app.post("/api/backup")
+@app.post("/api/backup", dependencies=[Depends(auth.require_owner)])
 def trigger_backup():
     """手动备份：定时任务之外，想立刻留一份就点这个。"""
     try:
@@ -2843,12 +2929,12 @@ def trigger_backup():
         raise HTTPException(500, f"备份失败：{exc}") from exc
 
 
-@app.get("/api/backup")
+@app.get("/api/backup", dependencies=[Depends(auth.require_owner)])
 def read_backup():
     return {"latest": latest_backup(settings), "keep": 7}
 
 
-@app.get("/api/ifind/status")
+@app.get("/api/ifind/status", dependencies=[Depends(auth.require_owner)])
 def ifind_status() -> dict:
     """iFinD（同花顺）接入状态：钥匙取到了没有、今天还能调多少次。
 
@@ -2881,13 +2967,13 @@ def ifind_status() -> dict:
     }
 
 
-@app.get("/api/connections")
+@app.get("/api/connections", dependencies=[Depends(auth.require_owner)])
 def read_connections() -> dict:
     """所有外部连接（通知渠道 / 模型服务 / 数据源）的当前状态；不回密钥明文。"""
     return {"items": connections.list_public(settings)}
 
 
-@app.put("/api/connections/{kind}")
+@app.put("/api/connections/{kind}", dependencies=[Depends(auth.require_owner)])
 def write_connection(
     kind: str, payload: Annotated[dict[str, Any] | None, Body()] = None
 ) -> dict:
@@ -2898,7 +2984,7 @@ def write_connection(
     return {"ok": True, "item": item}
 
 
-@app.delete("/api/connections/{kind}")
+@app.delete("/api/connections/{kind}", dependencies=[Depends(auth.require_owner)])
 def delete_connection(kind: str) -> dict:
     try:
         item = connections.remove_connection(kind, settings)
@@ -2907,7 +2993,53 @@ def delete_connection(kind: str) -> dict:
     return {"ok": True, "item": item}
 
 
-@app.post("/api/connections/{kind}/test")
+@app.post("/api/connections/llm/profiles", dependencies=[Depends(auth.require_owner)])
+def create_llm_profile(
+    payload: Annotated[dict[str, Any] | None, Body()] = None,
+) -> dict:
+    try:
+        item = connections.save_llm_profile(None, payload or {}, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.put("/api/connections/llm/profiles/{profile_id}", dependencies=[Depends(auth.require_owner)])
+def update_llm_profile(
+    profile_id: str,
+    payload: Annotated[dict[str, Any] | None, Body()] = None,
+) -> dict:
+    try:
+        item = connections.save_llm_profile(profile_id, payload or {}, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.delete(
+    "/api/connections/llm/profiles/{profile_id}",
+    dependencies=[Depends(auth.require_owner)],
+)
+def delete_llm_profile(profile_id: str) -> dict:
+    try:
+        item = connections.remove_llm_profile(profile_id, settings)
+    except connections.ConnectionConfigError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "item": item}
+
+
+@app.post(
+    "/api/connections/llm/profiles/{profile_id}/test",
+    dependencies=[Depends(auth.require_owner)],
+)
+def test_llm_profile(profile_id: str) -> dict:
+    ok, message = test_llm_connection(settings, profile_id=profile_id)
+    if not ok:
+        raise HTTPException(400, message)
+    return {"ok": True, "message": message}
+
+
+@app.post("/api/connections/{kind}/test", dependencies=[Depends(auth.require_owner)])
 def test_connection(kind: str) -> dict:
     try:
         return connections.test_connection(kind, settings)

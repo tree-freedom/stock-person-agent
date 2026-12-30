@@ -23,7 +23,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from stock_agent.database import JobRun, ResearchCancel, ResearchStatus, SessionLocal
+from stock_agent.database import (
+    JobRun,
+    ResearchCancel,
+    ResearchStatus,
+    SessionLocal,
+    bind_owner_scope,
+    bind_user_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,12 +84,25 @@ class ResearchCancelled(RuntimeError):
 class ResearchProgress:
     """一次研究任务的进度记录器。方法都是"尽力而为"，失败不外抛。"""
 
-    def __init__(self, security_id: int) -> None:
+    def __init__(self, security_id: int, user_id: int | None = None) -> None:
         self.security_id = security_id
+        self.user_id: int | None = int(user_id) if user_id is not None else None
         self.step = 0
         self.stage = "准备"
         self.started_at = _now()
         self._last_write = 0.0
+
+    def _session(self) -> Session:
+        """独立短连接，并绑定到这条进度所属的账号。"""
+        session = SessionLocal()
+        if self.user_id is not None:
+            bind_user_scope(session, self.user_id)
+        else:
+            bind_owner_scope(session)
+            bound = session.info.get("user_id")
+            if bound is not None:
+                self.user_id = int(bound)
+        return session
 
     def start(self) -> None:
         self.step = 0
@@ -121,8 +141,12 @@ class ResearchProgress:
 
     def _clear_cancel(self) -> None:
         try:
-            with SessionLocal() as session:
-                row = session.get(ResearchCancel, self.security_id)
+            with self._session() as session:
+                row = session.scalar(
+                    select(ResearchCancel).where(
+                        ResearchCancel.security_id == self.security_id
+                    )
+                )
                 if row is not None:
                     session.delete(row)
                     session.commit()
@@ -131,8 +155,15 @@ class ResearchProgress:
 
     def _cancel_requested(self) -> bool:
         try:
-            with SessionLocal() as session:
-                return session.get(ResearchCancel, self.security_id) is not None
+            with self._session() as session:
+                return (
+                    session.scalar(
+                        select(ResearchCancel).where(
+                            ResearchCancel.security_id == self.security_id
+                        )
+                    )
+                    is not None
+                )
         except Exception:  # noqa: BLE001 - 读不到就当没请求，别把研究搞挂
             logger.warning("读取停止请求失败 security_id=%s", self.security_id, exc_info=True)
             return False
@@ -148,7 +179,7 @@ class ResearchProgress:
             return
         self._last_write = now
         try:
-            with SessionLocal() as session:
+            with self._session() as session:
                 row = session.scalar(
                     select(ResearchStatus).where(ResearchStatus.security_id == self.security_id)
                 )
@@ -219,7 +250,10 @@ def read_status(session: Session, security_id: int) -> dict[str, Any]:
     budget = STAGE_BUDGET_SECONDS.get(stage_key, fallback)
     stalled = row.status == "running" and silent > budget
     cancelling = (
-        session.get(ResearchCancel, security_id) is not None
+        session.scalar(
+            select(ResearchCancel).where(ResearchCancel.security_id == security_id)
+        )
+        is not None
         and row.status in ("running", "cancelling")
     )
 
@@ -253,6 +287,7 @@ def mark_interrupted(reason: str = "服务重启，任务已中断，请重新�
     """
     try:
         with SessionLocal() as session:
+            bind_owner_scope(session)
             rows = list(
                 session.scalars(
                     select(ResearchStatus).where(
@@ -282,6 +317,7 @@ def mark_interrupted_jobs(reason: str = "服务重启，任务已中断") -> int
     """
     try:
         with SessionLocal() as session:
+            bind_owner_scope(session)
             rows = list(session.scalars(select(JobRun).where(JobRun.status == "running")).all())
             for row in rows:
                 row.status = "failed"

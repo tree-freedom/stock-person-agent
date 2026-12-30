@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -55,7 +56,11 @@ def pinyin_initials(name: str) -> str:
 
 def _a_share_rows() -> list[dict[str, str]] | None:
     """返回 None 表示行情源这次拿不到数据（不能据此判定标的退市）。"""
-    frame = fetch_a_share_listing()
+    try:
+        frame = fetch_a_share_listing()
+    except Exception as exc:
+        logger.warning("A 股标的池同步失败: %s", exc)
+        return None
     if frame is None or frame.empty:
         return None
     rows: list[dict[str, str]] = []
@@ -115,6 +120,9 @@ def _hk_rows() -> list[dict[str, str]] | None:
             continue
         code = raw.split(".")[0].zfill(5)
         if not code.isdigit() or len(code) != 5:
+            continue
+        # 人民币柜台（8xxxx）与港元柜台是同一家公司，不进港股标的池
+        if code.startswith("8"):
             continue
         name = _text(_first(row, "名称", "name", "中文名称"))
         if not name:
@@ -211,16 +219,27 @@ def _group_of(market: str, industry: str) -> str:
     return GROUP_STOCK
 
 
+def _load_rows(
+    label: str, loader: Callable[[], list[dict[str, str]] | None]
+) -> list[dict[str, str]] | None:
+    """单项数据源异常只降级该项；返回 None 表示本轮跳过、旧数据保留。"""
+    try:
+        return loader()
+    except Exception as exc:  # noqa: BLE001 - 一组失败不能拖垮整轮同步
+        logger.warning("%s标的池同步失败: %s", label, exc)
+        return None
+
+
 def sync_universe(session: Session | None = None) -> dict[str, int]:
     """全量刷新标的池。幂等，可重复执行。"""
     with _sync_lock:
         own_session = session is None
         db = session or SessionLocal()
         try:
-            a_rows = _a_share_rows()
-            etf_rows = _etf_rows()
-            b_rows = _b_rows()
-            hk_rows = _hk_rows()
+            a_rows = _load_rows("A 股", _a_share_rows)
+            etf_rows = _load_rows("场内 ETF", _etf_rows)
+            b_rows = _load_rows("B 股", _b_rows)
+            hk_rows = _load_rows("港股", _hk_rows)
             rows: list[dict[str, str]] = []
             refreshed_groups: set[str] = set()
             if a_rows is not None:

@@ -84,3 +84,8 @@ export function useAuth(): AuthContextValue {
   if (!ctx) throw new Error('useAuth 必须在 AuthProvider 内使用')
   return ctx
 }
+
+/** 仅主人可管理账号与系统设置；本机未启用登录时后端返回本地主人角色。 */
+export function isOwner(me: AuthMe | null): boolean {
+  return me?.authenticated === true && me.user?.role === 'owner'
+}

@@ -4,6 +4,7 @@ import { Button, Empty, Grid, Input, Modal, Pagination, Segmented, Select, Skele
 import type { TableProps } from 'antd'
 import { CloseOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import { isOwner, useAuth } from '../auth'
 import { dateTime, pct, signedPct } from '../format'
 import { pnlClass } from '../trainingShared'
 import type {
@@ -17,6 +18,7 @@ import type {
   ScreenerMoverItem,
   ScreenerMoversResult,
   ScreenerPreset,
+  ScreenerResearchPreset,
   SecuritySearchItem,
   SentinelCandidateItem,
   SentinelSnapshot,
@@ -198,6 +200,8 @@ function poolItemToCard(row: ScreenerFilterItem, market: 'A' | 'HK'): SentinelCa
  */
 export default function SentinelTodayPage() {
   const navigate = useNavigate()
+  const { me } = useAuth()
+  const owner = isOwner(me)
   // 从「今天」的「去筛股」进来直接落在自己筛这一路
   const [search] = useSearchParams()
   const fromFilter = search.get('mode') === 'filter'
@@ -242,6 +246,11 @@ export default function SentinelTodayPage() {
   const [metrics, setMetrics] = useState<ScreenerMetric[]>([])
   const [conditions, setConditions] = useState<ScreenerCondition[]>(() => (fromFilter ? DEFAULT_CONDITIONS : []))
   const [minHits, setMinHits] = useState(0)
+  // 港股烟蒂研究口径：后端给的可编辑模板，不写进“我的预设”
+  const [researchPresets, setResearchPresets] = useState<ScreenerResearchPreset[]>([])
+  const [activeResearchPreset, setActiveResearchPreset] = useState('')
+  const [sortKey, setSortKey] = useState('pe_percentile_3y')
+  const [sortDescending, setSortDescending] = useState(false)
   const [poolItems, setPoolItems] = useState<SentinelCandidateItem[]>([])
   const [poolSteps, setPoolSteps] = useState<ScreenerFilterResult['steps']>([])
   const [poolLoading, setPoolLoading] = useState(false)
@@ -364,7 +373,7 @@ export default function SentinelTodayPage() {
    * 跑完不用自己刷新——上面那条轮询看到 running 变 false 会自己 load。
    */
   const startScan = useCallback(async () => {
-    if (scanStarting) return
+    if (!owner || scanStarting) return
     setScanStarting(true)
     try {
       await api.sentinelScan('A')
@@ -375,7 +384,7 @@ export default function SentinelTodayPage() {
     } finally {
       setScanStarting(false)
     }
-  }, [scanStarting])
+  }, [owner, scanStarting])
 
   /** 自己筛：先拿这个市场能用的指标和默认排序。 */
   useEffect(() => {
@@ -386,6 +395,7 @@ export default function SentinelTodayPage() {
       if (!alive || !catalog) return
       setMetrics(catalog.metrics)
       setDefaultSort(catalog.default_sort)
+      setResearchPresets(catalog.research_presets ?? [])
     }
     void setup()
     return () => { alive = false }
@@ -438,14 +448,18 @@ export default function SentinelTodayPage() {
     setPoolLoading(true)
     setPoolBusy(false)
     setPoolError('')
+    const knownSort = metrics.some((metric) => metric.key === sortKey)
+    const activeSort = knownSort ? sortKey : defaultSort
+    const sortMetric = metrics.find((metric) => metric.key === activeSort)
+    const activeDescending = knownSort ? sortDescending : sortMetric?.better === 'high'
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         const result = await api.screenerFilter({
           market,
           conditions,
           logic,
-          sort: 'pe_percentile_3y',
-          descending: false,
+          sort: activeSort,
+          descending: activeDescending,
           limit: POOL_LIMIT,
           min_hits: minHits,
         })
@@ -469,7 +483,7 @@ export default function SentinelTodayPage() {
     } finally {
       setPoolLoading(false)
     }
-  }, [market, conditions, logic, minHits])
+  }, [market, conditions, logic, minHits, sortKey, sortDescending, metrics, defaultSort])
 
   useEffect(() => {
     if (mode !== 'filter') return
@@ -712,7 +726,33 @@ export default function SentinelTodayPage() {
     setMarket(preset.market)
     setLogic(preset.logic)
     setConditions(preset.conditions)
+    setSortKey(preset.sort)
+    setSortDescending(preset.descending)
     setMinHits(0)
+    setActiveResearchPreset('')
+  }
+
+  /** 用一套后端研究口径：载入可编辑条件和排序，不覆盖我的预设。 */
+  const applyResearchPreset = (preset: ScreenerResearchPreset) => {
+    setMarket('HK')
+    setLogic(preset.logic)
+    setConditions(preset.conditions)
+    setSortKey(preset.sort)
+    setSortDescending(preset.descending)
+    setMinHits(0)
+    setActiveResearchPreset(preset.key)
+  }
+
+  /** 换市场：恢复旧版默认（两个市场通用的 3 条条件，按 PE 三年分位升序）；研究口径另行点选。 */
+  const switchMarket = (next: 'A' | 'HK') => {
+    if (next === market) return
+    setMarket(next)
+    setConditions(DEFAULT_CONDITIONS)
+    setMinHits(0)
+    setSortKey('pe_percentile_3y')
+    setSortDescending(false)
+    setActiveResearchPreset('')
+    setResearchPresets([])
   }
 
   const savePreset = async () => {
@@ -732,8 +772,8 @@ export default function SentinelTodayPage() {
         market,
         conditions,
         logic,
-        sort: defaultSort,
-        descending: false,
+        sort: sortKey,
+        descending: sortDescending,
       })
       message.success('存好了')
       setPresetOpen(false)
@@ -1138,12 +1178,7 @@ export default function SentinelTodayPage() {
             <Segmented
               size="small"
               value={market}
-              onChange={(value) => {
-                setMarket(value as 'A' | 'HK')
-                // 换市场：条件回到那组两边通用的默认值
-                setConditions(DEFAULT_CONDITIONS)
-                setMinHits(0)
-              }}
+              onChange={(value) => switchMarket(value as 'A' | 'HK')}
               options={[
                 { label: 'A 股', value: 'A' },
                 { label: '港股', value: 'HK' },
@@ -1194,6 +1229,30 @@ export default function SentinelTodayPage() {
               </button>
             </div>
           </div>
+          {researchPresets.length ? (
+            <div className="filter-row research-presets">
+              <span className="discover-label">研究口径</span>
+              <div className="discover-chips">
+                {researchPresets.map((preset) => (
+                  <button
+                    type="button"
+                    key={preset.key}
+                    className={'discover-chip' + (activeResearchPreset === preset.key ? ' on' : '')}
+                    title={preset.desc}
+                    onClick={() => applyResearchPreset(preset)}
+                  >
+                    {preset.name}
+                  </button>
+                ))}
+                <span className="discover-label">点一下载入条件，可继续改；要保留点「+ 存当前条件」</span>
+              </div>
+            </div>
+          ) : null}
+          {activeResearchPreset ? (
+            <div className="discover-preset-desc">
+              {researchPresets.find((preset) => preset.key === activeResearchPreset)?.desc}
+            </div>
+          ) : null}
           {industry ? (
             <div className="discover-industry">
               <div className="discover-industry-head">
@@ -1235,10 +1294,23 @@ export default function SentinelTodayPage() {
             metrics={metrics}
             conditions={conditions}
             minHits={minHits}
-            onConditionsChange={setConditions}
+            sortKey={metrics.some((metric) => metric.key === sortKey) ? sortKey : defaultSort}
+            sortDescending={sortDescending}
+            onConditionsChange={(next) => {
+              setConditions(next)
+              setActiveResearchPreset('')
+            }}
             onMinHitsChange={setMinHits}
+            onSortChange={(nextKey, nextDescending) => {
+              setSortKey(nextKey)
+              setSortDescending(nextDescending)
+              setActiveResearchPreset('')
+            }}
             onUseCriteria={useMyCriteria}
-            onClear={() => setConditions([])}
+            onClear={() => {
+              setConditions([])
+              setActiveResearchPreset('')
+            }}
             steps={poolSteps}
             loading={poolLoading && !poolBusy}
           />
@@ -1333,6 +1405,7 @@ export default function SentinelTodayPage() {
             columns={tableColumns}
             dataSource={visibleItems}
             loading={paging}
+            scroll={{ x: 640 }}
             rowKey={(item) => `${item.market}:${item.code}`}
             pagination={
               isPhone || mode !== 'agent'
@@ -1444,9 +1517,15 @@ export default function SentinelTodayPage() {
       ) : mode === 'filter' && (poolLoading || poolBusy) ? null : (
         <Empty
           image={Empty.PRESENTED_IMAGE_SIMPLE}
-          description={mode === 'filter' ? '没筛出符合条件的票' : '今天还没有扫描结果'}
+          description={
+            mode === 'filter'
+              ? '没筛出符合条件的票'
+              : owner
+                ? '今天还没有扫描结果'
+                : '今天还没有扫描结果（由主人运行扫描）'
+          }
         >
-          {mode === 'agent' ? (
+          {mode === 'agent' && owner ? (
             <Button
               type="primary"
               loading={scanStarting}

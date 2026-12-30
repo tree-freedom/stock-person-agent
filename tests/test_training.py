@@ -648,7 +648,7 @@ def test_rules_draft_flow(monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, dict] = {}
 
         class FakeClient:
-            def __init__(self, settings, model=None, effort=""):
+            def __init__(self, settings, model=None, effort="", llm=None):
                 self.model = model
 
             def draft_training_rules(self, payload):
@@ -864,7 +864,7 @@ def test_real_rules_draft_flow(monkeypatch: pytest.MonkeyPatch) -> None:
         captured: dict[str, dict] = {}
 
         class FakeClient:
-            def __init__(self, settings, model=None, effort=""):
+            def __init__(self, settings, model=None, effort="", llm=None):
                 self.model = model
 
             def draft_training_rules(self, payload):
@@ -1937,4 +1937,73 @@ def test_order_without_reason_tag_can_place_modify_and_fill(
             assert "理由标签" in manual.json()["detail"]
         finally:
             web.app.dependency_overrides.clear()
+
+
+def test_rules_draft_uses_rule_draft_role_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """复盘草案角色单独指定档案与模型时，生成规则草案要用解析后的配置。"""
+    from stock_agent import app_settings, connections
+
+    settings = replace(
+        Settings(),
+        ark_api_key="",
+        ark_base_url="https://env.example.com/v1",
+        ark_model="env-model",
+        connections_file=tmp_path / "connections.json",
+        feishu_webhook_url="",
+        feishu_signing_secret="",
+        feishu_credential_file=tmp_path / "feishu.json",
+    )
+    factory = _factory()
+    with factory() as session:
+        _seed_sample(session)
+        seed_defaults(session)
+        connections.save_llm_profile(
+            None,
+            {
+                "name": "主力",
+                "base_url": "https://default.example.com/v1",
+                "model": "default-model",
+                "api_key": "default-key",
+            },
+            settings,
+        )
+        created = connections.save_llm_profile(
+            None,
+            {
+                "name": "复盘专用",
+                "base_url": "https://rule.example.com/v1",
+                "model": "rule-default",
+                "api_key": "rule-key",
+            },
+            settings,
+        )
+        rule_profile_id = created["profiles"][1]["id"]
+        app_settings.set_model_roles(
+            session,
+            {"rule_draft": {"profile": rule_profile_id, "model": "rule-model"}},
+            settings,
+        )
+        app_settings.set_research_effort(session, "medium")
+        captured: dict = {}
+
+        class FakeClient:
+            def __init__(self, settings_arg, model=None, effort="", llm=None):
+                captured.update(model=model, effort=effort, llm=llm)
+
+            def draft_training_rules(self, payload):
+                return TrainingRuleDraftBatch(rules=[])
+
+        monkeypatch.setattr(training, "get_settings", lambda: settings)
+        monkeypatch.setattr("stock_agent.agent.ArkResearchClient", FakeClient)
+
+        result = training.draft_rules(session)
+
+    assert result["generated"] == 0
+    assert captured["llm"].profile_id == rule_profile_id
+    assert captured["llm"].base_url == "https://rule.example.com/v1"
+    assert captured["llm"].api_key == "rule-key"
+    assert captured["model"] == "rule-model"
+    assert captured["effort"] == "medium"
 

@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from stock_agent import connections
+from stock_agent.app_settings import resolve_llm
 from stock_agent.config import Settings, get_settings
 from stock_agent.connections import llm_configured
 from stock_agent.database import (
@@ -40,7 +41,10 @@ from stock_agent.database import (
     Trade,
     TriggerEvent,
     TriggerEventAck,
+    UserSetting,
     ValuationMetric,
+    bind_owner_scope,
+    get_user_setting,
 )
 from stock_agent.memory_document import effective_content
 from stock_agent.repository import list_watchlist
@@ -71,6 +75,8 @@ SYSTEM_REMIND_HOURS = 24
 IFIND_CRED_PROBE_KEY = "ifind_cred_probe_at"
 IFIND_CRED_PROBE_SECONDS = 6 * 3600
 IFIND_CRED_FP = "system:auth:ifind-credential"
+# 模型未配置的系统阻碍指纹；配置好模型服务后读取列表时不再展示这条旧卡
+MODEL_AUTH_FP = "system:auth:ark"
 DIGEST_KEY = "agent_plan_digest"
 
 _lock = threading.Lock()
@@ -170,12 +176,18 @@ def get_blocker(db: Session, blocker_id: int) -> dict[str, Any] | None:
     return blocker_json(row, _security_of(db, row.security_id))
 
 
-def list_open_blockers(db: Session) -> list[dict[str, Any]]:
+def list_open_blockers(
+    db: Session, settings: Settings | None = None
+) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(AgentBlocker)
         .where(AgentBlocker.status == "open")
         .order_by(AgentBlocker.id.desc())
     ).all()
+    # 配置成功后库里旧的「还没有配置研究模型授权」可能还没被同步关闭；
+    # 读列表时按当前配置过滤掉，避免新用户配好了还看到旧阻碍卡。
+    if settings is not None and llm_configured(settings):
+        rows = [row for row in rows if row.fingerprint != MODEL_AUTH_FP]
     # 授权/系统阻碍排前面，其余按时间倒序
     order = {"authorization": 0, "operation": 1, "info": 2}
     rows = sorted(rows, key=lambda row: (order.get(row.kind, 9), -row.id))
@@ -183,14 +195,14 @@ def list_open_blockers(db: Session) -> list[dict[str, Any]]:
 
 
 def _stored_digest(db: Session) -> str:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     return (row.value or "").strip() if row is not None else ""
 
 
 def _set_digest(db: Session, digest: str) -> None:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     if row is None:
-        db.add(AppSetting(key=DIGEST_KEY, value=digest))
+        db.add(UserSetting(key=DIGEST_KEY, value=digest))
     else:
         row.value = digest
 
@@ -247,7 +259,7 @@ def collect_system_blockers(db: Session, settings: Settings) -> tuple[list[dict[
     if not llm_configured(settings):
         drafts.append(
             {
-                "fingerprint": "system:auth:ark",
+                "fingerprint": MODEL_AUTH_FP,
                 "kind": "authorization",
                 "title": "还没有配置研究模型授权",
                 "detail": (
@@ -816,16 +828,17 @@ def refresh_plans(
             "updated": False,
             "skipped": "busy",
             "plans": list_plans(db),
-            "blockers": list_open_blockers(db),
+            "blockers": list_open_blockers(db, settings),
         }
     try:
         _sync_system_blockers(db, settings)
-        if client is None and not llm_configured(settings):
+        resolved = resolve_llm(db, "background", settings) if client is None else None
+        if client is None and not resolved.configured:
             return {
                 "updated": False,
                 "skipped": "no-key",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         facts = collect_plan_facts(db, settings)
         digest = facts_digest(facts)
@@ -834,7 +847,7 @@ def refresh_plans(
                 "updated": False,
                 "skipped": "unchanged",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         current_plans = list_plans(db, status="active")
         open_agent = [
@@ -855,12 +868,12 @@ def refresh_plans(
         }
         if client is None:
             from stock_agent.agent import ArkResearchClient
-            from stock_agent.app_settings import research_effort, research_model
 
             client = ArkResearchClient(
                 settings,
-                model=research_model(db, settings),
-                effort=research_effort(db, settings),
+                model=resolved.model,
+                effort=resolved.effort,
+                llm=resolved,
             )
         try:
             result = client.update_plans(payload)
@@ -876,7 +889,7 @@ def refresh_plans(
                 "updated": False,
                 "skipped": "no-change",
                 "plans": list_plans(db),
-                "blockers": list_open_blockers(db),
+                "blockers": list_open_blockers(db, settings),
             }
         now = datetime.now(UTC)
         stats = _apply_plan_update(
@@ -891,7 +904,7 @@ def refresh_plans(
             "change_summary": summary,
             "stats": stats,
             "plans": list_plans(db),
-            "blockers": list_open_blockers(db),
+            "blockers": list_open_blockers(db, settings),
         }
     finally:
         _lock.release()
@@ -901,6 +914,7 @@ def run_scheduled_plans(settings: Settings | None = None) -> dict[str, Any]:
     """调度器入口：独立会话跑一次并记一条 job_runs，不抛异常。"""
     settings = settings or get_settings()
     db = SessionLocal()
+    bind_owner_scope(db)
     run = JobRun(job_name="agent_plan")
     db.add(run)
     db.commit()

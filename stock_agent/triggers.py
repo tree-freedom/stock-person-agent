@@ -17,6 +17,7 @@ from stock_agent.database import (
     PriceTrigger,
     Security,
     SessionLocal,
+    bind_owner_scope,
     utcnow,
 )
 from stock_agent.models import ResearchReport, SecurityCandidate
@@ -245,6 +246,7 @@ def sync_report_trigger(
 def poll_price_triggers(settings: Settings) -> str:
     """三条流水线之一：分钟级轮询，不调用模型、不生成报告。"""
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="price_polling")
     session.add(run)
     session.commit()
@@ -303,6 +305,7 @@ def poll_price_triggers(settings: Settings) -> str:
 def dispatch_notifications(settings: Settings) -> str:
     """秒级通知流水线：只消费未发送的 TriggerEvent，不查行情也不调模型。"""
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="notification_dispatch")
     session.add(run)
     session.commit()

@@ -144,7 +144,7 @@ def test_sync_keeps_data_when_source_returns_nothing(monkeypatch: pytest.MonkeyP
 
 
 def test_a_share_rows_handles_prefixed_symbols(monkeypatch: pytest.MonkeyPatch) -> None:
-    """东财被限流时会退到新浪源，代码带 sh/sz/bj 前缀，必须能正确解析。"""
+    """新浪备源代码带 sh/sz/bj 前缀，必须能正确解析。"""
     import pandas as pd
 
     frame = pd.DataFrame(
@@ -171,6 +171,82 @@ def test_hk_failure_does_not_deactivate_hk_rows(monkeypatch: pytest.MonkeyPatch)
     universe.sync_universe(session)
     row = session.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "00700"))
     assert row is not None and row.is_active is True
+
+
+def test_hk_rows_returns_none_when_listing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """新浪坏 JSON + 港交所名单也失败时，港股组返回 None，调用方保留旧数据。"""
+
+    def _boom() -> pd.DataFrame:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(universe, "fetch_hk_listing", _boom)
+    assert universe._hk_rows() is None
+
+
+def test_hk_rows_accepts_official_english_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """官方备源只有英文名时也能进标的池（代码 / 名称列与既有口径一致）。"""
+    frame = pd.DataFrame(
+        {"代码": ["00005", "00700"], "名称": ["HSBC HOLDINGS", "TENCENT"]}
+    )
+    monkeypatch.setattr(universe, "fetch_hk_listing", lambda: frame)
+
+    rows = universe._hk_rows()
+
+    assert rows is not None
+    assert {row["symbol"] for row in rows} == {"00005.HK", "00700.HK"}
+    assert {row["name"] for row in rows} == {"HSBC HOLDINGS", "TENCENT"}
+
+
+def test_hk_rows_drops_rmb_counter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """标的池再做一层防御过滤，人民币柜台 8xxxx 不进港股标的池。"""
+    frame = pd.DataFrame(
+        {
+            "代码": ["00700", "80700"],
+            "名称": ["腾讯控股", "腾讯控股-R"],
+        }
+    )
+    monkeypatch.setattr(universe, "fetch_hk_listing", lambda: frame)
+
+    rows = universe._hk_rows()
+
+    assert rows is not None
+    assert {row["symbol"] for row in rows} == {"00700.HK"}
+
+
+def test_sync_continues_when_hk_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """港股组直接抛异常也只跳过该组，旧港股保留启用，A 股 / ETF / B 股照常刷新。"""
+    session = _session()
+    _seed(session)
+
+    def _hk_boom() -> list[dict[str, str]]:
+        raise RuntimeError("港股源抛异常")
+
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_etf_rows",
+        lambda: [_row("A", "561580", "561580.SH", "央企红利ETF华泰柏瑞", "ETF")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_b_rows",
+        lambda: [_row("A", "900905", "900905.SH", "老凤祥Ｂ", "B股")],
+    )
+    monkeypatch.setattr(universe, "_hk_rows", _hk_boom)
+
+    summary = universe.sync_universe(session)
+
+    assert summary["total"] == 3
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["00700.HK"].is_active is True
+    assert rows["00700.HK"].name == "腾讯控股"
+    assert rows["600519.SH"].is_active is True
+    assert rows["561580.SH"].is_active is True
+    assert rows["900905.SH"].is_active is True
 
 
 def test_a_share_rows_keeps_beijing_exchange(monkeypatch):
@@ -238,6 +314,75 @@ def test_group_source_failure_keeps_that_group_active(monkeypatch: pytest.Monkey
     assert rows["561580.SH"].is_active is True
     assert rows["900905.SH"].is_active is True
     assert rows["600519.SH"].is_active is True
+
+
+def test_sync_continues_when_etf_or_b_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ETF / B 股辅助函数直接抛异常也只降级该组，不中止整轮同步。"""
+    session = _session()
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_hk_rows",
+        lambda: [_row("HK", "00700", "00700.HK", "腾讯控股", "互联网")],
+    )
+
+    def _boom() -> list[dict[str, str]]:
+        raise RuntimeError("源暂时不可用")
+
+    monkeypatch.setattr(universe, "_etf_rows", _boom)
+    monkeypatch.setattr(universe, "_b_rows", _boom)
+
+    summary = universe.sync_universe(session)
+
+    assert summary["total"] == 2
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["600519.SH"].is_active is True
+    assert rows["00700.HK"].is_active is True
+
+
+def test_sync_continues_when_a_share_source_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 股源抛异常也只跳过股票组，旧股票保留，ETF / B 股照常刷新。"""
+    session = _session()
+    _seed(session)
+
+    def _boom() -> list[dict[str, str]]:
+        raise ConnectionError("交易所和备源都挂了")
+
+    monkeypatch.setattr(universe, "_a_share_rows", _boom)
+    monkeypatch.setattr(
+        universe,
+        "_etf_rows",
+        lambda: [_row("A", "561580", "561580.SH", "央企红利ETF华泰柏瑞", "ETF")],
+    )
+    monkeypatch.setattr(
+        universe,
+        "_b_rows",
+        lambda: [_row("A", "900905", "900905.SH", "老凤祥Ｂ", "B股")],
+    )
+    monkeypatch.setattr(universe, "_hk_rows", lambda: None)
+
+    summary = universe.sync_universe(session)
+
+    assert summary["added"] == 2
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["600519.SH"].is_active is True
+    assert rows["00700.HK"].is_active is True
+    assert rows["561580.SH"].industry == "ETF"
+    assert rows["900905.SH"].industry == "B股"
+
+
+def test_a_share_rows_returns_none_when_listing_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _boom() -> pd.DataFrame:
+        raise ConnectionError("上游全挂")
+
+    monkeypatch.setattr(universe, "fetch_a_share_listing", _boom)
+    assert universe._a_share_rows() is None
 
 
 def test_exchange_rows_keeps_shenzhen_etf() -> None:

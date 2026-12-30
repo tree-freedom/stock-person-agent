@@ -49,7 +49,7 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - AkShare 免费行情与估值快照
 - 最近三年年报、最新财报与重大公告的自动下载和本地缓存
 - 通用、银行、保险、券商、地产行业分析模板
-- Ark Coding Plan OpenAI 兼容接口
+- 多家模型服务商 OpenAI 兼容接口，支持多模型档案与按功能选模型（内置火山方舟 / DeepSeek / 通义千问 / Moonshot / OpenRouter / 本地 Ollama 预设）
 - JSON Schema 提示、Pydantic 校验和失败修复
 - 年报页码引用与来源清单校验
 - 价值低估、价值陷阱、催化剂和 bull/base/bear 情景
@@ -57,11 +57,11 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - 多渠道通知（飞书 / 企业微信群机器人 / 通用 Webhook）推送重要告警和每周摘要
 - 目标价区间、失效条件与到价触发器
 - 固定节拍的后台任务：公告监控、哨兵口径扫描、估值与证据刷新、分钟级价格轮询、秒级通知分发
-- 找股页支持自定义筛选、口径命中与市场榜单（涨幅 / 跌幅 / 成交额 / 换手率 / 市值 / 股息）
+- 找股页支持自定义筛选、口径命中与市场榜单（涨幅 / 跌幅 / 成交额 / 换手率 / 市值 / 股息）；港股筛选提供可编辑的烟蒂研究口径预置（严格净净资产、净现金>市值、宽口径深价值、风险观察）
 - 技术派 / 基本面派 / 风控三路并行判断 + 交叉对账
 - React + Ant Design + Vite 研究工作台，FastAPI 提供 JSON API
 - Docker 容器化部署（非 root 运行、健康检查）
-- 可选的应用内单账号登录（默认关闭，本机直接使用；公网部署时开启账号密码保护）
+- 可选的应用内账号登录与按账号数据隔离（默认关闭，本机直接使用；公网部署时开启账号密码保护）
 
 ## 本机启动
 
@@ -78,9 +78,10 @@ corepack pnpm run build
 cd ..
 ```
 
-编辑 `.env`：
+编辑 `.env`（模型服务也可以在启动后到界面里配置；下面的 `ARK_*` 只在没有可用模型档案时兜底）：
 
 ```dotenv
+# 可选：模型服务环境变量（没有模型档案时兜底）
 ARK_API_KEY=你的Key
 ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/coding/v3
 ARK_MODEL=ark-code-latest
@@ -90,7 +91,7 @@ FEISHU_WEBHOOK_URL=
 FEISHU_SIGNING_SECRET=
 ```
 
-不想先改 `.env` 也可以：启动后到「设置 → 系统 → 连接」里配模型服务、通知渠道与 iFinD，连接中心优先于环境变量。
+不想先改 `.env` 也可以：启动后到「设置 → 系统 → 连接」里配模型服务、通知渠道与 iFinD，连接中心优先于环境变量。没有可用模型时，「今天」页与设置页顶部会固定提示「还没有可用的模型服务」，点「去配置」直达「设置 → 连接 → 模型服务」。
 
 启动：
 
@@ -108,22 +109,41 @@ python app.py
 2. 打开股票详情并点击“开始首次研究”。
 3. 等待后台完成资料收集、PDF 解析、行情获取和模型分析。
 4. 刷新详情页查看报告、原始证据和历史版本。
-5. 「今天」看智能体按记忆挑的今日推荐、待处理阻碍、当前计划与原有待办（每条可「问助理」）；「找股」按口径卡、自定义筛选或市场榜单挑票；「我的」管理持仓 / 自选 / 提醒 / 交易；「复盘」看差距卡、记忆摘要与实盘复盘；AI 助理能自己调只读工具查行情 / 财务 / 提醒 / 判断点 / 公告原文，用户要设到价提醒时它只出「建议卡」，点确认才创建；用户明确要求时它还能在授权后移出自选 / 改关注理由 / 发起或停止研究 / 暂停、恢复、删到价提醒 / 处理估值信号 / 对今日推荐与阻碍表态 / 判定判断点 / 往记忆追加一句，遇到没权限的操作会先出「权限申请卡」，点「允许，长期有效」后同类操作长期可用（下单、记交易、改设置不开放，仍需到对应页面手动操作）。
+5. 「今天」看智能体按记忆挑的今日推荐、待处理阻碍、当前计划与原有待办（每条可「问助理」）；「找股」按口径卡、自定义筛选或市场榜单挑票；「我的」管理持仓 / 自选 / 提醒 / 交易；「复盘」看差距卡、记忆摘要与实盘复盘；AI 助理能自己调只读工具查行情 / 财务 / 提醒 / 判断点 / 公告原文，用户要设到价提醒时它只出「建议卡」，点确认才创建；你在对话里纠正它（例如「以后别这样」「记错了」）时它只出带日期和你原话的「记忆纠正确认卡」，点「确认写入」才写进记忆的「偏好与纠正」；用户明确要求时它还能在授权后移出自选 / 改关注理由 / 发起或停止研究 / 暂停、恢复、删到价提醒 / 处理估值信号 / 对今日推荐与阻碍表态 / 判定判断点 / 往记忆追加一句，遇到没权限的操作会先出「权限申请卡」，点「允许，长期有效」后同类操作长期可用（下单、记交易、改设置不开放，仍需到对应页面手动操作）。
 6. 公告监控、哨兵扫描、估值刷新、记忆整理、计划与今日推荐、价格提醒按后台节拍自动运行；提醒在个股页或「我的 → 提醒」设置，重要告警和周报通过已配置的通知渠道推送。
 
 默认节拍（Asia/Shanghai）：记忆整理每小时 :05 / :35；计划与阻碍每小时 :10 / :40；今日推荐每小时 :20 / :50；公告监控工作日 08:30、12:30、18:30、22:30；哨兵口径扫描每日 18:10；证据刷新 18:20；判断点复核 18:40；估值刷新 17:00；信号扫描 19:05；标的池同步 08:40（行业同步 08:45 / 08:50）；数据源体检每小时第 7 分；价格轮询每 5 分钟；通知分发每 30 秒；数据库备份每日 03:00；周日 20:00 推送周报。
 
-后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`。全市场行情由新浪代码表定成员，东财完整时当加速层，不可用时退回腾讯批量估值；该回退不提供 60 日涨跌幅。
+后台任务相关环境变量：`ENABLE_SCHEDULER=true`、`PRICE_POLL_MINUTES=5`、`NOTIFICATION_DISPATCH_SECONDS=30`、`UNDERVALUED_THRESHOLD_PCT=20`、`MULTI_ROLE_ENABLED=true`、`ENABLE_HK_FUNDAMENTALS_SYNC=false`、`ENABLE_B_SHARE_AUTO_RESEARCH=false`。`ENABLE_B_SHARE_AUTO_RESEARCH` 默认关闭：B 股缺可解析的财报/重大公告源，自动排队深研会每天白失败；关闭后 A 股自动深研不受影响，个股页手动发起研究不受影响，设为 `true` 并重启即可恢复 B 股自动深研。港股烟蒂股数据底座默认关闭；设 `ENABLE_HK_FUNDAMENTALS_SYNC=true` 后每日 09:00 刷新港股证券/公司元数据、17:40 写入财报与行情快照（Asia/Shanghai）。首次可先运行 `.venv/bin/python -m stock_agent.hk_fundamentals bootstrap` 建库并核对，再打开开关。A 股全市场行情由交易所官方名单定成员，新浪全表做备源；港股代码表仍由新浪港股全表定成员（中文名与行情），港交所官方名单做备源/交叉校验；东财完整时当加速层，不可用时 A 股退回腾讯批量估值（不提供 60 日涨跌幅），港股 PB 继续缺省。
 
 ## 连接
 
 打开「设置 → 系统 → 连接」，可以直接在界面里配置所有外部服务，不用改 `.env`：
 
 - **通知渠道**：飞书（扫码连接应用机器人，或填群自定义机器人 Webhook）、企业微信群机器人、通用 Webhook（通知时 POST `{source, title, body, link}` 的 JSON）。可以同时配多个，通知会一起发，任意一个成功即算发出。
-- **模型服务**：任意 OpenAI 兼容接口，填 Base URL、API Key 与默认模型；保存后清空模型缓存，「研究模型」下拉会重新向网关拉模型列表。
+- **模型服务**：任意 OpenAI 兼容接口，可保存多条模型档案（名称、接口地址、默认模型、API Key、启停）。弹窗内置服务商预设，选中自动填地址与模型名；本机地址（`localhost` / `127.0.0.1`）可留空 Key。保存不会自动发请求，点该档案的「测试」才发一条最小对话确认能通（同一档案 5 秒冷却）。默认档案会显示在「连接」主行的「当前默认」摘要里。
+- **按功能选模型与运行参数**：在「设置 → 模型设置」里，默认所有功能（研究 / 助理 / 后台整理 / 复盘草案 / 评测）跟随研究模型；也可以给某个功能单独指定另一条档案与模型名（该功能的数据就发给对应服务商，见 `PRIVACY.md`）。同处可调运行参数：超时时间、失败重试次数、研究材料上限（未设置时取 `LLM_TIMEOUT_SECONDS` / `LLM_MAX_RETRIES` / `RESEARCH_CONTEXT_CHARS`）。
 - **iFinD（同花顺）**：填访问令牌即可启用行业分类等增强数据；测试只确认令牌已保存，不发起真实调用，避免消耗当日额度。
 
-连接保存在本机 `data/connections.json`（`0600` 权限），界面只显示「是否已设置」，不回显密钥明文，留空保存不会覆盖已存密钥；位置可用 `CONNECTIONS_FILE` 覆盖。优先级是**连接中心 > 环境变量**：删掉连接就回退到 `.env`，老部署零改动。
+连接保存在本机 `data/connections.json`（`0600` 权限），界面只显示「是否已设置」，不回显密钥明文（编辑已有档案时留空表示不改），留空保存不会覆盖已存密钥；位置可用 `CONNECTIONS_FILE` 覆盖。优先级是**模型档案 > 环境变量**：删除或停用档案就回退到默认档案或 `.env`，老部署零改动。
+
+### 常见服务商怎么填
+
+打开「设置 → 系统 → 连接 → 模型服务 → 添加模型」，在「服务商」下拉选预设会自动填入接口地址与默认模型；预设只是填表辅助，保存的仍是地址、模型名与 Key，模型名可以自己改（以服务商控制台为准）。
+
+| 服务商 | 接口地址（Base URL） | 默认模型 | API Key | 官方文档 |
+| --- | --- | --- | --- | --- |
+| 火山方舟 | `https://ark.cn-beijing.volces.com/api/coding/v3` | `ark-code-latest` | 必填 | 火山方舟控制台 |
+| DeepSeek | `https://api.deepseek.com` | `deepseek-v4-pro` | 必填 | <https://api-docs.deepseek.com/> |
+| 通义千问（DashScope 兼容模式） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` | 必填 | <https://help.aliyun.com/en/model-studio/openai-compatible-batch-chat> |
+| Moonshot（月之暗面） | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | 必填 | <https://platform.moonshot.cn/docs/guide/kimi-k3-1-pro-quickstart> |
+| OpenRouter | `https://openrouter.ai/api/v1` | `openai/gpt-5-mini` | 必填 | <https://openrouter.ai/docs/quickstart> |
+| 本地 Ollama | `http://localhost:11434/v1` | `llama3.2` | 可留空 | <https://docs.ollama.com/api/openai-compatibility> · <https://ollama.com/library/llama3.2> |
+| 自定义 | 自己填写 | 自己填写 | 本机地址可留空，其他必填 | 任意 OpenAI 兼容网关 |
+
+- 以上地址与默认模型按各服务商官方文档于 2026-12 核对；服务商调整接口或弃用模型时以官方控制台为准，选「自定义」可手填任意地址与模型名。
+- 「测试」会向该档案的接口发一条最小对话探活（`只回复 OK`，最多 32 token），不包含你的持仓、研报或个人数据；同一档案 5 秒内最多测一次。
+- 使用 `.env` 兜底时对应变量是 `ARK_BASE_URL` / `ARK_MODEL` / `ARK_API_KEY`。
 
 ## 飞书机器人
 
@@ -133,7 +153,7 @@ python app.py
 
 通知里的详情链接由 `APP_BASE_URL` 拼出来。它必须是**公网地址**：写成 `http://127.0.0.1:8766` 的话，通知照发不误、标题正文都正常，只有链接是死链——手机上点开只会连到自己。
 
-自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内单账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）：未登录访问只看到登录页。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
+自部署时把 `APP_BASE_URL` 设为你的公网地址即可（挂在子路径下时详情页是 `<前缀>/security/<id>`）。公网入口建议开启应用内账号登录（`AUTH_ENABLED=true` 并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`）：未登录访问只看到登录页。`deploy/docker-compose.yml` 只是一份自托管示例，按自己的域名、卷挂载与环境变量调整。
 
 ## 数据和隐私
 
@@ -146,34 +166,60 @@ python app.py
 - 只有你配置并使用的功能会把对应内容发给第三方：模型服务会收到研究材料、助理上下文与部分持仓 / 交易 / 记忆摘要；公开数据源只收到股票代码 / 关键词等公开查询参数；通知渠道只收到发往你配置渠道的告警 / 周报；可选 iFinD / 密钥库 / 飞书按需访问。
 - 完整说明（本机保存了什么、发给谁、如何删除与控制）见 [PRIVACY.md](PRIVACY.md)。
 
-### 单账号登录（可选）
+### 账号登录与数据隔离（可选）
 
-- 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录。
-- 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时按环境变量创建或更新这一个登录账号，账号密码登录后通过 `POST /api/auth/logout` 退出。没有注册、多角色或访客入口。
-- 登录接口为 `POST /api/auth/login`；会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
+- 默认 `AUTH_ENABLED=false`：本机自用直接打开页面即可，不出现登录页，接口不校验登录；个人数据归到本地主人工作区（`auth_users` 里 role=owner 的账号，默认 id=1）。
+- 公网部署时设 `AUTH_ENABLED=true`，并配置 `AUTH_USERNAME` / `AUTH_PASSWORD`：启动时仅在账号不存在时创建主人账号（role=owner），不会重置已有账号的密码、角色或停用状态。旧访客账号（guest）在迁移时统一停用并清掉其登录会话（保留账号记录）。登录后通过 `POST /api/auth/logout` 退出。
+- 多账号隔离：自选、交易、持仓、记忆文档、研究判断、助理会话与个人权限等 46 张个人表都按 `user_id` 隔离，每个账号只能读写自己的数据（主人也一样看不到别的账号业务数据）；证券主数据、行情估值与全局模型 / 内核配置等全局表共享。角色分为 `owner`（唯一主人）、`user`、`test` 三种。不开放注册：主人登录后可从左侧导航「账号」（`/admin/users`）建号、停用 / 启用、改角色与重置密码，或用下面的命令行；主人账号不能停用或改角色，旧 `guest` 不出现在管理列表。密码只保存 scrypt 哈希，管理页与接口都不回显密码；停用或重置密码会立即清掉该账号全部登录会话。助理的长期授权与个人 digest 从 `app_settings` 迁到 `user_settings`，按账号各存一份；个人后台定时任务按主人作用域运行。
+- 角色权限：系统设置与运维接口（`GET/PATCH /api/settings`、`/api/connections*`、`/api/backup*`、`/api/feishu*`、`/api/ifind/status`、`/api/agent-kernel*`、`POST /api/securities/universe/sync`、`POST /api/trigger-poll`、`POST /api/notify-dispatch`、`POST /api/monitor`、`POST /api/signals/scan`、`POST /api/sentinel/scan`、`/api/datasource/health?live=1`）及 `/api/admin/users*` 仅主人可调用，普通账号与测试账号返回 403；前端对非主人隐藏「账号」入口、设置页的研究模型 / 系统区、模型未配置提示条与活动页的内核操作。非主人设置页只保留个人记忆与退出登录。非主人改自己的口径会照常保存，但不会启动主人工作区的全市场重扫。数据源体检 `GET /api/datasource/health` 不带 `live` 时仍公开给探针。
+- 外发通知：普通账号与测试账号（所有非主人账号）关闭外发通知——飞书、企业微信群机器人与通用 Webhook 只对主人账号生效；通知层在请求级按角色二次校验，非主人请求不会组装或发送任何外发渠道，后台通知 / 信号 / 周报流水线只处理主人工作区的数据与事件。测试账号仍可使用站内功能（自选、提醒列表、研究、助理与个人记忆），但不会触发对外推送。
+- 账号管理命令行（在应用环境里执行，默认连接 `DATABASE_URL`）：
+
+  ```bash
+  python -m stock_agent.accounts list
+  python -m stock_agent.accounts create alice --role user --generate-password
+  python -m stock_agent.accounts disable alice
+  python -m stock_agent.accounts enable alice
+  python -m stock_agent.accounts set-role alice --role test
+  python -m stock_agent.accounts reset-password alice --generate-password
+  ```
+
+  `create` / `reset-password` 用 `--generate-password` 由系统生成随机密码，只在本次终端输出一次；用 `--password` 由主人设置时输出里不会出现密码。命令行同样不能建 / 改主人，也不能停用主人。
+- 从旧单账号库升级：先备份数据库，再运行迁移脚本（`--dry-run` 只读预览；`--apply` 单事务执行，中途失败整体回滚；同一个库重复运行会直接跳过）：
+
+  ```bash
+  python -m stock_agent.migrate_accounts_batch1 --dry-run --db data/stock_agent.db
+  python -m stock_agent.migrate_accounts_batch1 --apply --db data/stock_agent.db
+  ```
+
+  脚本会重建 46 张个人表（补 `user_id` 外键与索引、唯一键改为含 `user_id` 的复合键）、创建 `user_settings` 与 `schema_migrations`、迁移个人键、把 id=1 主人角色改为 `owner`、停用旧 guest 并清会话。迁移后不再兼容旧版单账号镜像，回滚需恢复迁移前备份（或先停用非主人账号并清其会话）。
+- 登录接口为 `POST /api/auth/login`；`GET /api/auth/me` 返回当前账号与角色（`role`）。会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
 - 兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`。开启后除登录、退出、当前账号与数据源体检外，`/api/*` 均要求已登录。
 
 ### 行情数据源
 
-代码表的"成员"和"字段"分开定：**成员只认新浪全表，东财只在完整时当加速路径**。
+代码表的"成员"和"字段"分开定：**A 股成员只认交易所官方名单，新浪全表做备源；东财只在完整时当加速路径，不决定成员**。港交所官方证券名单只有代码和英文名、没有中文名和行情字段，所以**港股成员仍由新浪港股全表定**，港交所名单做第二备源与交叉校验，东财只在完整时叠加估值。
 
 | 数据 | 主用 | 兜底 / 加速 |
 | --- | --- | --- |
-| A 股代码表（成员） | 新浪全表 5500+ 只 | 东财全表（≥4000 行才采用） |
-| A 股估值 / 行业 / 60 日涨跌 | 东财完整表一次拿全（加速） | 腾讯批量快照（60 只/次），行业与 60 日涨跌留默认值 |
-| 港股代码表（成员） | 新浪港股全表 2800+ 只 | 东财全表（≥2400 行才采用） |
-| 港股 PB / 市值 | 东财完整表叠加（加速） | 无，东财不可用时港股筛选面板没有 PB |
+| A 股代码表（成员） | 交易所官方名单 5500+ 只（akshare `stock_info_a_code_name`） | 新浪全表 5500+ 只（仅主源失败时兜底） |
+| A 股估值 / 行业 / 60 日涨跌 | 东财完整表一次拿全（加速，≥4000 行才采用） | 腾讯批量快照（60 只/次），行业与 60 日涨跌留默认值 |
+| 港股代码表（成员） | 新浪港股全表 2800+ 只（中文名 + 行情） | 港交所官方名单（Equity 2800+ 只，仅代码/英文名；≥2400 只才采用，新浪不可用时兜底并交叉校验覆盖） |
+| 港股 PB / 市值 | 东财完整表叠加（加速，≥2400 行才采用） | 无，东财不可用时港股 PB 继续缺省（不影响成员） |
 | 日线（前复权） | 腾讯 `fqkline` | akshare `stock_zh_a_hist`（东财） |
 | 实时价、市值、PE、PB | 腾讯 `qt.gtimg.cn` | 标的池快照 |
 
 东财限流时不报错，只把全表缩成成交额前 2000 只，而 2000 恰好是全市场面板的取数上限，
-"行数看着够用"是假象——这是它不能当主源的原因。现在的规则（A 股、港股一致）：
+"行数看着够用"是假象——这是它不能当主源、也不能当备源的原因。现在的规则：
 
-1. 新浪全表定成员（A 股 5582 只、港股 2805 只），失败即失败，不会给半个表
-2. 东财表只在行数达标时作为加速层，**只按代码填空列，不增删行**
+1. A 股成员只认交易所官方名单（5500+ 只），主源失败才退新浪全表；两家都失败即失败，不会给半个表
+2. 东财表只在行数达标时作为加速层，**只按代码填空列，不增删行**；东财失败不影响成员
 3. 东财不可用时，A 股走腾讯批量补估值（2000 只约 34 次请求），港股只能没有 PB
+4. 港股代码表仍是新浪定成员（保留中文名和行情），港交所官方名单做第二备源/交叉校验：新浪失败退官方名单；官方名单只有代码和英文名，不替换主源；交叉校验发现新浪覆盖不足 95% 也按残缺表处理；东财完整时只叠估值，不再兜底成员
+5. 标的池同步按组降级：A 股、ETF、B 股、港股任一单项失败只保留该组旧数据，不中止整轮同步
+6. 新浪港股全表偶发返回坏 JSON / 空表，此时本轮退港交所官方名单（英文名），下一轮恢复
 
-每次拉取全市场面板会在日志里打 `A 股漏斗快照 N 行，估值来源 eastmoney|tencent`，
+每次拉取全市场面板会在日志里打 `A 股漏斗快照 N 行，估值来源 eastmoney|tencent|listing`，
 `MarketSnapshot.raw.history_source` 里也会标明日线实际用的是哪个源。
 
 单位约定：腾讯返回的成交额 A 股是万元、港股是元，市值是亿元，
@@ -186,6 +232,10 @@ python app.py
 
 - 检查项不止看接口通不通，还校验收到的行数：东财限流时会返回成交额前 2000 只的精简表，
   只判断"没报错"是发现不了的
+- A 股代码表体检项：交易所官方名单（主源）、新浪全表（备源）、东财 push2（加速）；东财加速源失败
+  不会让这一组判成不可用
+- 港股代码表体检项：新浪港股（主源）、港交所官方名单（备源）、东财 push2（加速，只叠估值）；
+  新浪或港交所名单顶住就不算不可用，东财加速源失败不影响出数
 - 每个源有角色：`primary` 掉线才降级（正在用次等数据）；`backup` / `accelerate` 掉线出数不受影响，
   状态仍是 `ok`，只在卡片和说明里标出来
 - 组内全挂才算 `down`；只有 `down` 和 `stale`（体检数据 150 分钟没更新，说明体检调度本身停了）
@@ -223,13 +273,13 @@ docker build \
 .venv/bin/python -m pytest tests/test_ranking.py tests/test_evidence.py   # 只跑改到的那块
 ```
 
-提交前跑全量（ruff + 全量 pytest + 前端构建，一次就够）：
+提交前跑全量（ruff + 全量 pytest + 前端 lint 与构建，一次就够；实测基线见 [docs/VERIFY.md](docs/VERIFY.md)）：
 
 ```bash
-export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json
+export FEISHU_WEBHOOK_URL= FEISHU_SIGNING_SECRET= FEISHU_CREDENTIAL_FILE=/tmp/nonexistent-feishu.json ARK_API_KEY=
 .venv/bin/python -m ruff check .
 .venv/bin/python -m pytest -q
-cd frontend && corepack pnpm run build
+cd frontend && corepack pnpm run lint && corepack pnpm run build
 ```
 
 测试里连不出外网（`tests/conftest.py` 拦住了）：漏一个 mock 会立刻走到降级分支，
@@ -239,13 +289,15 @@ cd frontend && corepack pnpm run build
 
 首批评测实现位于 `stock_agent/evaluation/`，采用冻结 Case 和行情快照，不访问实时免费数据源，也不写自选股、正式研究报告、告警或飞书消息。每次执行保存模型原始响应、Schema 修复、上下文选择、引用清理和身份纠正证据。
 
-设置 `ARK_API_KEY` 后运行 8 个 Golden Cases，每例默认重复 3 次：
+在「设置 → 连接 → 模型服务」配好模型（或设置 `ARK_API_KEY`）后运行 8 个 Golden Cases，每例默认重复 3 次：
 
 ```bash
 stock-agent-eval \
   --dataset evaluation_assets/v1/datasets/golden/manifest.json \
   --repeat 3
 ```
+
+评测默认跟随研究模型；在「设置 → 模型设置 → 按功能选模型 → 评测」可单独指定档案与模型，命令行的 `--model <模型名>` 可再临时覆盖。
 
 原始响应按 SHA-256 保存到 `data/evaluation/artifacts/`，JSON 与 Markdown 报告保存到 `data/evaluation/reports/`。解析失败等评测基础设施问题单独记为 `inconclusive`，不会混入业务错误数量。
 
@@ -255,6 +307,7 @@ stock-person-agent 的场景地图、指标目录、P0 红线、Judge 规则、�
 
 - HKEXnews 的公开查询接口和免费行情接口可能调整，需要保留适配器维护。
 - 港股 PB 只有东财能提供；东财限流时港股筛选面板会没有 PB（A 股不受影响）。
+- 港交所官方证券名单只有英文名、没有行情和估值，且新浪港股接口偶发坏 JSON；因此港股主源仍是新浪，官方名单只在失败时兜底（此时名称暂为英文）并做交叉校验。
 - 扫描版 PDF 没有内置 OCR。
 - 首次研究依赖免费站点响应速度，可能需要数分钟。
 - 行业可比公司、历史估值分位和一致预期尚未形成完整数据库。
@@ -265,7 +318,7 @@ stock-person-agent 的场景地图、指标目录、P0 红线、Judge 规则、�
 
 ## 数据来源与使用声明
 
-- 行情、财务、公告等数据来自公开渠道的免费 / 非官方接口，包括东方财富、新浪财经、腾讯行情、百度股市通、巨潮资讯、香港交易所披露易（HKEXnews）以及 AkShare 等；数据版权归原网站、交易所或数据提供商所有。
+- 行情、财务、公告等数据来自公开渠道的免费 / 非官方接口，包括东方财富、新浪财经、腾讯行情、百度股市通、巨潮资讯、香港交易所（证券名单 / 披露易 HKEXnews）以及 AkShare 等；数据版权归原网站、交易所或数据提供商所有。
 - 本项目只做公开信息的抓取、缓存与整理，不保证数据的准确性、完整性和及时性；接口可能变更、限流或中断，请以交易所公告和公司披露原文为准。
 - 访问第三方数据源时请遵守其使用条款和所在地区法律法规；商业使用、批量抓取或再分发数据前请自行确认授权。
 - 可选的同花顺 iFinD 等服务按各自协议与计费规则使用，本项目不提供相关账号或授权。

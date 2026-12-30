@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -73,8 +74,9 @@ def test_backup_failing_keeps_ok_but_flags_lost_redundancy():
 def test_whole_group_failing_is_down():
     report = health.summarize(
         [
-            _result("eastmoney_spot", "A股代码表", False),
+            _result("exchange_spot", "A股代码表", False),
             _result("sina_spot", "A股代码表", False, role="backup"),
+            _result("eastmoney_spot", "A股代码表", False, role=health.ACCELERATE),
         ]
     )
     assert report["status"] == "down"
@@ -85,13 +87,15 @@ def _seed(
     session: Session,
     checked_at: datetime,
     *,
+    exchange_ok: bool = True,
     sina_ok: bool = True,
     eastmoney_ok: bool = True,
 ) -> None:
     rows = [
         ("tencent_quote", "腾讯实时报价", "实时报价", "primary", True),
         ("tencent_kline", "腾讯日线", "A股日线", "primary", True),
-        ("sina_spot", "新浪 A 股（主源）", "A股代码表", "primary", sina_ok),
+        ("exchange_spot", "交易所 A 股（主源）", "A股代码表", "primary", exchange_ok),
+        ("sina_spot", "新浪 A 股（备源）", "A股代码表", "backup", sina_ok),
         ("eastmoney_spot", "东财 A 股（加速）", "A股代码表", "accelerate", eastmoney_ok),
     ]
     for source, label, group, role, ok in rows:
@@ -110,12 +114,14 @@ def _seed(
     session.commit()
 
 
-def test_sina_is_the_primary_code_table_source():
-    """路由决策要锁死：A 股和港股的代码表主源都是新浪，东财只是加速路径。"""
+def test_exchange_is_the_primary_code_table_source():
+    """路由决策要锁死：A 股交易所名单主源，港股新浪主源 + 港交所名单备源。"""
     roles = {check.key: (check.group, check.role) for check in health.checks()}
-    assert roles["sina_spot"] == ("A股代码表", "primary")
+    assert roles["exchange_spot"] == ("A股代码表", "primary")
+    assert roles["sina_spot"] == ("A股代码表", "backup")
     assert roles["eastmoney_spot"] == ("A股代码表", health.ACCELERATE)
     assert roles["hk_sina_spot"] == ("港股代码表", "primary")
+    assert roles["hkex_spot"] == ("港股代码表", "backup")
     assert roles["hk_spot"] == ("港股代码表", health.ACCELERATE)
 
 
@@ -137,36 +143,105 @@ def test_hk_sina_spot_skips_preopen_auction(monkeypatch):
     assert "盘前" in result["detail"]
 
 
+def test_hkex_spot_probe_uses_official_list(monkeypatch):
+    """港交所官方名单体检复用 market 的下载解析，返回 Equity 行数。"""
+    monkeypatch.setattr(
+        health.market,
+        "_hkex_hk_frame",
+        lambda: pd.DataFrame({"代码": ["00001", "00700"], "名称": ["CKH", "TENCENT"]}),
+    )
+    check = next(item for item in health.checks() if item.key == "hkex_spot")
+    result = health._run_one(check)
+    assert result["ok"] is True
+    assert result["detail"] == "2 只"
+
+
 def test_accelerator_down_keeps_status_ok():
     report = health.summarize(
         [
-            _result("sina_spot", "A股代码表", True),
+            _result("exchange_spot", "A股代码表", True),
+            _result("sina_spot", "A股代码表", True, role="backup"),
             _result("eastmoney_spot", "A股代码表", False, role=health.ACCELERATE),
         ]
     )
     assert report["status"] == "ok"
+    assert report["down_groups"] == []
     assert report["redundancy_lost"] == []
 
 
-def test_primary_down_with_accelerator_alive_is_degraded():
+def test_member_sources_down_with_only_accelerator_alive_is_down():
+    """东财只叠估值、不顶替成员：交易所和新浪全挂时，东财活着也算不可用。"""
     report = health.summarize(
         [
-            _result("sina_spot", "A股代码表", False),
+            _result("exchange_spot", "A股代码表", False),
+            _result("sina_spot", "A股代码表", False, role="backup"),
             _result("eastmoney_spot", "A股代码表", True, role=health.ACCELERATE),
+        ]
+    )
+    assert report["status"] == "down"
+    assert report["down_groups"] == ["A股代码表"]
+
+
+def test_primary_down_with_backup_alive_is_degraded():
+    report = health.summarize(
+        [
+            _result("exchange_spot", "A股代码表", False),
+            _result("sina_spot", "A股代码表", True, role="backup"),
+            _result("eastmoney_spot", "A股代码表", False, role=health.ACCELERATE),
         ]
     )
     assert report["status"] == "degraded"
     assert report["primary_down"] == ["A股代码表"]
 
 
+def test_hk_primary_down_with_hkex_backup_is_degraded():
+    report = health.summarize(
+        [
+            _result("hk_sina_spot", "港股代码表", False),
+            _result("hkex_spot", "港股代码表", True, role="backup"),
+            _result("hk_spot", "港股代码表", False, role=health.ACCELERATE),
+        ]
+    )
+    assert report["status"] == "degraded"
+    assert report["primary_down"] == ["港股代码表"]
+    assert report["down_groups"] == []
+
+
+def test_hk_member_sources_down_with_only_eastmoney_alive_is_down():
+    """东财港股只叠估值、不顶替成员：新浪和港交所名单都挂时算不可用。"""
+    report = health.summarize(
+        [
+            _result("hk_sina_spot", "港股代码表", False),
+            _result("hkex_spot", "港股代码表", False, role="backup"),
+            _result("hk_spot", "港股代码表", True, role=health.ACCELERATE),
+        ]
+    )
+    assert report["status"] == "down"
+    assert report["down_groups"] == ["港股代码表"]
+
+
+def test_hk_eastmoney_accelerator_down_keeps_status_ok():
+    """东财港股加速源挂掉只影响估值，港股成员仍有新浪 + 港交所名单。"""
+    report = health.summarize(
+        [
+            _result("hk_sina_spot", "港股代码表", True),
+            _result("hkex_spot", "港股代码表", True, role="backup"),
+            _result("hk_spot", "港股代码表", False, role=health.ACCELERATE),
+        ]
+    )
+    assert report["status"] == "ok"
+    assert report["down_groups"] == []
+    assert report["redundancy_lost"] == []
+
+
 def test_status_reads_latest_and_marks_degraded():
     session = _session()
-    _seed(session, datetime.now(UTC), sina_ok=False)
+    _seed(session, datetime.now(UTC), exchange_ok=False)
     report = datasource.status(session)
     assert report["status"] == "degraded"
     assert report["age_minutes"] == 0
     # 降级要说清是主源挂了、现在靠谁出数，而不是笼统报"降级"
-    assert "主源不可用" in report["message"] and "东财 A 股" in report["message"]
+    assert "主源不可用" in report["message"] and "新浪 A 股（备源）" in report["message"]
     # 展示顺序按兜底链，不按数据库返回顺序
     assert [item["source"] for item in report["sources"]][0] == "tencent_quote"
     session.close()
@@ -177,10 +252,12 @@ def test_message_names_the_source_now_in_use():
     session = _session()
     now = datetime.now(UTC)
     rows = [
-        ("sina_spot", "新浪 A 股（主源）", "A股代码表", "primary", False),
-        ("eastmoney_spot", "东财 A 股（加速）", "A股代码表", "accelerate", True),
+        ("exchange_spot", "交易所 A 股（主源）", "A股代码表", "primary", False),
+        ("sina_spot", "新浪 A 股（备源）", "A股代码表", "backup", True),
+        ("eastmoney_spot", "东财 A 股（加速）", "A股代码表", "accelerate", False),
         ("hk_sina_spot", "新浪港股（主源）", "港股代码表", "primary", False),
-        ("hk_spot", "东财港股（加速）", "港股代码表", "accelerate", True),
+        ("hkex_spot", "港交所港股（备源）", "港股代码表", "backup", True),
+        ("hk_spot", "东财港股（加速）", "港股代码表", "accelerate", False),
     ]
     for source, label, group, role, ok in rows:
         session.add(
@@ -199,8 +276,8 @@ def test_message_names_the_source_now_in_use():
 
     message = datasource.status(session)["message"]
 
-    assert "A股代码表改用东财 A 股（加速）" in message
-    assert "港股代码表改用东财港股（加速）" in message
+    assert "A股代码表改用新浪 A 股（备源）" in message
+    assert "港股代码表改用港交所港股（备源）" in message
     session.close()
 
 
@@ -266,6 +343,7 @@ def test_stale_data_with_a_down_group_still_fails(client_with_db):
     _seed(
         session,
         datetime.now(UTC) - timedelta(hours=6),
+        exchange_ok=False,
         sina_ok=False,
         eastmoney_ok=False,
     )
@@ -301,7 +379,7 @@ def client_with_db():
 
 def test_endpoint_returns_200_when_degraded(client_with_db):
     client, session = client_with_db
-    _seed(session, datetime.now(UTC), sina_ok=False)
+    _seed(session, datetime.now(UTC), exchange_ok=False)
     response = client.get("/api/datasource/health")
     assert response.status_code == 200
     assert response.json()["status"] == "degraded"
@@ -309,11 +387,28 @@ def test_endpoint_returns_200_when_degraded(client_with_db):
     assert response.json()["healthy"] is True
 
 
+def test_endpoint_stays_200_when_exchange_primary_ok_and_push2_down(client_with_db):
+    """东财 push2 加速源挂掉不能让 A 股代码表整组判不可用。"""
+    client, session = client_with_db
+    _seed(session, datetime.now(UTC), sina_ok=False, eastmoney_ok=False)
+    response = client.get("/api/datasource/health")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["healthy"] is True
+    assert payload["down_groups"] == []
+    assert any(
+        item["source"] == "exchange_spot" and item["group"] == "A股代码表" and item["ok"]
+        for item in payload["sources"]
+    )
+
+
 def test_endpoint_returns_503_when_group_is_down(client_with_db):
     client, session = client_with_db
     now = datetime.now(UTC)
     for source, label, role in (
-        ("sina_spot", "新浪 A 股（主源）", "primary"),
+        ("exchange_spot", "交易所 A 股（主源）", "primary"),
+        ("sina_spot", "新浪 A 股（备源）", "backup"),
         ("eastmoney_spot", "东财 A 股（加速）", "accelerate"),
     ):
         session.add(

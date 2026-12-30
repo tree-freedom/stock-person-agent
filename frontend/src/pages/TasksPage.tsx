@@ -5,6 +5,7 @@ import { api } from '../api'
 import { dateTime } from '../format'
 import type { BackupInfo, ConnectionItem, DashboardData, DataSourceHealth, JobItem, SettingsData } from '../types'
 import ConnectionsPanel from '../components/ConnectionsPanel'
+import { EFFORT_LABEL } from '../components/ModelSettings'
 import { StateTag, type Tone } from '../components/StateTag'
 
 const CARD_FILL = { height: '100%' } as const
@@ -85,6 +86,13 @@ export default function TasksPage() {
   }, [])
   useEffect(() => { void load() }, [load])
 
+  // 研究模型 / 推理等级 / 按功能选模型 / 运行参数切换后，重新拉状态与连接行，让模型名与推理等级同步
+  useEffect(() => {
+    const onSettingsChanged = () => { void load(true) }
+    window.addEventListener('sa-settings-changed', onSettingsChanged)
+    return () => window.removeEventListener('sa-settings-changed', onSettingsChanged)
+  }, [load])
+
   // 连接变了：右列自己刷新，同时广播给左列的「研究模型」卡重新拉设置（模型连接存/删都会影响它）
   const reloadConnections = useCallback(() => {
     window.dispatchEvent(new Event('sa-connections-changed'))
@@ -133,6 +141,11 @@ export default function TasksPage() {
               prefix={<ApiOutlined />}
               styles={STATUS_VALUE(modelOn)}
             />
+            {modelOn && settings ? (
+              <div className="status-sub">
+                推理等级：{EFFORT_LABEL[settings.research_effort] ?? settings.research_effort ?? '默认'}
+              </div>
+            ) : null}
           </Card>
         </Col>
         <Col xs={24} md={8}>
@@ -153,7 +166,11 @@ export default function TasksPage() {
       </Row>
       <Row gutter={[16, 16]} className="bottom-row">
         <Col xs={24}>
-          <ConnectionsPanel items={connections} onChanged={reloadConnections} />
+          <ConnectionsPanel
+            items={connections}
+            onChanged={reloadConnections}
+            researchModel={settings?.research_model}
+          />
         </Col>
       </Row>
       <Row gutter={[16, 16]} className="bottom-row">

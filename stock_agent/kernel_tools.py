@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from stock_agent import industry_scan, plans, signals, trades, universe
+from stock_agent.config import Settings
 from stock_agent.database import Security, ValuationMetric, Watchlist
 
 TOOL_SPECS: list[dict[str, Any]] = [
@@ -170,9 +171,11 @@ def _list_signals(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     return {"count": len(items), "items": items}
 
 
-def _list_plans(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+def _list_plans(
+    db: Session, args: dict[str, Any], settings: Settings | None = None
+) -> dict[str, Any]:
     plan_rows = plans.list_plans(db, "active")[:8]
-    blocker_rows = plans.list_open_blockers(db)[:8]
+    blocker_rows = plans.list_open_blockers(db, settings)[:8]
     return {
         "plans": [
             {
@@ -317,12 +320,19 @@ HANDLERS = {
 }
 
 
-def call(db: Session, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def call(
+    db: Session,
+    name: str,
+    arguments: dict[str, Any],
+    settings: Settings | None = None,
+) -> dict[str, Any]:
     """执行一个只读数据工具；任何异常都变成 {"error": ...} 交回模型。"""
     handler = HANDLERS.get(name)
     if handler is None:
         return {"error": f"未知工具：{name}"}
     try:
+        if name == "list_plans":
+            return _list_plans(db, arguments or {}, settings)
         return handler(db, arguments or {})
     except Exception as exc:  # noqa: BLE001 - 工具异常不能让内核循环挂掉
         try:

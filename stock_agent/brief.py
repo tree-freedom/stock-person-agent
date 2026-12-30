@@ -21,9 +21,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from stock_agent import style
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import resolve_llm
 from stock_agent.config import Settings, get_settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ACCOUNT_REAL,
     CandidateBrief,
@@ -212,15 +211,17 @@ def refresh_briefs(
     """
     settings = settings or get_settings()
     if client is None:
-        if not llm_configured(settings):
+        resolved = resolve_llm(db, "background", settings)
+        if not resolved.configured:
             # 没配 key 就安静跳过：卡片上少一行，别的都照常
             return {"written": 0, "reused": 0, "errors": 0, "skipped": "no-key"}
         from stock_agent.agent import ArkResearchClient
 
         client = ArkResearchClient(
             settings,
-            model=research_model(db, settings),
-            effort=research_effort(db, settings),
+            model=resolved.model,
+            effort=resolved.effort,
+            llm=resolved,
         )
 
     scan_date = (

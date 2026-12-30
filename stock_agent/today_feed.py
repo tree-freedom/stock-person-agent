@@ -20,14 +20,12 @@ from sqlalchemy.orm import Session
 
 from stock_agent import repository
 from stock_agent.config import Settings, get_settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
     AgentBlocker,
     AgentPlan,
     Alert,
     AlertAck,
-    AppSetting,
     Document,
     JobRun,
     Security,
@@ -35,6 +33,9 @@ from stock_agent.database import (
     TodayItem,
     TriggerEvent,
     TriggerEventAck,
+    UserSetting,
+    bind_owner_scope,
+    get_user_setting,
 )
 from stock_agent.memory_document import effective_content
 
@@ -127,14 +128,14 @@ def _security_dict(db: Session, security_id: int | None) -> dict[str, Any] | Non
 
 
 def _stored_digest(db: Session) -> str:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     return (row.value or "").strip() if row is not None else ""
 
 
 def _set_digest(db: Session, digest: str) -> None:
-    row = db.get(AppSetting, DIGEST_KEY)
+    row = get_user_setting(db, DIGEST_KEY)
     if row is None:
-        db.add(AppSetting(key=DIGEST_KEY, value=digest))
+        db.add(UserSetting(key=DIGEST_KEY, value=digest))
     else:
         row.value = digest
 
@@ -520,7 +521,12 @@ def refresh_today_feed(
             "items": list_today_items(db),
         }
     try:
-        if client is None and not llm_configured(settings):
+        resolved = None
+        if client is None:
+            from stock_agent.app_settings import resolve_llm
+
+            resolved = resolve_llm(db, "background", settings)
+        if client is None and not resolved.configured:
             return {
                 "updated": False,
                 "skipped": "no-key",
@@ -557,12 +563,12 @@ def refresh_today_feed(
         }
         if client is None:
             from stock_agent.agent import ArkResearchClient
-            from stock_agent.app_settings import research_effort, research_model
 
             client = ArkResearchClient(
                 settings,
-                model=research_model(db, settings),
-                effort=research_effort(db, settings),
+                model=resolved.model,
+                effort=resolved.effort,
+                llm=resolved,
             )
         try:
             selection = client.select_today_items(payload)
@@ -625,6 +631,7 @@ def run_scheduled_today_feed(settings: Settings | None = None) -> dict[str, Any]
     """调度器入口：独立会话跑一次并记一条 job_runs，不抛异常。"""
     settings = settings or get_settings()
     db = SessionLocal()
+    bind_owner_scope(db)
     run = JobRun(job_name="today_feed")
     db.add(run)
     db.commit()

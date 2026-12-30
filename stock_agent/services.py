@@ -11,10 +11,9 @@ from sqlalchemy.orm import Session
 
 from stock_agent import framework_events, user_context
 from stock_agent.agent import ArkResearchClient
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import resolve_llm
 from stock_agent.claims import build_claims, prior_claims
 from stock_agent.config import Settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     Alert,
     Analysis,
@@ -23,6 +22,8 @@ from stock_agent.database import (
     Security,
     SessionLocal,
     Watchlist,
+    bind_owner_scope,
+    bind_user_scope,
 )
 from stock_agent.documents import (
     backfill_material_text,
@@ -269,8 +270,12 @@ def run_deep_research(
     # 不按"最新 80 份"取——公告密的票（腾讯四年 692 份）最新 80 份里根本没有年报。
     documents = select_core_documents(session, security.id)
     tracker.note(f"挑出 {len(documents)} 份核心材料，正在拼上下文")
+    # 整轮只解析一次：中途用户改设置也不该让同一份研报前后换模型/材料上限
+    resolved = resolve_llm(session, "research", settings)
     context = research_context(
-        documents, max_chars=settings.research_context_chars, event_sink=event_sink
+        documents,
+        max_chars=resolved.research_context_chars,
+        event_sink=event_sink,
     )
     candidate = as_candidate(security)
     tracker.advance("market", "拉取腾讯行情与估值快照")
@@ -305,9 +310,7 @@ def run_deep_research(
     if fundamentals:
         tracker.note("已取得结构化财报数据（东财 F10）")
     previous = latest_report(session, security.id)
-    # 整轮只解析一次：中途用户改设置也不该让同一份研报前后换模型
-    model = research_model(session, settings)
-    effort = research_effort(session, settings)
+    model = resolved.model
 
     def _model_progress(chars: int, thinking: int) -> None:
         # 生成期间持续报进度：长研报要写十几分钟，静默会让页面误判成卡住，
@@ -318,7 +321,12 @@ def run_deep_research(
             tracker.note(f"模型正在推理，已生成 {thinking} 字思考")
 
     client = ArkResearchClient(
-        settings, event_sink=event_sink, on_token=_model_progress, model=model, effort=effort
+        settings,
+        event_sink=event_sink,
+        on_token=_model_progress,
+        model=model,
+        effort=resolved.effort,
+        llm=resolved,
     )
     # 把我此前沉淀的判断交给模型逐条复核：沉淀不被用上就只是一堆躺着的数据。
     prior = prior_claims(session, security)
@@ -383,7 +391,7 @@ def run_deep_research(
     session.commit()
     tracker.advance("verify", "逐条核对页码引用")
     verify_report_evidence(report, documents, event_sink=event_sink)
-    if settings.multi_role_enabled and llm_configured(settings):
+    if settings.multi_role_enabled and resolved.configured:
         tracker.advance("review", "技术派 / 基本面派 / 风控 并行出观点")
         try:
             report.role_review = client.multi_role_review(
@@ -505,11 +513,16 @@ def monitor_security(
     if filled:
         warnings.append(f"补下载 {filled} 份此前漏掉的重大公告正文")
     previous = latest_report(session, security.id)
-    model = research_model(session, settings)
-    effort = research_effort(session, settings)
+    resolved = resolve_llm(session, "research", settings)
+    model = resolved.model
     client = (
-        ArkResearchClient(settings, model=model, effort=effort)
-        if llm_configured(settings)
+        ArkResearchClient(
+            settings,
+            model=resolved.model,
+            effort=resolved.effort,
+            llm=resolved,
+        )
+        if resolved.configured
         else None
     )
     notifier = build_notifier(settings)
@@ -585,6 +598,7 @@ def monitor_security(
 
 def monitor_all(settings: Settings) -> str:
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="watchlist_monitor")
     session.add(run)
     session.commit()
@@ -612,12 +626,18 @@ def monitor_all(settings: Settings) -> str:
         session.close()
 
 
-def run_research_job(settings: Settings, security_id: int) -> None:
+def run_research_job(
+    settings: Settings, security_id: int, user_id: int | None = None
+) -> None:
     session = SessionLocal()
+    if user_id is not None:
+        bind_user_scope(session, user_id)
+    else:
+        bind_owner_scope(session)
     run = JobRun(job_name=f"deep_research:{security_id}")
     session.add(run)
     session.commit()
-    tracker = ResearchProgress(security_id)
+    tracker = ResearchProgress(security_id, user_id=user_id)
     tracker.start()
     try:
         analysis = run_deep_research(session, settings, security_id, progress=tracker)
@@ -644,6 +664,7 @@ def send_weekly_digest(settings: Settings) -> bool:
     if not notifier.configured:
         return False
     session = SessionLocal()
+    bind_owner_scope(session)
     try:
         since = datetime.now(UTC) - timedelta(days=7)
         alerts = list(

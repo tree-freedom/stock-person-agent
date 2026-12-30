@@ -842,19 +842,24 @@ def test_cancel_research_requires_permission_and_requests_cancel(session) -> Non
     blocked = assistant_tools.call(session, "cancel_research", {"security_id": 1})
     assert blocked["permission_required"] == "manage_research"
     assert session.get(ResearchStatus, row.id).status == "running"
-    assert session.get(ResearchCancel, 1) is None
+    assert (
+        session.scalar(select(ResearchCancel).where(ResearchCancel.security_id == 1)) is None
+    )
 
     assistant_permissions.grant(session, "manage_research")
     ok = assistant_tools.call(session, "cancel_research", {"security_id": 1})
     assert ok["ok"] is True
     assert ok["already_cancelling"] is False
     assert session.get(ResearchStatus, row.id).status == "cancelling"
-    assert session.get(ResearchCancel, 1) is not None
+    assert (
+        session.scalar(select(ResearchCancel).where(ResearchCancel.security_id == 1)) is not None
+    )
     again = assistant_tools.call(session, "cancel_research", {"security_id": 1})
     assert again["already_cancelling"] is True
 
     row.status = "success"
-    cancel = session.get(ResearchCancel, 1)
+    cancel = session.scalar(select(ResearchCancel).where(ResearchCancel.security_id == 1))
+    assert cancel is not None
     session.delete(cancel)
     session.commit()
     none = assistant_tools.call(session, "cancel_research", {"security_id": 1})

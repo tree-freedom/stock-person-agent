@@ -1,7 +1,7 @@
-"""A 股代码表的路由规则：新浪定成员，东财只允许补列。
+"""A 股代码表的路由规则：交易所名单定成员，新浪兜底，东财只允许补列。
 
 这几条测试锁的是东财限流的老问题：它会静默返回成交额前 2000 只，
-标的池少一半还显示"同步成功"。只要有人把东财改回主源，这里就会红。
+标的池少一半还显示"同步成功"。只要有人把东财改回成员源或兜底，这里就会红。
 """
 
 from __future__ import annotations
@@ -35,6 +35,16 @@ def _sina_frame(codes: list[tuple[str, str, float]]) -> pd.DataFrame:
     )
 
 
+def _exchange_frame(codes: list[tuple[str, str]]) -> pd.DataFrame:
+    """模拟 _exchange_a_frame() 的返回口径：已经归一化成 代码/名称 两列。"""
+    return pd.DataFrame(
+        {
+            "代码": [code for code, _ in codes],
+            "名称": [name for _, name in codes],
+        }
+    )
+
+
 def _eastmoney_frame(codes: list[str], **columns) -> pd.DataFrame:
     rows = len(codes)
     data = {"代码": codes}
@@ -51,6 +61,8 @@ def _fake_ak(
     hk: pd.DataFrame | None = None,
     hk_error: bool = False,
     hk_sina: pd.DataFrame | None = None,
+    hkex: pd.DataFrame | None = None,
+    hkex_error: bool = True,
 ) -> None:
     class FakeAk:
         def stock_zh_a_spot_em(self):
@@ -66,22 +78,24 @@ def _fake_ak(
         def stock_hk_spot_sina(self):
             return hk_sina
 
+    def fake_hkex() -> pd.DataFrame:
+        if hkex_error or hkex is None:
+            raise ConnectionError("港交所官方名单不可用")
+        return hkex
+
     monkeypatch.setattr(market, "_ak", lambda: FakeAk())
+    monkeypatch.setattr(market, "_hkex_hk_frame", fake_hkex)
 
 
 def test_truncated_eastmoney_cannot_decide_membership(monkeypatch):
-    """东财只剩 2000 只时必须整张丢掉，成员完全由新浪决定。"""
-    sina = _sina_frame(
-        [
-            ("sh600519", "贵州茅台", 1e9),
-            ("sz000001", "平安银行", 2e9),
-            ("bj920000", "安徽凤凰", 1e8),
-        ]
-    )
+    """东财只剩 2000 只时必须整张丢掉，成员完全由交易所名单决定。"""
     truncated = _eastmoney_frame(
         [f"{index:06d}" for index in range(2000)], **{"总市值": 1e10}
     )
-    monkeypatch.setattr(market, "_sina_spot", lambda: sina)
+    exchange = _exchange_frame(
+        [("600519", "贵州茅台"), ("000001", "平安银行"), ("920000", "安徽凤凰")]
+    )
+    monkeypatch.setattr(market, "_exchange_a_frame", lambda: exchange)
     _fake_ak(monkeypatch, em=truncated)
 
     frame = market.fetch_a_share_listing()
@@ -93,14 +107,7 @@ def test_truncated_eastmoney_cannot_decide_membership(monkeypatch):
 
 
 def test_complete_eastmoney_only_fills_columns(monkeypatch):
-    """东财完整时只做叠列：多出来的代码不许进来，新浪的行一行不许少。"""
-    sina = _sina_frame(
-        [
-            ("sh600519", "贵州茅台", 1e9),
-            ("sz000001", "平安银行", 2e9),
-            ("sz300750", "宁德时代", 3e9),
-        ]
-    )
+    """东财完整时只做叠列：多出来的代码不许进来，主源的行一行不许少。"""
     codes = [f"{index:06d}" for index in range(4500)]
     codes[:3] = ["600519", "000001", "300750"]
     complete = _eastmoney_frame(
@@ -113,7 +120,10 @@ def test_complete_eastmoney_only_fills_columns(monkeypatch):
             "60日涨跌幅": [-5.0] * 4500,
         },
     )
-    monkeypatch.setattr(market, "_sina_spot", lambda: sina)
+    exchange = _exchange_frame(
+        [("600519", "贵州茅台"), ("000001", "平安银行"), ("300750", "宁德时代")]
+    )
+    monkeypatch.setattr(market, "_exchange_a_frame", lambda: exchange)
     _fake_ak(monkeypatch, em=complete)
 
     frame = market.fetch_a_share_listing()
@@ -127,31 +137,133 @@ def test_complete_eastmoney_only_fills_columns(monkeypatch):
     assert frame.loc[frame["代码"] == "600519", "60日涨跌幅"].iloc[0] == -5.0
 
 
-def test_sina_failure_falls_back_to_complete_eastmoney(monkeypatch):
+def test_exchange_failure_falls_back_to_sina_backup(monkeypatch):
+    sina = _sina_frame(
+        [("sh600519", "贵州茅台", 1e9), ("sz000001", "平安银行", 2e9)]
+    )
+
+    def _boom() -> pd.DataFrame:
+        raise ConnectionError("交易所名单连接失败")
+
+    monkeypatch.setattr(market, "MIN_A_ROWS", 2)
+    monkeypatch.setattr(market, "_exchange_a_frame", _boom)
+    monkeypatch.setattr(market, "_sina_spot", lambda: sina)
+    _fake_ak(monkeypatch, em_error=True)
+
+    frame = market.fetch_a_share_listing()
+
+    assert set(frame["代码"]) == {"600519", "000001"}
+
+
+def test_sina_backup_rejects_truncated_table(monkeypatch):
+    """备源新浪返回非空残缺表也必须失败，不能据此把名单外的股票标退市。"""
+    sina = _sina_frame(
+        [("sh600519", "贵州茅台", 1e9), ("sz000001", "平安银行", 2e9)]
+    )
+
+    def _boom() -> pd.DataFrame:
+        raise ConnectionError("交易所名单连接失败")
+
+    monkeypatch.setattr(market, "_exchange_a_frame", _boom)
+    monkeypatch.setattr(market, "_sina_spot", lambda: sina)
+    _fake_ak(monkeypatch, em_error=True)
+
+    with pytest.raises(ValueError, match="新浪 A 股全表只有 2 行"):
+        market.fetch_a_share_listing()
+
+
+def test_eastmoney_complete_cannot_replace_exchange_or_sina(monkeypatch):
+    """东财只加速，不再兜底成员；主源和备源都挂时宁可直接失败。"""
     complete = _eastmoney_frame(
         [f"{index:06d}" for index in range(4500)], **{"名称": ["样例"] * 4500}
     )
 
-    def _boom() -> pd.DataFrame:
+    def _exchange_boom() -> pd.DataFrame:
+        raise ConnectionError("交易所名单连接失败")
+
+    def _sina_boom() -> pd.DataFrame:
         raise ConnectionError("新浪连接被重置")
 
-    monkeypatch.setattr(market, "_sina_spot", _boom)
+    monkeypatch.setattr(market, "_exchange_a_frame", _exchange_boom)
+    monkeypatch.setattr(market, "_sina_spot", _sina_boom)
     _fake_ak(monkeypatch, em=complete)
 
-    frame = market.fetch_a_share_listing()
+    with pytest.raises(ConnectionError, match="新浪"):
+        market.fetch_a_share_listing()
 
-    assert len(frame) == 4500
 
+def test_exchange_primary_survives_eastmoney_failure(monkeypatch):
+    """东财加速源挂了只影响估值列，成员照样由交易所名单产出。"""
+    exchange = _exchange_frame(
+        [("600519", "贵州茅台"), ("000001", "平安银行"), ("300750", "宁德时代")]
+    )
 
-def test_both_sources_down_raises(monkeypatch):
     def _boom() -> pd.DataFrame:
-        raise ConnectionError("新浪连接被重置")
+        raise ConnectionError("push2 行情服务器断开")
 
+    monkeypatch.setattr(market, "_exchange_a_frame", lambda: exchange)
     monkeypatch.setattr(market, "_sina_spot", _boom)
     _fake_ak(monkeypatch, em_error=True)
 
-    with pytest.raises(ConnectionError):
+    frame = market.fetch_a_share_listing()
+
+    assert len(frame) == 3
+    assert set(frame["代码"]) == {"600519", "000001", "300750"}
+    assert "总市值" not in frame.columns
+
+
+def test_both_sources_down_raises(monkeypatch):
+    def _exchange_boom() -> pd.DataFrame:
+        raise ConnectionError("交易所名单连接失败")
+
+    def _sina_boom() -> pd.DataFrame:
+        raise ConnectionError("新浪连接被重置")
+
+    monkeypatch.setattr(market, "_exchange_a_frame", _exchange_boom)
+    monkeypatch.setattr(market, "_sina_spot", _sina_boom)
+    _fake_ak(monkeypatch, em_error=True)
+
+    with pytest.raises(ConnectionError, match="新浪"):
         market.fetch_a_share_listing()
+
+
+def test_exchange_listing_reads_official_interface_and_rejects_short_table(monkeypatch):
+    """交易所名单接口的列名归一化、akshare 缓存清理与行数下限。"""
+    cleared = {"count": 0}
+
+    def full_listing() -> pd.DataFrame:
+        codes = [f"{600000 + index:06d}" for index in range(4000)] + [1]
+        names = [f"股票{index}" for index in range(4000)] + ["平安银行"]
+        return pd.DataFrame({"code": codes, "name": names})
+
+    def clear() -> None:
+        cleared["count"] += 1
+
+    full_listing.cache_clear = clear  # type: ignore[attr-defined]
+
+    class FakeAk:
+        stock_info_a_code_name = staticmethod(full_listing)
+
+    monkeypatch.setattr(market, "_ak", lambda: FakeAk())
+
+    frame = market._exchange_a_frame()
+
+    assert len(frame) == 4001
+    assert list(frame.columns) == ["代码", "名称"]
+    assert frame.iloc[-1]["代码"] == "000001"
+    assert cleared["count"] == 1
+
+    short_listing = lambda: pd.DataFrame(  # noqa: E731 - 局部假接口
+        {"code": ["600519", "000001"], "name": ["贵州茅台", "平安银行"]}
+    )
+    short_listing.cache_clear = clear  # type: ignore[attr-defined]
+
+    class ShortAk:
+        stock_info_a_code_name = staticmethod(short_listing)
+
+    monkeypatch.setattr(market, "_ak", lambda: ShortAk())
+    with pytest.raises(ValueError, match="只有 2 行"):
+        market._exchange_a_frame()
 
 
 def test_universe_takes_top_by_amount_and_skips_beijing(monkeypatch):
@@ -163,6 +275,16 @@ def test_universe_takes_top_by_amount_and_skips_beijing(monkeypatch):
             ("bj920000", "安徽凤凰", 9.9e9),
         ]
     )
+    exchange = _exchange_frame(
+        [
+            ("600519", "贵州茅台"),
+            ("000001", "平安银行"),
+            ("300750", "宁德时代"),
+            ("920000", "安徽凤凰"),
+        ]
+    )
+    monkeypatch.setattr(market, "MIN_A_ROWS", 1)
+    monkeypatch.setattr(market, "_exchange_a_frame", lambda: exchange)
     monkeypatch.setattr(market, "_sina_spot", lambda: sina)
     _fake_ak(monkeypatch, em_error=True)
     monkeypatch.setattr(market, "_fill_valuation", lambda frame, market_kind="A": frame)
@@ -197,6 +319,7 @@ def test_hk_truncated_table_falls_back_to_sina_with_real_names(monkeypatch):
     truncated = _eastmoney_frame(
         [f"{index:05d}" for index in range(2000)], **{"名称": ["x"] * 2000}
     )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
     _fake_ak(monkeypatch, hk=truncated, hk_sina=sina)
 
     frame = market.fetch_hk_listing()
@@ -218,12 +341,239 @@ def test_hk_complete_eastmoney_overlays_pb(monkeypatch):
     complete = _eastmoney_frame(
         codes, **{"市净率": pb, "总市值": [1e12] * 2400}
     )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
     _fake_ak(monkeypatch, hk=complete, hk_sina=sina)
 
     frame = market.fetch_hk_listing()
 
     assert list(frame["代码"]) == ["00001", "00700"]
     assert frame.loc[frame["代码"] == "00700", "市净率"].iloc[0] == 4.2
+
+
+def test_hk_sina_short_table_is_rejected_and_falls_back_to_hkex(monkeypatch):
+    """新浪只回个位数行时判为残缺，成员退回港交所官方名单，不能据此标记退市。"""
+    sina = pd.DataFrame({"代码": ["00001", "00700"], "中文名称": ["长和", "腾讯控股"]})
+    official = pd.DataFrame(
+        {
+            "代码": ["00001", "00700", "06288"],
+            "名称": ["CKH HOLDINGS", "TENCENT", "FAST RETAIL-DRS"],
+        }
+    )
+    _fake_ak(monkeypatch, hk_sina=sina, hkex=official, hkex_error=False)
+
+    frame = market.fetch_hk_listing()
+
+    assert set(frame["代码"]) == {"00001", "00700", "06288"}
+    assert set(frame["名称"]) == {"CKH HOLDINGS", "TENCENT", "FAST RETAIL-DRS"}
+
+
+def test_hk_sina_bad_json_falls_back_to_hkex_official(monkeypatch):
+    """新浪港股偶发坏 JSON 时，用港交所官方名单兜底成员；东财失败不影响。"""
+    official = pd.DataFrame(
+        {"代码": ["00005", "00700"], "名称": ["HSBC HOLDINGS", "TENCENT"]}
+    )
+
+    def _bad_json() -> pd.DataFrame:
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(market, "_sina_hk_spot", _bad_json)
+    _fake_ak(monkeypatch, hk_error=True, hkex=official, hkex_error=False)
+
+    frame = market.fetch_hk_listing()
+
+    assert set(frame["代码"]) == {"00005", "00700"}
+    assert set(frame["名称"]) == {"HSBC HOLDINGS", "TENCENT"}
+
+
+def test_hk_both_member_sources_down_cannot_use_eastmoney(monkeypatch):
+    """东财完整也不能兜底港股成员：新浪和港交所名单都挂时必须失败。"""
+    complete = _eastmoney_frame(
+        [f"{index:05d}" for index in range(2400)], **{"市净率": [1.0] * 2400}
+    )
+
+    def _sina_boom() -> pd.DataFrame:
+        raise ConnectionError("新浪港股坏 JSON")
+
+    monkeypatch.setattr(market, "_sina_hk_spot", _sina_boom)
+    _fake_ak(monkeypatch, hk=complete, hkex_error=True)
+
+    with pytest.raises(ConnectionError, match="新浪港股坏 JSON"):
+        market.fetch_hk_listing()
+
+
+def test_hk_eastmoney_failure_keeps_sina_members(monkeypatch):
+    """东财港股加速源挂掉只影响估值列，新浪成员与中文名保持完整。"""
+    sina = pd.DataFrame(
+        {
+            "代码": ["00001", "00700"],
+            "中文名称": ["长和", "腾讯控股"],
+            "最新价": [66.4, 380.0],
+        }
+    )
+    official = pd.DataFrame(
+        {"代码": ["00001", "00700"], "名称": ["CKH HOLDINGS", "TENCENT"]}
+    )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
+    _fake_ak(monkeypatch, hk_error=True, hk_sina=sina, hkex=official, hkex_error=False)
+
+    frame = market.fetch_hk_listing()
+
+    assert set(frame["代码"]) == {"00001", "00700"}
+    assert set(frame["名称"]) == {"长和", "腾讯控股"}
+    assert "市净率" not in frame.columns
+
+
+def test_hk_crosscheck_rejects_shrunken_sina_table(monkeypatch):
+    """新浪行数过下限但相对官方名单覆盖不足 95% 时，仍判残缺并退回官方名单。"""
+    official = pd.DataFrame(
+        {
+            "代码": [f"{index:05d}" for index in range(1, 21)],
+            "名称": [f"STOCK {index}" for index in range(1, 21)],
+        }
+    )
+    # 只有 16/20 = 80% 覆盖官方名单，另外 4 只是旧代码；行数足够也要判残缺
+    sina = pd.DataFrame(
+        {
+            "代码": [f"{index:05d}" for index in range(1, 17)]
+            + [f"{index:05d}" for index in range(30, 34)],
+            "中文名称": [f"股票{index}" for index in range(1, 21)],
+        }
+    )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
+    _fake_ak(monkeypatch, hk_error=True, hk_sina=sina, hkex=official, hkex_error=False)
+
+    frame = market.fetch_hk_listing()
+
+    assert set(frame["代码"]) == set(official["代码"])
+
+
+def test_hk_crosscheck_allows_small_diff_and_keeps_sina_members(monkeypatch):
+    """覆盖达标时保留新浪成员（不把官方名单多出的代码硬塞进来），中文名不变。"""
+    official = pd.DataFrame(
+        {
+            "代码": [f"{index:05d}" for index in range(1, 101)],
+            "名称": [f"STOCK {index}" for index in range(1, 101)],
+        }
+    )
+    # 新浪覆盖 96/100 = 96%：正常差异（实测差 10 只 / 2817）允许通过
+    sina_codes = [f"{index:05d}" for index in range(1, 97)] + ["09999"]
+    sina = pd.DataFrame(
+        {
+            "代码": sina_codes,
+            "中文名称": [f"股票{index}" for index in range(1, len(sina_codes) + 1)],
+        }
+    )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
+    _fake_ak(monkeypatch, hk_error=True, hk_sina=sina, hkex=official, hkex_error=False)
+
+    frame = market.fetch_hk_listing()
+
+    assert set(frame["代码"]) == set(sina_codes)
+    assert frame.loc[frame["代码"] == "00001", "名称"].iloc[0] == "股票1"
+    assert "09999" in set(frame["代码"])
+
+
+def test_hk_sina_frame_drops_rmb_counter_before_row_check(monkeypatch):
+    """新浪港股主源里的人民币柜台（8xxxx）与港元柜台重复，先剔除再校验行数。"""
+    sina = pd.DataFrame(
+        {
+            "代码": ["00001", "80700", "00700"],
+            "中文名称": ["长和", "腾讯控股-R", "腾讯控股"],
+            "最新价": [66.4, 349.5, 349.4],
+        }
+    )
+    monkeypatch.setattr(market, "MIN_HK_SINA_ROWS", 2)
+    _fake_ak(monkeypatch, hk_sina=sina)
+
+    frame = market._sina_hk_frame()
+
+    assert list(frame["代码"]) == ["00001", "00700"]
+    assert list(frame["名称"]) == ["长和", "腾讯控股"]
+
+
+def test_hkex_official_list_drops_rmb_counter_before_row_check():
+    """港交所官方备源同样剔除 8xxxx，且剔除后不满下限仍要判失败。"""
+    rows = [
+        {"Stock Code": index, "Name of Securities": f"STOCK {index}", "Category": "Equity"}
+        for index in range(1, 2401)
+    ]
+    rows.append({"Stock Code": 80700, "Name of Securities": "TENCENT-R", "Category": "Equity"})
+    parsed = market._hkex_frame_from_raw(pd.DataFrame(rows))
+    assert len(parsed) == 2400
+    assert "80700" not in set(parsed["代码"])
+
+    short = rows[:2390] + rows[2400:]
+    with pytest.raises(ValueError, match="只有 2390 只"):
+        market._hkex_frame_from_raw(pd.DataFrame(short))
+
+
+def test_hkex_official_list_parses_equity_only_and_rejects_short():
+    """港交所名单只取 Equity、代码补 5 位、名称取英文；行数不足必须失败。"""
+    rows = [
+        {"Stock Code": index, "Name of Securities": f"STOCK {index}", "Category": "Equity"}
+        for index in range(1, 2401)
+    ]
+    rows.append(
+        {
+            "Stock Code": 8500,
+            "Name of Securities": "CALLABLE BULL",
+            "Category": "Callable Bull/Bear Contracts",
+        }
+    )
+    parsed = market._hkex_frame_from_raw(pd.DataFrame(rows))
+    assert len(parsed) == 2400
+    assert list(parsed.columns) == ["代码", "名称"]
+    assert parsed.iloc[0]["代码"] == "00001"
+    assert "CALLABLE BULL" not in set(parsed["名称"])
+
+    short = pd.DataFrame(
+        {
+            "Stock Code": [5, 700],
+            "Name of Securities": ["HSBC HOLDINGS", "TENCENT"],
+            "Category": ["Equity", "Equity"],
+        }
+    )
+    with pytest.raises(ValueError, match="只有 2 只"):
+        market._hkex_frame_from_raw(short)
+
+
+def test_hkex_download_reads_workbook_header_and_normalizes(monkeypatch):
+    """下载走港交所官方 xlsx，解析按第 3 行表头；解析异常转成明确的源失败。"""
+    raw = pd.DataFrame(
+        {
+            "Stock Code": [5.0, 700.0, 6288.0],
+            "Name of Securities": ["HSBC HOLDINGS", "TENCENT", "FAST RETAIL-DRS"],
+            "Category": ["Equity", "Equity", "Equity"],
+        }
+    )
+    calls: dict[str, object] = {}
+
+    class FakeResponse:
+        content = b"fake-xlsx"
+
+        def raise_for_status(self) -> None:
+            calls["raised"] = True
+
+    def fake_get(url: str, **kwargs):
+        calls["url"] = url
+        calls["kwargs"] = kwargs
+        return FakeResponse()
+
+    def fake_read_excel(source, **kwargs):
+        calls["read_excel"] = kwargs
+        return raw
+
+    monkeypatch.setattr(market, "MIN_HK_ROWS", 2)
+    monkeypatch.setattr(market.requests, "get", fake_get)
+    monkeypatch.setattr(market.pd, "read_excel", fake_read_excel)
+
+    frame = market._hkex_hk_frame()
+
+    assert list(frame["代码"]) == ["00005", "00700", "06288"]
+    assert frame["名称"].tolist() == ["HSBC HOLDINGS", "TENCENT", "FAST RETAIL-DRS"]
+    assert calls["url"] == market.HKEX_LIST_URL
+    assert calls["read_excel"] == {"header": 2}
+    assert calls["raised"] is True
 
 
 def test_etf_listing_rejects_truncated_table(monkeypatch: pytest.MonkeyPatch) -> None:

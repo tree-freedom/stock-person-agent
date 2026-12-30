@@ -168,7 +168,9 @@ def test_mark_interrupted_clears_cancelling_rows(db):
         state = progress_module.read_status(session, 1)
         assert state["status"] == "interrupted"
         assert state["running"] is False
-        assert session.get(ResearchCancel, 1) is None
+        assert (
+            session.scalar(select(ResearchCancel).where(ResearchCancel.security_id == 1)) is None
+        )
 
 
 def test_write_failure_never_raises(monkeypatch):
@@ -281,7 +283,9 @@ def test_new_run_clears_previous_cancel_request(db):
     progress_module.ResearchProgress(1).start()
 
     with db() as session:
-        assert session.get(ResearchCancel, 1) is None
+        assert (
+            session.scalar(select(ResearchCancel).where(ResearchCancel.security_id == 1)) is None
+        )
         assert progress_module.read_status(session, 1)["status"] == "running"
 
 

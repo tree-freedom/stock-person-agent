@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,11 +13,13 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
     create_engine,
     event,
     inspect,
+    select,
     text,
 )
 from sqlalchemy.engine import Engine
@@ -24,10 +27,13 @@ from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
     Session,
+    declared_attr,
     mapped_column,
     relationship,
     sessionmaker,
+    with_loader_criteria,
 )
+from sqlalchemy.sql import visitors
 
 from stock_agent.config import get_settings
 
@@ -38,6 +44,22 @@ def utcnow() -> datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+class MissingUserScope(RuntimeError):
+    """没有用户作用域就访问个人表：直接报错，不能退化成看全表。"""
+
+
+class CrossUserWrite(RuntimeError):
+    """试图把个人数据写到别的账号名下。"""
+
+
+class UserOwned:
+    """用户私有表混入：每张个人表都带 user_id，由统一作用域会话自动过滤与填充。"""
+
+    @declared_attr
+    def user_id(cls) -> Mapped[int]:
+        return mapped_column(ForeignKey("auth_users.id"), nullable=False, index=True)
 
 
 class Security(Base):
@@ -79,11 +101,14 @@ class SecurityUniverse(Base):
     )
 
 
-class Watchlist(Base):
+class Watchlist(UserOwned, Base):
     __tablename__ = "watchlist"
+    __table_args__ = (
+        UniqueConstraint("user_id", "security_id", name="uq_watchlist_user_security"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), unique=True)
+    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"))
     thesis_note: Mapped[str] = mapped_column(Text, default="")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -110,7 +135,7 @@ class Document(Base):
     security: Mapped[Security] = relationship(back_populates="documents")
 
 
-class Analysis(Base):
+class Analysis(UserOwned, Base):
     __tablename__ = "analyses"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -126,13 +151,16 @@ class Analysis(Base):
     security: Mapped[Security] = relationship(back_populates="analyses")
 
 
-class Alert(Base):
+class Alert(UserOwned, Base):
     __tablename__ = "alerts"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fingerprint", name="uq_alert_user_fingerprint"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), index=True)
     document_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id"))
-    fingerprint: Mapped[str] = mapped_column(String(64), unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(64))
     level: Mapped[str] = mapped_column(String(16), index=True)
     title: Mapped[str] = mapped_column(String(500))
     body: Mapped[str] = mapped_column(Text)
@@ -140,7 +168,7 @@ class Alert(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class AlertAck(Base):
+class AlertAck(UserOwned, Base):
     """告警"已处理"标记：有行就代表用户看过了。
 
     为什么不给 alerts 加一个布尔列：已有库是 create_all 建出来的，没有迁移框架，
@@ -160,7 +188,7 @@ class AlertAck(Base):
 CHECKPOINT_ALERT_PREFIX = "checkpoint:"
 
 
-class PriceTrigger(Base):
+class PriceTrigger(UserOwned, Base):
     __tablename__ = "price_triggers"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -180,9 +208,13 @@ class PriceTrigger(Base):
     security: Mapped[Security] = relationship()
 
 
-class TriggerEvent(Base):
+class TriggerEvent(UserOwned, Base):
     __tablename__ = "trigger_events"
-    __table_args__ = (UniqueConstraint("trigger_id", "fingerprint", name="uq_trigger_event"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "trigger_id", "fingerprint", name="uq_trigger_event"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trigger_id: Mapped[int] = mapped_column(ForeignKey("price_triggers.id"), index=True)
@@ -200,7 +232,7 @@ class TriggerEvent(Base):
     security: Mapped[Security] = relationship()
 
 
-class TriggerEventAck(Base):
+class TriggerEventAck(UserOwned, Base):
     """到价事件"已处理"标记：有行就代表用户看过了。
 
     跟 AlertAck 同一个做法：老表不加列（没有迁移框架），新开一张小表由
@@ -215,7 +247,7 @@ class TriggerEventAck(Base):
     handled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class Checkpoint(Base):
+class Checkpoint(UserOwned, Base):
     """一条待验证的判断，是研报和监控之间的桥。
 
     研报里写了"什么信号证明我错了"，但那些话原本只是文本，写完就躺在库里。
@@ -225,7 +257,9 @@ class Checkpoint(Base):
 
     __tablename__ = "checkpoints"
     __table_args__ = (
-        UniqueConstraint("analysis_id", "kind", "text", name="uq_checkpoint_source"),
+        UniqueConstraint(
+            "user_id", "analysis_id", "kind", "text", name="uq_checkpoint_source"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -252,7 +286,7 @@ class Checkpoint(Base):
     )
 
 
-class CheckpointJudgment(Base):
+class CheckpointJudgment(UserOwned, Base):
     """一条判断项的一次 AI 核对记录：针对哪批材料、判了什么。
 
     为什么单独一张表：已有库是 create_all 建的、没有迁移框架，给 checkpoints
@@ -263,7 +297,10 @@ class CheckpointJudgment(Base):
 
     __tablename__ = "checkpoint_judgments"
     __table_args__ = (
-        UniqueConstraint("checkpoint_id", "evidence_key", name="uq_checkpoint_judgment"),
+        UniqueConstraint(
+            "user_id", "checkpoint_id", "evidence_key",
+            name="uq_checkpoint_judgment",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -308,7 +345,7 @@ class JobRun(Base):
     detail: Mapped[str] = mapped_column(Text, default="")
 
 
-class ActivityFeedback(Base):
+class ActivityFeedback(UserOwned, Base):
     """智能体活动页的表态：这一轮活动是否符合预期。
 
     一条活动（job_runs.id）至多一条反馈，重复提交覆盖、不删行；
@@ -316,9 +353,12 @@ class ActivityFeedback(Base):
     """
 
     __tablename__ = "activity_feedback"
+    __table_args__ = (
+        UniqueConstraint("user_id", "run_id", name="uq_activity_feedback_user_run"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    run_id: Mapped[int] = mapped_column(ForeignKey("job_runs.id"), unique=True, index=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("job_runs.id"), index=True)
     verdict: Mapped[str] = mapped_column(String(8), default="fit")
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -327,7 +367,7 @@ class ActivityFeedback(Base):
     )
 
 
-class AgentTask(Base):
+class AgentTask(UserOwned, Base):
     """智能体给自己安排的一件事（任务账本）。
 
     常驻内核每次醒来可以往这里排任务（deep_research / industry_scan），
@@ -358,7 +398,7 @@ class AgentTask(Base):
     )
 
 
-class AgentTaskTrigger(Base):
+class AgentTaskTrigger(UserOwned, Base):
     """确定性触发路由台账：一条事件一行，fingerprint 唯一防重。
 
     事件命中规则后由 task_router 直接建任务；这里记下事件身份（指纹）、
@@ -366,11 +406,16 @@ class AgentTaskTrigger(Base):
     """
 
     __tablename__ = "agent_task_triggers"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "fingerprint", name="uq_agent_task_trigger_user_fingerprint"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     rule: Mapped[str] = mapped_column(String(32), index=True)
     event_ref: Mapped[str] = mapped_column(String(64), default="")
-    fingerprint: Mapped[str] = mapped_column(String(128), unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(128))
     target: Mapped[str] = mapped_column(String(64), default="")
     outcome: Mapped[str] = mapped_column(String(16), index=True, default="created")
     task_id: Mapped[int | None] = mapped_column(Integer)
@@ -378,7 +423,7 @@ class AgentTaskTrigger(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class ResearchStatus(Base):
+class ResearchStatus(UserOwned, Base):
     """单只股票的当前研究进度，一只一行，新一轮直接覆盖。
 
     为什么不写进 job_runs.detail：那张表的 detail 是"最终结果/失败原因"，
@@ -389,9 +434,12 @@ class ResearchStatus(Base):
     """
 
     __tablename__ = "research_status"
+    __table_args__ = (
+        UniqueConstraint("user_id", "security_id", name="uq_research_status_user_security"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), unique=True, index=True)
+    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), default="running")
     step: Mapped[int] = mapped_column(Integer, default=0)
     total: Mapped[int] = mapped_column(Integer, default=1)
@@ -401,7 +449,7 @@ class ResearchStatus(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class ResearchCancel(Base):
+class ResearchCancel(UserOwned, Base):
     """研究停止请求：有行就代表用户点了暂停。
 
     为什么不给 research_status 加一个布尔列：已有库是 create_all 建出来的，
@@ -411,6 +459,9 @@ class ResearchCancel(Base):
 
     __tablename__ = "research_cancel"
 
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id"), primary_key=True, index=True
+    )
     security_id: Mapped[int] = mapped_column(
         ForeignKey("securities.id"), primary_key=True
     )
@@ -433,7 +484,7 @@ class AppSetting(Base):
     )
 
 
-class MemoryDocument(Base):
+class MemoryDocument(UserOwned, Base):
     """设置页「记忆」：一份可点击编辑的文档，只留一行（id=1）。
 
     没有迁移框架：新表由 create_all 自动建。用户没保存过时读取按现有记忆
@@ -441,6 +492,9 @@ class MemoryDocument(Base):
     """
 
     __tablename__ = "memory_documents"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_memory_document_user"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     content: Mapped[str] = mapped_column(Text, default="")
@@ -449,7 +503,7 @@ class MemoryDocument(Base):
     )
 
 
-class MemoryRevision(Base):
+class MemoryRevision(UserOwned, Base):
     """记忆文档的历史版本：每次自动整理 / 手动编辑 / 助理记入 / 恢复都留一份。
 
     只增不删（手动连续输入在窗口内合并成一条），回滚只是复制旧内容成新版本，
@@ -469,7 +523,7 @@ class MemoryRevision(Base):
     )
 
 
-class AgentPlan(Base):
+class AgentPlan(UserOwned, Base):
     """智能体按记忆维护的当前计划：每只重点标的至多一条生效计划。
 
     计划是观察 / 研究 / 待确认的下一步，不是订单；模型整批重写，旧计划不删，
@@ -494,7 +548,7 @@ class AgentPlan(Base):
     )
 
 
-class AgentBlocker(Base):
+class AgentBlocker(UserOwned, Base):
     """计划推进的阻碍：授权 / 操作意见 / 待补充，出现在今天页待办里。
 
     source=system 的授权与数据检查由系统确定性生成，指纹固定；
@@ -502,6 +556,9 @@ class AgentBlocker(Base):
     """
 
     __tablename__ = "agent_blockers"
+    __table_args__ = (
+        UniqueConstraint("user_id", "fingerprint", name="uq_blocker_user_fingerprint"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     plan_id: Mapped[int | None] = mapped_column(
@@ -515,7 +572,7 @@ class AgentBlocker(Base):
     title: Mapped[str] = mapped_column(String(300), default="")
     detail: Mapped[str] = mapped_column(Text, default="")
     action_hint: Mapped[str] = mapped_column(String(300), default="")
-    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), index=True)
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
@@ -526,12 +583,14 @@ class AgentBlocker(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class TodayItem(Base):
+class TodayItem(UserOwned, Base):
     """今日推荐信息流的一条：模型从候选池里挑出来并写「为什么推给你」。"""
 
     __tablename__ = "today_items"
     __table_args__ = (
-        UniqueConstraint("date", "fingerprint", name="uq_today_item_date_fp"),
+        UniqueConstraint(
+            "user_id", "date", "fingerprint", name="uq_today_item_date_fp"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -557,7 +616,7 @@ class TodayItem(Base):
     handled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class TodoFeedback(Base):
+class TodoFeedback(UserOwned, Base):
     """待办页面里的每次表态：知道了 / 不用了，带可选原因和一句原话。
 
     为什么单独一张表：today_items.status 只是当前状态（重新生成、次日都会变），
@@ -630,7 +689,152 @@ class HKFundamental(Base):
     )
 
 
-class ScreenPreset(Base):
+class HKSecurityMeta(Base):
+    """港股代码的证券资料与公司资料（烟蒂股底座 B1）。
+
+    与 hk_fundamentals 分开：那张表是筛选面板的指标缓存，这张表是策略归组/
+    风险标记用的静态资料（类型、板块、上市日期、港股通、行业、审计师、主营、
+    分组）。行业同时对齐 security_industries（market=HK，东财一级）。
+    shares_issued 只是「当前快照」，东财历史指标的股本列是重复当前值，禁止拿来做
+    历史摊薄计算。sector_group: financial / property_dev / construction /
+    property_mgmt / other；sector_group_source: rule / manual。
+    """
+
+    __tablename__ = "hk_security_meta"
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), default="")
+    security_type: Mapped[str] = mapped_column(String(32), default="")
+    # 东财 BOARD 原值「创业板」统一成 GEM，其余保留原值
+    board: Mapped[str] = mapped_column(String(16), default="")
+    listing_date: Mapped[str] = mapped_column(String(10), default="")
+    connect: Mapped[bool] = mapped_column(Boolean, default=False)
+    industry_l1: Mapped[str] = mapped_column(String(64), default="")
+    auditor: Mapped[str] = mapped_column(String(160), default="")
+    main_business: Mapped[str] = mapped_column(Text, default="")
+    fiscal_year_end: Mapped[str] = mapped_column(String(16), default="")
+    sector_group: Mapped[str] = mapped_column(String(24), default="other")
+    sector_group_source: Mapped[str] = mapped_column(String(16), default="rule")
+    shares_issued: Mapped[float | None] = mapped_column(Float)
+    shares_asof: Mapped[str] = mapped_column(String(10), default="")
+    data_flags: Mapped[list] = mapped_column(JSON, default=list)
+    source: Mapped[str] = mapped_column(String(32), default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class HKBalanceSnapshot(Base):
+    """港股资产负债表快照（只存最新一期 + 最近年报）。
+
+    东财港股报表的金额：人民币报表保留 CNY，其他币种已折算为港元（见 B1c 核对）。
+    这里只有 CNY 报表按 fx_rate（HKD per CNY）换算，其余乘 1.0，统一以港元列示，
+    amount_currency 恒为 HKD。payload 保留原始科目金额（原币种）以便重算与对账。
+
+    派生口径与研究文档第 4 节一致：
+    - NCAV = 流动资产(004002999) − 总负债(004025999)
+    - 广义流动资产 = 现金等价物 + 短期存款 + 短期投资 + 流动公允价值金融资产
+      + 流动交易性金融资产 + 其他流动金融资产（不含受限现金）
+    - 狭义净现金 = 现金等价物 − 债务类合计；广义净现金 = 广义流动资产 − 债务类合计
+    - adj_ncav = 广义流动资产 + 0.7 × (应收 + 0.5 × 合同资产)
+      + 0.5 × 存货 + 0.3 × 发展中物业 − 总负债
+    """
+
+    __tablename__ = "hk_balance_snapshots"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    report_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    report_type: Mapped[str] = mapped_column(String(32), default="")
+    statement_currency: Mapped[str] = mapped_column(String(8), default="")
+    # exact / prior / fallback / none
+    currency_source: Mapped[str] = mapped_column(String(12), default="")
+    fx_rate: Mapped[float | None] = mapped_column(Float)
+    fx_date: Mapped[str] = mapped_column(String(10), default="")
+    amount_currency: Mapped[str] = mapped_column(String(8), default="HKD")
+
+    total_assets: Mapped[float | None] = mapped_column(Float)
+    total_liabilities: Mapped[float | None] = mapped_column(Float)
+    current_assets: Mapped[float | None] = mapped_column(Float)
+    current_liabilities: Mapped[float | None] = mapped_column(Float)
+    cash_eq: Mapped[float | None] = mapped_column(Float)
+    st_deposits: Mapped[float | None] = mapped_column(Float)
+    restricted_cash: Mapped[float | None] = mapped_column(Float)
+    st_investments: Mapped[float | None] = mapped_column(Float)
+    fv_fin_current: Mapped[float | None] = mapped_column(Float)
+    trading_fin_current: Mapped[float | None] = mapped_column(Float)
+    other_fin_current: Mapped[float | None] = mapped_column(Float)
+    inventory: Mapped[float | None] = mapped_column(Float)
+    dev_properties: Mapped[float | None] = mapped_column(Float)
+    receivables: Mapped[float | None] = mapped_column(Float)
+    prepayments: Mapped[float | None] = mapped_column(Float)
+    related_party_receivables: Mapped[float | None] = mapped_column(Float)
+    contract_assets: Mapped[float | None] = mapped_column(Float)
+    equity: Mapped[float | None] = mapped_column(Float)
+    minority_interest: Mapped[float | None] = mapped_column(Float)
+    total_debt_like: Mapped[float | None] = mapped_column(Float)
+    has_deposits: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    ncav: Mapped[float | None] = mapped_column(Float)
+    net_cash_strict: Mapped[float | None] = mapped_column(Float)
+    broad_liquid: Mapped[float] = mapped_column(Float, default=0.0)
+    net_cash_broad: Mapped[float | None] = mapped_column(Float)
+    adj_ncav: Mapped[float | None] = mapped_column(Float)
+    cash_to_ca: Mapped[float | None] = mapped_column(Float)
+    broad_liquid_to_ca: Mapped[float | None] = mapped_column(Float)
+    receivables_to_ca: Mapped[float | None] = mapped_column(Float)
+    inventory_property_to_ca: Mapped[float | None] = mapped_column(Float)
+    related_party_to_ca: Mapped[float | None] = mapped_column(Float)
+
+    payload: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class HKMarketSnapshot(Base):
+    """港股每日行情 + 市值 + 流动性 + 自算 PB 快照（烟蒂股底座 B1）。
+
+    主键 (code, trade_date)，保留最近 60 个交易日。市值统一用东财主要指标的
+    TOTAL_MARKET_CAP（market_cap_f10），并用 价格×已发行股本 做校验：
+    cap_ratio 在 0.9–1.1 为 ok，否则 fail，缺价/股本/市值为 missing。
+    pb_self = market_cap_f10 / equity（equity<=0 或缺失留空）；pb_f10 是东财
+    PB_TTM（非人民币报表会低估，只留作对照）。mc_to_ncav 只在两者都 > 0 时算。
+
+    adt20 是 20 日均成交额：本地快照满 20 个交易日就用本地 amount 均值；
+    不满（冷启动）则单独用腾讯前复权日线 close×volume 算，不混算；
+    两边都没有就留空。
+    """
+
+    __tablename__ = "hk_market_snapshots"
+    __table_args__ = ({"sqlite_with_rowid": False},)
+
+    code: Mapped[str] = mapped_column(String(10), primary_key=True)
+    trade_date: Mapped[str] = mapped_column(String(10), primary_key=True)
+    price: Mapped[float | None] = mapped_column(Float)
+    volume: Mapped[float | None] = mapped_column(Float)
+    amount: Mapped[float | None] = mapped_column(Float)
+    market_cap_f10: Mapped[float | None] = mapped_column(Float)
+    issued_shares: Mapped[float | None] = mapped_column(Float)
+    cap_ratio: Mapped[float | None] = mapped_column(Float)
+    market_cap_check: Mapped[str] = mapped_column(String(12), default="")
+    pb_self: Mapped[float | None] = mapped_column(Float)
+    pb_f10: Mapped[float | None] = mapped_column(Float)
+    mc_to_ncav: Mapped[float | None] = mapped_column(Float)
+    adt20: Mapped[float | None] = mapped_column(Float)
+    adt20_days: Mapped[int] = mapped_column(Integer, default=0)
+    adt20_as_of: Mapped[str] = mapped_column(String(10), default="")
+    adt20_source: Mapped[str] = mapped_column(String(12), default="")
+    report_date_used: Mapped[str] = mapped_column(String(10), default="")
+    stale_days: Mapped[int | None] = mapped_column(Integer)
+    is_fresh: Mapped[bool | None] = mapped_column(Boolean)
+    quality_flags: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ScreenPreset(UserOwned, Base):
     """保存下来的一套筛选条件：条件、全部满足/任一满足、排序字段和升降序。
 
     单独一张表：已有库是 create_all 建出来的，新表会自动补上，不用手写迁移。
@@ -770,7 +974,7 @@ class SecurityIndustry(Base):
     )
 
 
-class IndustryPlan(Base):
+class IndustryPlan(UserOwned, Base):
     """一条赛道计划：这个赛道的判断、关注点、状态和复盘结论。
 
     赛道 = 一个行业分类（A 股申万一级/二级，港股东财一级）。判断写在这里，
@@ -784,7 +988,9 @@ class IndustryPlan(Base):
 
     __tablename__ = "industry_plans"
     __table_args__ = (
-        UniqueConstraint("market", "level1", "level2", name="uq_industry_plan"),
+        UniqueConstraint(
+            "user_id", "market", "level1", "level2", name="uq_industry_plan"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -801,7 +1007,7 @@ class IndustryPlan(Base):
     )
 
 
-class Claim(Base):
+class Claim(UserOwned, Base):
     """一条我的判断：可证伪的主张 + 支撑理由 + 失效条件 + 时间窗。
 
     研报是一次性产物，判断是长期资产。判断有自己的身份（范围+类型+位置），
@@ -813,7 +1019,10 @@ class Claim(Base):
 
     __tablename__ = "claims"
     __table_args__ = (
-        UniqueConstraint("scope_type", "scope_key", "kind", "slot", name="uq_claim_identity"),
+        UniqueConstraint(
+            "user_id", "scope_type", "scope_key", "kind", "slot",
+            name="uq_claim_identity",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -845,7 +1054,7 @@ class Claim(Base):
     )
 
 
-class Criterion(Base):
+class Criterion(UserOwned, Base):
     """我的口径里的一条标签：一句人话 + 背后挂的指标和阈值。
 
     标签按维度组织（安全边际 / 兜底回报 / 现金流 / 估值回归），
@@ -853,7 +1062,9 @@ class Criterion(Base):
     """
 
     __tablename__ = "criteria"
-    __table_args__ = (UniqueConstraint("tag_key", name="uq_criterion_tag_key"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "tag_key", name="uq_criterion_tag_key"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     tag_key: Mapped[str] = mapped_column(String(40))
@@ -869,7 +1080,7 @@ class Criterion(Base):
     )
 
 
-class SentinelCandidate(Base):
+class SentinelCandidate(UserOwned, Base):
     """哨兵每天按我的口径排出来的候选。
 
     和 scan_candidates（机会池那套「低估值 + 超跌」规则）分开存：
@@ -879,7 +1090,8 @@ class SentinelCandidate(Base):
     __tablename__ = "sentinel_candidates"
     __table_args__ = (
         UniqueConstraint(
-            "scan_date", "market", "code", name="uq_sentinel_date_market_code"
+            "user_id", "scan_date", "market", "code",
+            name="uq_sentinel_date_market_code"
         ),
     )
 
@@ -897,7 +1109,7 @@ class SentinelCandidate(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class CandidateBrief(Base):
+class CandidateBrief(UserOwned, Base):
     """推荐卡上那一句话：这只票为什么在名单里、接下来该盯哪个数字。
 
     为什么单开一张表：候选是扫描结果，每天重写一遍；一句话是模型产出，
@@ -906,7 +1118,9 @@ class CandidateBrief(Base):
     """
 
     __tablename__ = "candidate_briefs"
-    __table_args__ = (UniqueConstraint("market", "code", name="uq_brief_market_code"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "market", "code", name="uq_brief_market_code"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     market: Mapped[str] = mapped_column(String(8), index=True)
@@ -924,7 +1138,7 @@ class CandidateBrief(Base):
     )
 
 
-class SentinelFeedback(Base):
+class SentinelFeedback(UserOwned, Base):
     """我对哨兵候选的表态：深研，或者不感兴趣 + 一个理由。
 
     这是闭环里「学」那一环的输入：被否的票和行业在窗口期内不再推，
@@ -933,7 +1147,9 @@ class SentinelFeedback(Base):
 
     __tablename__ = "sentinel_feedback"
     __table_args__ = (
-        UniqueConstraint("market", "code", name="uq_feedback_market_code"),
+        UniqueConstraint(
+            "user_id", "market", "code", name="uq_feedback_market_code"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -953,7 +1169,7 @@ class SentinelFeedback(Base):
     )
 
 
-class PreferenceNote(Base):
+class PreferenceNote(UserOwned, Base):
     """我纠正过的一次表态：说的原话、针对哪只票、当时那票长什么样。
 
     为什么单独一张表：sentinel_feedback 是「当前状态」（同一只票再表态就覆盖，
@@ -983,7 +1199,7 @@ class PreferenceNote(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class SentinelEcho(Base):
+class SentinelEcho(UserOwned, Base):
     """上一次推的票、和我否掉的票，现在怎样了。
 
     扫描时顺手算好落库：现价直接从全市场面板里取，不额外发请求。
@@ -992,7 +1208,10 @@ class SentinelEcho(Base):
 
     __tablename__ = "sentinel_echo"
     __table_args__ = (
-        UniqueConstraint("scan_date", "market", "code", name="uq_echo_date_market_code"),
+        UniqueConstraint(
+            "user_id", "scan_date", "market", "code",
+            name="uq_echo_date_market_code",
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1017,7 +1236,7 @@ ACCOUNT_REAL = "real"
 ACCOUNT_SIM = "sim"
 
 
-class Trade(Base):
+class Trade(UserOwned, Base):
     """我的交易事实：什么时候、哪只、什么方向、多少、什么价、我的一个理由。
 
     这一张是「越来越懂我」的原料：买过什么、当时在什么估值位置、拿了多久、
@@ -1062,10 +1281,13 @@ class Trade(Base):
     )
 
 
-class SimAccount(Base):
-    """训练场模拟账户：只建一行。初始资金建户时定，之后不改。"""
+class SimAccount(UserOwned, Base):
+    """训练场模拟账户：每个用户只建一行。初始资金建户时定，之后不改。"""
 
     __tablename__ = "sim_accounts"
+    __table_args__ = (
+        UniqueConstraint("user_id", name="uq_sim_account_user"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     initial_cash: Mapped[float] = mapped_column(Float, default=1000000.0)
@@ -1074,7 +1296,7 @@ class SimAccount(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class SimOrder(Base):
+class SimOrder(UserOwned, Base):
     """模拟委托单：限价挂单，当日有效；成交后才写一笔 trades（account=sim）。
 
     挂单不单独记冻结：冻结资金 / 冻结可卖在 training.py 里按「今天 pending 挂单」
@@ -1111,7 +1333,7 @@ class SimOrder(Base):
     )
 
 
-class TrainingRule(Base):
+class TrainingRule(UserOwned, Base):
     """训练场规则草案：待确认 / 已采纳 / 不要。只有用户点采纳才生效。"""
 
     __tablename__ = "training_rules"
@@ -1131,7 +1353,7 @@ class TrainingRule(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-class PositionSnapshot(Base):
+class PositionSnapshot(UserOwned, Base):
     """券商那边的持仓快照：某一天我在哪些票上、各多少股、成本多少。
 
     为什么单列一张表：流水只能看到窗口内的买卖，算不出现在的持仓——
@@ -1154,7 +1376,7 @@ class PositionSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class StyleProfile(Base):
+class StyleProfile(UserOwned, Base):
     """智能体现在按什么在挑：我的画像（样本 + 负样本）。
 
     为什么要存下来：页面要秒开。现算一次要建两个市场的面板，
@@ -1170,7 +1392,7 @@ class StyleProfile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class ProfileSnapshot(Base):
+class ProfileSnapshot(UserOwned, Base):
     """我的交易画像：本地算出的行为特征，加一段人话。
 
     特征是本地统计出来的事实；人话那段由模型根据这些特征写，只描述行为，
@@ -1187,7 +1409,7 @@ class ProfileSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class JudgmentSnapshot(Base):
+class JudgmentSnapshot(UserOwned, Base):
     """判断那一刻的冻结事实：我在什么时候、对哪只票做了什么，当时它长什么样。
 
     为什么必须存：特征只有判断发生的那一刻才算得出来，事后补不回来。
@@ -1201,7 +1423,11 @@ class JudgmentSnapshot(Base):
     """
 
     __tablename__ = "judgment_snapshots"
-    __table_args__ = (UniqueConstraint("dedupe_key", name="uq_judgment_dedupe"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "dedupe_key", name="uq_judgment_dedupe"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     ts: Mapped[datetime] = mapped_column(
@@ -1256,7 +1482,7 @@ class FeatureCatalog(Base):
     )
 
 
-class FeatureEvidence(Base):
+class FeatureEvidence(UserOwned, Base):
     """画像本体：每个维度一条证据，每次重算写一个新版本，旧版本留着。
 
     设计稿里这张表叫 evidence，但库里已经有同名的表（claims 的引用证据，
@@ -1270,7 +1496,8 @@ class FeatureEvidence(Base):
     __tablename__ = "feature_evidence"
     __table_args__ = (
         UniqueConstraint(
-            "version", "dim", "market", "source", name="uq_evidence_version_dim"
+            "user_id", "version", "dim", "market", "source",
+            name="uq_evidence_version_dim"
         ),
     )
 
@@ -1304,7 +1531,7 @@ class FeatureEvidence(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class RankingReplay(Base):
+class RankingReplay(UserOwned, Base):
     """灰度回放：同一个宇宙里，旧打分和新证据分各把这 7 只排到第几。
 
     为什么要存：留一法要跑 7 折，每折都要重新建证据、再给全市场重排一次，
@@ -1320,7 +1547,7 @@ class RankingReplay(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class Evidence(Base):
+class Evidence(UserOwned, Base):
     """一条可引用的证据：出处 + 内容 + 它挂在哪条判断上。
 
     证据挂在判断下：判断要能点开看"凭什么这么说"。sha256 是内容指纹，
@@ -1342,7 +1569,7 @@ class Evidence(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class AssistantConversation(Base):
+class AssistantConversation(UserOwned, Base):
     """AI 助理的一段对话。只读问答，只在这里记对话本身，不碰业务数据。"""
 
     __tablename__ = "assistant_conversations"
@@ -1362,7 +1589,7 @@ class AssistantConversation(Base):
     )
 
 
-class AssistantMessage(Base):
+class AssistantMessage(UserOwned, Base):
     """对话里的一条消息：user 存问题原文，assistant 存回答正文和引用来源。"""
 
     __tablename__ = "assistant_messages"
@@ -1381,7 +1608,7 @@ class AssistantMessage(Base):
     conversation: Mapped[AssistantConversation] = relationship(back_populates="messages")
 
 
-class FrameworkVersion(Base):
+class FrameworkVersion(UserOwned, Base):
     """我的框架：把当前生效的选股口径、交易纪律、研究标准与边界编译成只读快照。
 
     真源仍是 criteria / training_rules / style_profiles / preference_notes；
@@ -1389,7 +1616,11 @@ class FrameworkVersion(Base):
     """
 
     __tablename__ = "framework_versions"
-    __table_args__ = (UniqueConstraint("version", name="uq_framework_version"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "version", name="uq_framework_version"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     version: Mapped[int] = mapped_column(Integer, index=True)
@@ -1400,7 +1631,7 @@ class FrameworkVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class FrameworkEvent(Base):
+class FrameworkEvent(UserOwned, Base):
     """我的框架：关键动作事件日志（记交易、改口径、采纳规则、判定判断点……）。
 
     只记已经发生的事实，每条带当时编译出的框架版本号；不自动改任何口径 / 阈值 / 权重。
@@ -1421,7 +1652,7 @@ class FrameworkEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class FrameworkCandidate(Base):
+class FrameworkCandidate(UserOwned, Base):
     """我的框架：待确认候选（目前只来自助理回答下的「记进框架」）。
 
     status 目前只有 pending；不改任何口径 / 偏好 / 训练规则，采纳与忽略留给后续迭代。
@@ -1429,7 +1660,9 @@ class FrameworkCandidate(Base):
 
     __tablename__ = "framework_candidates"
     __table_args__ = (
-        UniqueConstraint("message_id", name="uq_framework_candidate_message"),
+        UniqueConstraint(
+            "user_id", "message_id", name="uq_framework_candidate_message"
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -1446,30 +1679,65 @@ class FrameworkCandidate(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class FrameworkSuggestionDismissal(Base):
+class FrameworkSuggestionDismissal(UserOwned, Base):
     """我的框架：建议点「不要」后的冷却记录（口径建议 30 天内不再提同一条）。
 
     只记「不要」这个决定，不改任何口径 / 偏好 / 训练规则；冷却到期且条件还在时允许再次出现。
     """
 
     __tablename__ = "framework_suggestion_dismissals"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "fingerprint", name="uq_framework_dismissal_user_fingerprint"
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    fingerprint: Mapped[str] = mapped_column(String(80), unique=True)
+    fingerprint: Mapped[str] = mapped_column(String(80))
     source: Mapped[str] = mapped_column(String(16), default="criteria")
     dismissed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     cooldown_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class UserSetting(UserOwned, Base):
+    """每个账号自己的运行时键值（长期助理权限、个人 digest 等）。
+
+    全局运行配置仍在 app_settings；只有按人不同的键放这里。
+    """
+
+    __tablename__ = "user_settings"
+    __table_args__ = (
+        UniqueConstraint("user_id", "key", name="uq_user_setting_user_key"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(128), index=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SchemaMigration(Base):
+    """数据库迁移记录：脚本按名字判断是否已经跑过，保证可重跑。"""
+
+    __tablename__ = "schema_migrations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    detail: Mapped[str] = mapped_column(Text, default="")
+
+
 class AuthUser(Base):
-    """应用内单账号登录：只为本项目自己的登录页保存一个账号。"""
+    """应用内多账号登录：主人（owner）、普通用户与测试账号；旧访客已停用。"""
 
     __tablename__ = "auth_users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(256), default="")
-    # 历史列：早期区分过 owner / guest，现在固定为 user，仅为兼容旧库保留
+    # 角色：owner（唯一主人）/ user / test；旧 guest 已停用，保留记录仅为兼容旧库
     role: Mapped[str] = mapped_column(String(16), default="user", index=True)
     display_name: Mapped[str] = mapped_column(String(64), default="")
     disabled: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -1588,9 +1856,222 @@ def init_db() -> None:
     ensure_schema()
 
 
+# ---------------------------------------------------------------- 用户作用域会话
+
+# 生产始终为 None：没有绑定用户的会话碰到个人表必须报错。
+# 只有 tests/conftest.py 会临时设置它，让历史单账号单测的临时会话仍按主人 1 跑。
+_test_default_user_id: int | None = None
+_personal_table_names_cache: frozenset[str] | None = None
+
+
+def personal_table_names() -> frozenset[str]:
+    """所有继承 UserOwned 的表名；新增用户私有表会自动进入统一过滤。"""
+    global _personal_table_names_cache
+    if _personal_table_names_cache is None:
+        _personal_table_names_cache = frozenset(
+            mapper.local_table.name
+            for mapper in Base.registry.mappers
+            if issubclass(mapper.class_, UserOwned)
+        )
+    return _personal_table_names_cache
+
+
+def _statement_tables(statement: Any) -> set[str]:
+    names: set[str] = set()
+    try:
+        for element in visitors.iterate(statement):
+            if isinstance(element, Table):
+                names.add(element.name)
+            elif isinstance(getattr(element, "table", None), Table):
+                names.add(element.table.name)
+    except Exception:  # noqa: BLE001 - 编译不出的语句交给数据库自己报错
+        pass
+    clause = getattr(statement, "text", None)
+    if isinstance(clause, str):
+        lowered = clause.lower()
+        for name in personal_table_names():
+            if name in lowered:
+                names.add(name)
+                break
+    return names
+
+
+def _effective_user_id(session: Session) -> int | None:
+    user_id = session.info.get("user_id")
+    if user_id is None and _test_default_user_id is not None:
+        user_id = _test_default_user_id
+        session.info["user_id"] = user_id
+    return int(user_id) if user_id is not None else None
+
+
+def session_user_id(session: Session) -> int | None:
+    """当前会话绑定的用户 id；没有绑定时返回 None。"""
+    value = session.info.get("user_id")
+    if value is None and _test_default_user_id is not None:
+        return int(_test_default_user_id)
+    return int(value) if value is not None else None
+
+
+def bind_user_scope(session: Session, user_id: int) -> Session:
+    session.info["user_id"] = int(user_id)
+    return session
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _scope_orm_execute(execute_state: Any) -> None:
+    """统一给个人表的查询/更新/删除注入 user_id 条件；无作用域直接报错。"""
+    if not _statement_tables(execute_state.statement) & personal_table_names():
+        return
+    user_id = _effective_user_id(execute_state.session)
+    if user_id is None:
+        raise MissingUserScope(
+            "没有绑定用户作用域的会话不能访问个人数据表"
+        )
+    if execute_state.is_select or execute_state.is_update or execute_state.is_delete:
+        execute_state.statement = execute_state.statement.options(
+            with_loader_criteria(
+                UserOwned,
+                lambda cls: cls.user_id == user_id,
+                include_aliases=True,
+            )
+        )
+    elif execute_state.is_insert:
+        # 现有代码都走 ORM 对象，不直接用 insert()；真有 bulk insert 时要求显式带 user_id
+        raise MissingUserScope("个人表请用 ORM 对象写入，由作用域会话自动填 user_id")
+
+
+@event.listens_for(Session, "before_flush")
+def _scope_before_flush(session: Session, _context: Any, _instances: Any) -> None:
+    """新增对象自动填 user_id；禁止写别的账号名下或改 user_id。"""
+    user_id = _effective_user_id(session)
+    tracked = (
+        list(session.new) + list(session.dirty) + list(session.deleted)
+    )
+    for obj in tracked:
+        if not isinstance(obj, UserOwned):
+            continue
+        if user_id is None:
+            raise MissingUserScope(
+                "没有绑定用户作用域的会话不能写入个人数据表"
+            )
+        current = getattr(obj, "user_id", None)
+        if obj in session.new:
+            if current is None:
+                obj.user_id = user_id
+            elif int(current) != user_id:
+                raise CrossUserWrite("不能把个人数据写到别的账号名下")
+            continue
+        history = inspect(obj).attrs.user_id.history
+        if history.has_changes():
+            raise CrossUserWrite("不能在写入时修改个人数据的 user_id")
+        if current is None or int(current) != user_id:
+            raise CrossUserWrite("不能修改或删除别的账号的个人数据")
+
+
+def get_user_setting(session: Session, key: str) -> UserSetting | None:
+    """按当前用户读取一条个人键值；会话必须已绑定用户作用域。"""
+    return session.scalar(select(UserSetting).where(UserSetting.key == key))
+
+
+def set_user_setting(session: Session, key: str, value: str) -> UserSetting:
+    """按当前用户写入一条个人键值（只 flush，不 commit，由调用方决定事务）。"""
+    row = get_user_setting(session, key)
+    if row is None:
+        row = UserSetting(key=key, value=value)
+        session.add(row)
+    else:
+        row.value = value
+        row.updated_at = utcnow()
+    session.flush()
+    return row
+
+
+def _local_owner_id(session: Session) -> int:
+    """本地未启用登录时映射到主人工作区；测试临时库没有用户行时回退 1。"""
+    if _test_default_user_id is not None:
+        return int(_test_default_user_id)
+    try:
+        row = session.scalar(
+            select(AuthUser).where(AuthUser.role == "owner").order_by(AuthUser.id)
+        )
+        if row is None:
+            row = session.scalar(select(AuthUser).order_by(AuthUser.id))
+        if row is not None:
+            return int(row.id)
+    except Exception:  # noqa: BLE001 - 老库 / 临时库可能还没有 auth_users
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return 1
+
+
+def local_owner_id(session: Session) -> int:
+    """用给定会话的数据库解析主人 id（后台任务与当前会话绑定）。"""
+    return _local_owner_id(session)
+
+
+def bind_owner_scope(session: Session) -> Session:
+    """把已有会话绑定到主人作用域；已有绑定时保持不变。
+
+    兼容测试里替换 SessionLocal 的轻量替身对象（它们不是 SQLAlchemy Session，
+    没有 .info，也不会触发作用域事件）。
+    """
+    info = getattr(session, "info", None)
+    if info is None:
+        return session
+    if info.get("user_id") is None:
+        bind_user_scope(session, _local_owner_id(session))
+    return session
+
+
+def owner_user_id() -> int:
+    """当前部署的主人 id（生产主人固定 id=1；测试依赖临时库时回退 1）。"""
+    session = SessionLocal()
+    try:
+        return _local_owner_id(session)
+    finally:
+        session.close()
+
+
+def owner_session() -> Session:
+    """后台任务用的主人作用域会话（批 1-3 个人后台任务只跑主人）。"""
+    session = SessionLocal()
+    bind_user_scope(session, owner_user_id())
+    return session
+
+
+@contextmanager
+def owner_scoped_session() -> Iterator[Session]:
+    session = owner_session()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@contextmanager
+def user_scoped_session(user_id: int) -> Iterator[Session]:
+    session = SessionLocal()
+    bind_user_scope(session, user_id)
+    try:
+        yield session
+    finally:
+        session.close()
+
+
 def get_db() -> Generator[Session, None, None]:
     session = SessionLocal()
     try:
+        from stock_agent import auth
+
+        if auth.auth_enabled():
+            ctx = auth.current_user()
+            if ctx is not None:
+                bind_user_scope(session, ctx.id)
+            # 未登录的公开接口只碰全局表；若碰个人表会由 MissingUserScope 拦住
+        else:
+            bind_user_scope(session, _local_owner_id(session))
         yield session
     finally:
         session.close()

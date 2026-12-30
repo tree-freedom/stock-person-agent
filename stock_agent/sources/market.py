@@ -1,16 +1,19 @@
-"""行情快照与代码表：新浪定成员，东财只加速，腾讯补估值。
+"""行情快照与代码表：交易所名单定成员，新浪备源，东财只加速，腾讯补估值。
 
 踩过的坑：东财限流时不报错，把全表缩成成交额前 2000 只，上游拿到一份
 "看起来正常"的残缺数据，标的池静默少一半。所以这里的分工是固定的：
 
-- 代码表成员只认新浪全表（5500+ 只，失败即失败）
-- 东财全表只在行数达标时叠加估值/行业/60 日涨跌幅，永远不许它增删行
+- A 股代码表成员认交易所官方名单（5500+ 只，行数不达标即失败），新浪全表只做备源
+- 港股代码表成员仍由新浪全表定（带中文名与行情）；港交所官方名单只有代码和英文名，
+  用来做备源与交叉校验，不替换主源
+- 东财全表只在行数达标时叠加估值/行业/60 日涨跌幅，永远不许它增删行或兜底成员
 - 腾讯负责日线、实时价和估值补齐（批量 60 只一次）
 """
 
 from __future__ import annotations
 
 import bisect
+import io
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +24,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import requests
 
 from stock_agent.models import MarketSnapshot, SecurityCandidate
 from stock_agent.sectors import classify_sector
@@ -75,6 +79,15 @@ def _sina_hk_spot() -> pd.DataFrame:
 # 2000 恰好是漏斗的取数上限，"行数看着够用"是假象，只能用绝对下限挡。
 MIN_A_ROWS = 4000
 MIN_HK_ROWS = 2400
+# 新浪港股全表正常 2800+；港交所官方名单的 Equity 约 2817 只，但只有代码和英文名，
+# 没有中文名/最新价/成交额，所以只做备源与交叉校验，新浪仍是主源。
+MIN_HK_SINA_ROWS = 2400
+MIN_HK_COVERAGE = 0.95
+HKEX_LIST_URL = (
+    "https://www.hkex.com.hk/eng/services/trading/securities/securitieslists/"
+    "ListOfSecurities.xlsx"
+)
+HKEX_TIMEOUT = 30
 # 漏斗只关心成交额最大的一批；先截断再补估值，腾讯请求从 94 次降到 34 次
 FUNNEL_LIMIT = 2000
 
@@ -103,20 +116,70 @@ def _strip_prefix(frame: pd.DataFrame, width: int = 6) -> pd.DataFrame:
     return frame
 
 
-def _sina_a_frame() -> pd.DataFrame:
-    """新浪 A 股全表：成员真源，约 7 秒、5500+ 只。
+def _drop_rmb_counter(frame: pd.DataFrame) -> pd.DataFrame:
+    """港币柜台的人民币柜台（8xxxx）是同一家公司的重复行，代码表只保留港元柜台。"""
+    if frame is None or frame.empty or "代码" not in frame.columns:
+        return frame
+    codes = frame["代码"].astype(str).str.strip()
+    return frame.loc[~codes.str.startswith("8")].reset_index(drop=True)
 
-    选它当主源不是因为快，是因为它失败就明确失败（断连/空表）。
-    东财恰好在限流时安静地缩表，这才是要躲的东西。
+
+def _exchange_a_frame() -> pd.DataFrame:
+    """交易所官方 A 股名单：成员主源，约 5 秒、5500+ 只。
+
+    akshare 把沪市主板/科创板、深市和北交所三份名单拼在一起，只有 code/name
+    两列。单家交易所接口偶尔会静默返回空表，拼出来仍是"非空"的残缺名单，
+    所以必须用绝对下限挡住；不达标就抛错，由调用方退回新浪备源。
+    """
+    ak = _ak()
+    fn = getattr(ak, "stock_info_a_code_name", None)
+    if fn is None:
+        raise RuntimeError("akshare 没有 stock_info_a_code_name 接口")
+    clear = getattr(fn, "cache_clear", None)
+    with akshare_gate():
+        # akshare 内部给这个函数加了 lru_cache；每天同步必须拿最新名单
+        if callable(clear):
+            clear()
+        frame = fn()
+    if frame is None or frame.empty:
+        raise ValueError("交易所 A 股名单为空")
+    rename: dict[str, str] = {}
+    for source, target in (
+        ("code", "代码"),
+        ("证券代码", "代码"),
+        ("name", "名称"),
+        ("证券简称", "名称"),
+    ):
+        if source in frame.columns and target not in frame.columns:
+            rename[source] = target
+    frame = frame.rename(columns=rename)
+    if "代码" not in frame.columns or "名称" not in frame.columns:
+        raise ValueError(f"交易所 A 股名单缺少代码/名称列：{list(frame.columns)}")
+    result = frame[["代码", "名称"]].copy()
+    result["代码"] = result["代码"].astype(str).str.strip().str.split(".").str[0]
+    result = _strip_prefix(result)
+    if len(result) < MIN_A_ROWS:
+        raise ValueError(f"交易所 A 股名单只有 {len(result)} 行（正常 ≥{MIN_A_ROWS}）")
+    return result
+
+
+def _sina_a_frame() -> pd.DataFrame:
+    """新浪 A 股全表：成员备源，约 7 秒、5500+ 只。
+
+    主源交易所名单不可用时才走这里；失败就明确失败（断连/空表），
+    不能拿半张表把旧标的标成退市。
     """
     frame = _sina_spot()
     if frame is None or frame.empty:
         raise ValueError("新浪 A 股全表为空")
-    return _strip_prefix(frame)
+    frame = _strip_prefix(frame)
+    if len(frame) < MIN_A_ROWS:
+        raise ValueError(f"新浪 A 股全表只有 {len(frame)} 行（正常 ≥{MIN_A_ROWS}）")
+    return frame
 
 
 def _eastmoney_a_frame() -> pd.DataFrame | None:
-    """东财 A 股全表，只作加速路径。行数不达标就整张丢掉，不许它决定成员。"""
+    """东财 A 股全表，只作加速路径、只补列。行数不达标就整张丢掉，不许它决定成员。"""
     try:
         with akshare_gate():
             frame = _ak().stock_zh_a_spot_em()
@@ -239,30 +302,28 @@ def _enrich_valuation(frame: pd.DataFrame, market: str = "A") -> tuple[pd.DataFr
 
 
 def _a_share_base() -> tuple[pd.DataFrame, str]:
-    """A 股成员表 + 来源标记。新浪优先，整条挂了才退东财完整表。
+    """A 股成员表 + 来源标记。交易所官方名单优先，整条挂了才退新浪全表。
 
-    东财这条路只在"新浪彻底不可用"时走，而且必须是完整表——
-    否则宁可直接抛错，让标的池这轮不同步，也好过按半张表把股票标成退市。
+    东财只负责在完整时叠加列，不再兜底成员：它限流时会安静缩表，连"备源"
+    都不能当。主源和备源都失败就抛错，让标的池这轮不同步、旧数据保持不变。
     """
     try:
-        return _sina_a_frame(), "sina"
+        return _exchange_a_frame(), "exchange"
     except Exception as exc:  # noqa: BLE001
-        overlay = _eastmoney_a_frame()
-        if overlay is None:
-            raise
-        logger.warning("新浪 A 股全表不可用（%s），退回东财完整表", exc)
-        return overlay, "eastmoney"
+        logger.warning("交易所 A 股名单不可用（%s），退回新浪全表", exc)
+    try:
+        return _sina_a_frame(), "sina"
+    except Exception as fallback_exc:
+        raise fallback_exc from None
 
 
 def fetch_a_share_listing() -> pd.DataFrame:
     """每次真实拉取，不走缓存。每日标的池同步必须用它，否则拿到的是进程启动时的旧表。
 
-    新浪定成员，东财只在完整时补列。这里故意不补腾讯估值：
+    交易所名单定成员，新浪只做备源；东财只在完整时补列。这里故意不补腾讯估值：
     同步只要代码/名称/行业，为 5500 只股票发 94 次请求没有意义。
     """
-    frame, source = _a_share_base()
-    if source == "eastmoney":
-        return frame
+    frame, _ = _a_share_base()
     return _overlay(frame, _eastmoney_a_frame())
 
 
@@ -331,20 +392,40 @@ def _industry_series(frame: pd.DataFrame) -> pd.Series:
 def a_share_universe() -> pd.DataFrame:
     """漏斗用：成交额前 2000 只 + 估值。
 
-    先按成交额截断再补估值，是为了把腾讯请求压到 34 次；
-    东财完整时一次请求拿全（加速），不完整就走腾讯。
+    交易所官方名单只有代码/名称，没有成交额；先借东财完整表补列，东财不可用时
+    退到新浪快照或腾讯批量补齐，再截断。先按成交额截断再补估值，是为了把腾讯
+    请求压到 34 次；东财完整时一次请求拿全（加速），不完整就走腾讯。
     """
     frame, source = _a_share_base()
     # 漏斗只覆盖沪深主板/创业板/科创板（0/3/6），北交所和 B 股不进来。
     # 这条沿用的是旧漏斗的口径，换源不顺手改标的范围。
     frame = frame[frame["代码"].str[0].isin(["0", "3", "6"])]
+    pre_enriched = False
+    if "成交额" not in frame.columns:
+        overlay = _eastmoney_a_frame()
+        if overlay is not None:
+            frame = _overlay(frame, overlay)
+            if "成交额" in frame.columns:
+                source = "eastmoney"
+                pre_enriched = True
+        if "成交额" not in frame.columns:
+            try:
+                spot = _sina_a_frame()
+            except Exception as exc:  # noqa: BLE001 - 成交额排序源挂了退腾讯
+                logger.warning("A 股成交额排序源不可用（%s），改用腾讯批量补齐", exc)
+            else:
+                frame = _overlay(frame, spot)
+            if "成交额" not in frame.columns:
+                frame = _fill_valuation(frame, "A")
+                source = "tencent"
+                pre_enriched = True
     frame = (
         frame.sort_values("成交额", ascending=False)
         .head(FUNNEL_LIMIT)
         .reset_index(drop=True)
     )
-    if source == "eastmoney":
-        enriched = frame  # 已经是完整表，别再打一次东财
+    if pre_enriched:
+        enriched = frame
     else:
         enriched, source = _enrich_valuation(frame)
     # 东财不可用时这两列没有来源，显式补默认值，别让漏斗把 NaN 当 0 用而不自知
@@ -359,7 +440,7 @@ def a_share_universe() -> pd.DataFrame:
 
 
 def _eastmoney_hk_frame() -> pd.DataFrame | None:
-    """东财港股全表，同样只作加速路径。它比新浪多出 PB，港股漏斗唯一来源。"""
+    """东财港股全表，只作加速路径、叠加估值列；行数不达标就整张丢掉，不许它决定成员。"""
     try:
         with akshare_gate():
             frame = _ak().stock_hk_spot_em()
@@ -373,6 +454,62 @@ def _eastmoney_hk_frame() -> pd.DataFrame | None:
     return _strip_prefix(frame, width=5)
 
 
+def _hkex_frame_from_raw(frame: pd.DataFrame) -> pd.DataFrame:
+    """把港交所官方证券名单的原始表整理成港股代码表（只取 Equity）。
+
+    官方名单的 Category 混着窝轮、牛熊证、债券、ETF 等，只取 Equity；
+    原始列在 Excel 第 3 行（header=2），代码是整数，名称只有英文。
+    """
+    if frame is None or frame.empty:
+        raise ValueError("港交所官方名单为空")
+    cleaned = frame.rename(columns={column: str(column).strip() for column in frame.columns})
+    required = ("Stock Code", "Name of Securities", "Category")
+    missing = [column for column in required if column not in cleaned.columns]
+    if missing:
+        raise ValueError(f"港交所官方名单缺少列：{', '.join(missing)}")
+    categories = cleaned["Category"].astype(str).str.strip().str.casefold()
+    equity = cleaned.loc[categories == "equity"]
+    if equity.empty:
+        raise ValueError("港交所官方名单没有 Equity 记录")
+    codes = (
+        equity["Stock Code"]
+        .astype(str)
+        .str.strip()
+        .str.replace(r"\.0$", "", regex=True)
+        .str.zfill(5)
+    )
+    names = equity["Name of Securities"].map(_text)
+    result = pd.DataFrame({"代码": codes, "名称": names})
+    result = result.loc[
+        result["代码"].str.isdigit()
+        & result["代码"].str.len().eq(5)
+        & result["名称"].ne("")
+    ]
+    result = _drop_rmb_counter(result).drop_duplicates("代码").reset_index(drop=True)
+    if len(result) < MIN_HK_ROWS:
+        raise ValueError(f"港交所官方名单只有 {len(result)} 只（正常 ≥{MIN_HK_ROWS}）")
+    return result
+
+
+def _hkex_hk_frame() -> pd.DataFrame:
+    """港交所官方证券名单（Equity）：约 2817 只，只有代码和英文名。
+
+    它没有中文名、最新价、成交额和估值，所以只能给新浪港股全表做备源和交叉校验，
+    不能直接替换主源；下载/解析失败立即抛错，由调用方决定是否降级。
+    """
+    response = requests.get(
+        HKEX_LIST_URL,
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=HKEX_TIMEOUT,
+    )
+    response.raise_for_status()
+    try:
+        raw = pd.read_excel(io.BytesIO(response.content), header=2)
+    except Exception as exc:  # noqa: BLE001 - 文件格式变了要转成明确的源失败
+        raise ValueError(f"港交所官方名单解析失败：{exc}") from exc
+    return _hkex_frame_from_raw(raw)
+
+
 def _sina_hk_frame() -> pd.DataFrame:
     frame = _sina_hk_spot()
     if frame is None or frame.empty:
@@ -381,26 +518,67 @@ def _sina_hk_frame() -> pd.DataFrame:
     # 兜底源的列名是 中文名称，改名成通用口径，漏斗和标的池都能直接读
     if "中文名称" in frame.columns and "名称" not in frame.columns:
         frame = frame.rename(columns={"中文名称": "名称"})
+    frame = _drop_rmb_counter(frame)
+    if len(frame) < MIN_HK_SINA_ROWS:
+        raise ValueError(f"新浪港股全表只有 {len(frame)} 行（正常 ≥{MIN_HK_SINA_ROWS}）")
     return frame
 
 
-def fetch_hk_listing() -> pd.DataFrame:
-    """港股代码表：新浪定成员，东财完整时补估值。
+def _hk_code_set(frame: pd.DataFrame) -> set[str]:
+    if frame is None or frame.empty or "代码" not in frame.columns:
+        return set()
+    return set(frame["代码"].astype(str).str.strip().str.zfill(5))
 
-    港股 PB 只有东财有（新浪港股表没有估值，腾讯港股报价的第 46 位是英文名），
-    所以东财挂掉时港股漏斗会没有候选——这里只负责把这件事喊出来，不假装有数据。
+
+def fetch_hk_listing() -> pd.DataFrame:
+    """港股代码表：新浪定成员（中文名 + 行情），港交所官方名单做备源与交叉校验。
+
+    港交所官方名单只有代码和英文名，缺现有链路依赖的中文名、最新价和成交额，
+    直接换主源会让中文搜索和行情兜底退化；因此新浪仍是主源，官方名单只在
+    新浪整表不可用时兜底成员，并在两家都可用时核对成员覆盖。东财完整时只叠加
+    估值，永远不许它决定成员（PB 只有东财有，缺了继续缺省）。
     """
     try:
         frame = _sina_hk_frame()
-    except Exception as exc:  # noqa: BLE001
-        overlay = _eastmoney_hk_frame()
-        if overlay is None:
-            raise
-        logger.warning("新浪港股全表不可用（%s），标的池退回东财完整表", exc)
-        return overlay
+    except Exception as exc:  # noqa: BLE001 - 新浪偶发坏 JSON/空表，退官方名单
+        try:
+            official = _hkex_hk_frame()
+        except Exception as official_exc:  # noqa: BLE001
+            logger.warning("港交所官方名单也不可用：%s", official_exc)
+            raise exc from official_exc
+        logger.warning("新浪港股全表不可用（%s），标的池退回港交所官方名单", exc)
+        frame = official
+    else:
+        try:
+            official = _hkex_hk_frame()
+        except Exception as exc:  # noqa: BLE001 - 交叉校验失败不能挡主源
+            logger.warning("港交所官方名单交叉校验不可用：%s", exc)
+        else:
+            official_codes = _hk_code_set(official)
+            sina_codes = _hk_code_set(frame)
+            if official_codes:
+                missing = official_codes - sina_codes
+                extra = sina_codes - official_codes
+                coverage = (len(official_codes) - len(missing)) / len(official_codes)
+                if coverage < MIN_HK_COVERAGE:
+                    logger.warning(
+                        "新浪港股全表只覆盖港交所官方名单 %.1f%%（少 %d 只），"
+                        "判为残缺，退回官方名单",
+                        coverage * 100,
+                        len(missing),
+                    )
+                    frame = official
+                else:
+                    logger.info(
+                        "港股代码表交叉校验：新浪 %d 只，官方 %d 只，缺 %d 只、多 %d 只",
+                        len(sina_codes),
+                        len(official_codes),
+                        len(missing),
+                        len(extra),
+                    )
     overlay = _eastmoney_hk_frame()
     if overlay is None:
-        logger.warning("港股估值源不可用，本轮港股漏斗会没有候选（PB 只有东财有）")
+        logger.warning("东财港股全表不可用，港股 PB 继续缺省（不影响代码表成员）")
     return _overlay(frame, overlay)
 
 

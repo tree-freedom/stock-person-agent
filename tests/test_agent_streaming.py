@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from openai import APIConnectionError, APITimeoutError
+from openai import APIConnectionError, APIError, APITimeoutError
 
-from stock_agent.agent import ArkResearchClient
+from stock_agent.agent import ArkResearchClient, clear_effort_support_cache
+from stock_agent.app_settings import ResolvedLlm
 from stock_agent.config import Settings
 from stock_agent.models import RoleLens
 
@@ -171,3 +172,282 @@ def test_reasoning_chunks_also_report_progress() -> None:
 
     assert tokens[0] == [0, 200]  # 第一段纯思考
     assert tokens[1] == [20, 200]  # 第二段开始出正文
+
+
+def _resolved(
+    *,
+    profile_id: str = "p1",
+    base_url: str = "https://llm.example.com/v1",
+    model: str = "resolved-model",
+    api_key: str = "resolved-key",
+    effort: str = "",
+    configured: bool = True,
+) -> ResolvedLlm:
+    return ResolvedLlm(
+        role="research",
+        api_key=api_key,
+        base_url=base_url,
+        model=model,
+        source="connection" if configured else "none",
+        profile_id=profile_id,
+        profile_name="测试档案",
+        configured=configured,
+        timeout_seconds=120.0,
+        max_retries=4,
+        research_context_chars=12000,
+        effort=effort,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _clear_effort_cache():
+    clear_effort_support_cache()
+    yield
+    clear_effort_support_cache()
+
+
+def test_resolved_llm_drives_client_configuration() -> None:
+    settings = replace(Settings(), ark_api_key="env-key", ark_model="env-model")
+    llm = _resolved(
+        api_key="",
+        base_url="http://localhost:11434/v1",
+        model="llama3.2",
+        effort="high",
+    )
+
+    client = ArkResearchClient(settings, llm=llm)
+
+    assert client.model == "llama3.2"
+    assert client.effort == "high"
+    assert client.base_url == "http://localhost:11434/v1"
+    assert client.timeout_seconds == 120.0
+    assert client.max_retries == 4
+    assert client.research_context_chars == 12000
+    # 本机 Ollama 允许空 Key，OpenAI SDK 用占位 Key
+    assert client.client.api_key == "ollama"
+    # 显式传入的模型名 / 推理等级优先
+    assert ArkResearchClient(settings, model="explicit", effort="low", llm=llm).model == "explicit"
+    assert ArkResearchClient(settings, model="explicit", effort="low", llm=llm).effort == "low"
+
+    with pytest.raises(ValueError, match="尚未配置模型服务"):
+        ArkResearchClient(settings, llm=_resolved(configured=False))
+
+
+class _EffortUnsupported(APIError):
+    def __init__(
+        self, status_code: int, message: str = "reasoning_effort is not supported"
+    ) -> None:
+        super().__init__(
+            message,
+            request=httpx.Request("POST", "https://llm.example.com/v1/chat/completions"),
+            body=None,
+        )
+        self.status_code = status_code
+
+
+class _BadRequest(APIError):
+    def __init__(self, message: str = "invalid api key") -> None:
+        super().__init__(
+            message,
+            request=httpx.Request("POST", "https://llm.example.com/v1/chat/completions"),
+            body=None,
+        )
+        self.status_code = 400
+
+
+class _SequencedCompletions(_FakeCompletions):
+    def __init__(self, responses: list) -> None:
+        super().__init__(responses)
+        self._responses = list(responses)
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeStream(item)
+
+
+@pytest.mark.parametrize("status_code", [400, 422])
+def test_unsupported_effort_is_dropped_once_and_remembered(status_code: int) -> None:
+    payload = (
+        '{"role": "fundamental", "view": "护城河稳定", '
+        '"key_signals": ["ROE"], "confidence": "high"}'
+    )
+    settings = replace(Settings(), ark_api_key="test-key")
+    llm = _resolved(
+        profile_id=f"p-{status_code}",
+        model=f"m-effort-{status_code}",
+        effort="high",
+    )
+    events: list[dict] = []
+    completions = _SequencedCompletions(
+        [
+            _EffortUnsupported(status_code),
+            [_chunk(payload)],
+        ]
+    )
+    client = ArkResearchClient(settings, llm=llm, event_sink=events.append)
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))  # type: ignore[assignment]
+
+    result = client._structured("系统", "用户", RoleLens, max_tokens=1000)
+
+    assert result.role == "fundamental"
+    assert len(completions.calls) == 2
+    assert completions.calls[0]["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in completions.calls[1]
+    assert any(
+        event["event_type"] == "model_retry"
+        and event["stage"] == "reasoning_effort_dropped"
+        for event in events
+    )
+
+    # 同一档案 + 地址 + 模型第二次直接不带参数，不再试探
+    again_events: list[dict] = []
+    again = _SequencedCompletions([[_chunk(payload)]])
+    second = ArkResearchClient(settings, llm=llm, event_sink=again_events.append)
+    second.client = SimpleNamespace(chat=SimpleNamespace(completions=again))  # type: ignore[assignment]
+    second._structured("系统", "用户", RoleLens, max_tokens=1000)
+
+    assert len(again.calls) == 1
+    assert "reasoning_effort" not in again.calls[0]
+    assert not any(event["event_type"] == "model_retry" for event in again_events)
+
+
+def test_other_bad_request_with_effort_is_not_swallowed() -> None:
+    settings = replace(Settings(), ark_api_key="test-key")
+    llm = _resolved(profile_id="p-other", model="m-other", effort="high")
+    completions = _SequencedCompletions([_BadRequest()])
+    client = ArkResearchClient(settings, llm=llm)
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))  # type: ignore[assignment]
+
+    with pytest.raises(RuntimeError, match="模型调用失败"):
+        client._structured("系统", "用户", RoleLens, max_tokens=1000)
+
+    assert len(completions.calls) == 1
+
+
+def _tool_call_chunk(
+    *,
+    call_id: str | None = None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int = 0,
+) -> SimpleNamespace:
+    delta = SimpleNamespace(
+        content=None,
+        tool_calls=[
+            SimpleNamespace(
+                index=index,
+                id=call_id,
+                function=SimpleNamespace(name=name, arguments=arguments),
+            )
+        ],
+    )
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)], usage=None)
+
+
+_TOOL_SPEC = {
+    "type": "function",
+    "function": {"name": "list_triggers", "description": "查提醒", "parameters": {}},
+}
+
+
+def test_stream_tool_turn_accumulates_tool_call_chunks_and_reports_progress() -> None:
+    chunks = [
+        _tool_call_chunk(call_id="call_1", name="list_triggers", arguments=""),
+        _tool_call_chunk(arguments='{"a":'),
+        _tool_call_chunk(arguments="1}"),
+    ]
+    client, completions = _client(chunks)
+
+    events = list(
+        client.stream_tool_turn(
+            [{"role": "user", "content": "查提醒"}], [_TOOL_SPEC], max_tokens=500
+        )
+    )
+
+    assert [event["type"] for event in events] == ["tool_progress", "message"]
+    assert events[0]["name"] == "list_triggers"
+    assert events[0]["index"] == 0
+    message = events[1]["message"]
+    assert message.content == ""
+    assert len(message.tool_calls) == 1
+    tool_call = message.tool_calls[0]
+    assert tool_call.id == "call_1"
+    assert tool_call.function.name == "list_triggers"
+    assert tool_call.function.arguments == '{"a":1}'
+    call = completions.calls[0]
+    assert call["stream"] is True
+    assert call["stream_options"] == {"include_usage": True}
+    assert call["tools"] == [_TOOL_SPEC]
+    assert call["tool_choice"] == "auto"
+
+
+def test_stream_tool_turn_streams_content_deltas_in_order() -> None:
+    chunks = [_chunk("第一段"), _chunk("第二段")]
+    client, completions = _client(chunks)
+
+    events = list(
+        client.stream_tool_turn(
+            [{"role": "user", "content": "问题"}], [_TOOL_SPEC], max_tokens=500
+        )
+    )
+
+    assert [event["type"] for event in events] == ["delta", "delta", "message"]
+    assert [event["text"] for event in events if event["type"] == "delta"] == [
+        "第一段",
+        "第二段",
+    ]
+    assert events[-1]["message"].content == "第一段第二段"
+    assert events[-1]["message"].tool_calls == []
+    assert completions.calls[0]["stream"] is True
+
+
+class _ToolStreamRejectingCompletions:
+    """第一次带 stream+tools 返回 400，非流式带 tools 正常返回工具调用。"""
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if kwargs.get("stream") and kwargs.get("tools"):
+            raise _BadRequest("streaming with tools is not supported")
+        if kwargs.get("tools"):
+            message = SimpleNamespace(
+                content="",
+                tool_calls=[
+                    SimpleNamespace(
+                        id="call_1",
+                        function=SimpleNamespace(name="list_triggers", arguments="{}"),
+                    )
+                ],
+            )
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        return _FakeStream([])
+
+
+def test_stream_tool_turn_falls_back_to_non_stream_when_provider_rejects() -> None:
+    settings = replace(Settings(), ark_api_key="test-key")
+    client = ArkResearchClient(settings, model="m-stream-tool-fallback")
+    completions = _ToolStreamRejectingCompletions()
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))  # type: ignore[assignment]
+    messages = [{"role": "user", "content": "查提醒"}]
+
+    events = list(client.stream_tool_turn(messages, [_TOOL_SPEC], max_tokens=500))
+
+    assert [event["type"] for event in events] == ["message"]
+    assert events[0]["message"].tool_calls[0].function.name == "list_triggers"
+    assert len(completions.calls) == 2
+    assert completions.calls[0]["stream"] is True
+    assert completions.calls[0]["tools"] == [_TOOL_SPEC]
+    assert "stream" not in completions.calls[1]
+    assert completions.calls[1]["tools"] == [_TOOL_SPEC]
+
+    # 记住这家不支持流式工具调用：下一次直接非流式，不再白挨一次 400
+    completions.calls.clear()
+    again = list(client.stream_tool_turn(messages, [_TOOL_SPEC], max_tokens=500))
+    assert [event["type"] for event in again] == ["message"]
+    assert len(completions.calls) == 1
+    assert "stream" not in completions.calls[0]

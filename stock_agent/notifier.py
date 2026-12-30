@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import requests
 
-from stock_agent import connections
+from stock_agent import auth, connections
 from stock_agent.config import Settings
 from stock_agent.feishu_integration import FeishuCredentialStore
 
@@ -35,6 +35,8 @@ class FeishuNotifier:
         return base64.b64encode(digest).decode("utf-8")
 
     def send(self, title: str, body: str, link: str | None = None) -> bool:
+        if not auth.owner_or_background():
+            return False
         credentials = self.credential_store.load()
         if credentials and credentials.open_id:
             return self._send_as_app(
@@ -121,7 +123,7 @@ class WecomBotNotifier:
         return bool(self.webhook_url)
 
     def send(self, title: str, body: str, link: str | None = None) -> bool:
-        if not self.configured:
+        if not auth.owner_or_background() or not self.configured:
             return False
         lines = [f"**{title}**", "", body]
         if link:
@@ -151,7 +153,7 @@ class WebhookNotifier:
         return bool(self.url)
 
     def send(self, title: str, body: str, link: str | None = None) -> bool:
-        if not self.configured:
+        if not auth.owner_or_background() or not self.configured:
             return False
         response = requests.post(
             self.url,
@@ -189,6 +191,8 @@ class NotificationHub:
         return [name for name, _ in self._channels]
 
     def deliver(self, title: str, body: str, link: str | None = None) -> list[Delivery]:
+        if not auth.owner_or_background():
+            return []
         results: list[Delivery] = []
         for name, channel in self._channels:
             try:
@@ -207,7 +211,12 @@ class NotificationHub:
 
 
 def build_notifier(settings: Settings) -> NotificationHub:
-    """按连接中心 + 环境变量组装当前启用的通知渠道。"""
+    """按连接中心 + 环境变量组装当前启用的通知渠道。
+
+    非主人账号的请求不组装任何外发渠道：飞书 / 企微 / Webhook 均不发送。
+    """
+    if not auth.owner_or_background():
+        return NotificationHub([])
     channels: list[tuple[str, object]] = []
     feishu = FeishuNotifier(settings)
     if feishu.configured:

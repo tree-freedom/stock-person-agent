@@ -1,8 +1,10 @@
-"""应用内单账号登录：账号密码登录、会话 cookie 与请求级鉴权。
+"""应用内账号登录：账号密码登录、会话 cookie 与请求级鉴权。
 
-只服务一个独立部署的本项目：没有注册、没有多角色，也没有访客模式。
+账户来自本机 auth_users（角色 owner / user / test），业务数据按 user_id 严格隔离；
+旧 guest 账号在迁移时停用并清会话，不开放注册（主人通过管理页或 CLI 建号）。
 - 未登录访问 /api/* 返回 401；
-- 登录后所有接口正常读写本机数据库；
+- 登录后请求只读写当前账号的个人数据（主数据与全局配置共享）；
+- 系统设置与账号管理接口仅主人（owner）可调用，非主人返回 403；
 - 公网暴露时在反向代理前开启 HTTPS，并设置 AUTH_ENABLED=true 与账号密码。
 """
 
@@ -19,6 +21,7 @@ from http.cookies import SimpleCookie
 from typing import Any
 from urllib.parse import urlparse
 
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -56,6 +59,7 @@ class AuthContext:
     id: int
     username: str
     display_name: str
+    role: str = "user"
 
 
 _current_user: ContextVar[AuthContext | None] = ContextVar(
@@ -67,9 +71,36 @@ def current_user() -> AuthContext | None:
     return _current_user.get()
 
 
+def require_owner() -> AuthContext | None:
+    """FastAPI 依赖：系统设置与账号管理接口仅主人可用。
+
+    未开启登录时按本地主人放行；开启后未登录回 401，非 owner 回 403。
+    """
+    if not auth_enabled():
+        return None
+    ctx = current_user()
+    if ctx is None:
+        raise HTTPException(401, "请先登录")
+    if ctx.role != "owner":
+        raise HTTPException(403, "仅主人可以执行此操作")
+    return ctx
+
+
 def auth_enabled() -> bool:
     """测试会 monkeypatch 这个函数；生产看 AUTH_ENABLED。"""
     return bool(get_settings().auth_enabled)
+
+
+def owner_or_background() -> bool:
+    """当前动作是否按主人执行：未开启登录、后台任务（无请求上下文）或主人请求。
+
+    外发通知与全局运维 / 重扫动作都经过这道闸门：普通账号与测试账号登录后
+    返回 False，不能触发对外推送或全市场扫描。
+    """
+    if not auth_enabled():
+        return True
+    ctx = current_user()
+    return ctx is None or ctx.role == "owner"
 
 
 def _now() -> datetime:
@@ -155,6 +186,7 @@ def resolve_session(token: str | None) -> AuthContext | None:
                 id=int(user.id),
                 username=user.username,
                 display_name=user.display_name or user.username,
+                role=user.role or "user",
             )
     except SQLAlchemyError as exc:  # 数据库暂时不可用 ≠ 未登录
         logger.exception("解析登录会话失败")
@@ -173,6 +205,11 @@ def revoke_session(token: str | None) -> None:
 
 
 def upsert_user(db: Session, username: str, password: str) -> AuthUser:
+    """创建或更新登录账号。
+
+    已有账号不重置角色、不重新启用、不改显示名；只按需更新密码，避免启动逻辑
+    把主人的 owner 角色改回 user 或把已停用账号复活。
+    """
     username = (username or "").strip()
     if not username or not password:
         raise ValueError("登录账号和密码都不能为空")
@@ -186,17 +223,17 @@ def upsert_user(db: Session, username: str, password: str) -> AuthUser:
         )
         db.add(user)
     else:
-        user.role = "user"
-        user.disabled = False
-        user.display_name = username
         if not verify_password(password, user.password_hash):
             user.password_hash = hash_password(password)
+        if not (user.display_name or "").strip():
+            user.display_name = username
     db.commit()
     db.refresh(user)
     return user
 
 
 def bootstrap_user(settings: Settings) -> None:
+    """启动时初始化主人账号：只在缺失时创建，绝不改已有账号的角色/停用状态/密码。"""
     username = settings.auth_username.strip()
     password = settings.auth_password
     if not username or not password:
@@ -209,7 +246,20 @@ def bootstrap_user(settings: Settings) -> None:
         return
     try:
         with database.real_session_factory()() as db:
-            upsert_user(db, username, password)
+            existing = db.scalar(select(AuthUser).where(AuthUser.username == username))
+            if existing is None:
+                has_owner = db.scalar(
+                    select(AuthUser.id).where(AuthUser.role == "owner").limit(1)
+                )
+                db.add(
+                    AuthUser(
+                        username=username,
+                        password_hash=hash_password(password),
+                        role="owner" if has_owner is None else "user",
+                        display_name=username,
+                    )
+                )
+                db.commit()
     except Exception:  # noqa: BLE001 - 初始化失败不挡服务启动，但必须留痕
         logger.exception("初始化登录账号失败")
 
@@ -232,6 +282,7 @@ def authenticate_user(username: str, password: str) -> AuthContext | None:
             id=int(user.id),
             username=user.username,
             display_name=user.display_name or user.username,
+            role=user.role or "user",
         )
 
 
@@ -240,7 +291,12 @@ def me_payload(ctx: AuthContext | None) -> dict[str, Any]:
         return {
             "authenticated": True,
             "auth_enabled": False,
-            "user": {"id": 0, "username": "local", "display_name": "本地"},
+            "user": {
+                "id": 0,
+                "username": "local",
+                "display_name": "本地",
+                "role": "owner",
+            },
         }
     if ctx is None:
         return {"authenticated": False, "auth_enabled": True, "user": None}
@@ -251,6 +307,7 @@ def me_payload(ctx: AuthContext | None) -> dict[str, Any]:
             "id": ctx.id,
             "username": ctx.username,
             "display_name": ctx.display_name,
+            "role": ctx.role,
         },
     }
 

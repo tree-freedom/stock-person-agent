@@ -52,6 +52,8 @@ from stock_agent.database import (
     TriggerEvent,
     TriggerEventAck,
     Watchlist,
+    local_owner_id,
+    session_user_id,
 )
 from stock_agent.progress import ResearchProgress, read_status
 from stock_agent.repository import list_trigger_events, list_triggers
@@ -101,6 +103,7 @@ TOOL_LABELS: dict[str, str] = {
     "update_today_item": "处理今日推荐",
     "resolve_checkpoint": "判定判断点",
     "add_memory_note": "记进记忆",
+    "propose_memory_correction": "生成记忆纠正确认卡",
 }
 
 BRIEF_FIELDS = (
@@ -537,6 +540,28 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"text": {"type": "string"}},
                 "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_memory_correction",
+            "description": (
+                "用户在对话里纠正你之前的说法或偏好（例如「以后别这样」「记错了」「不是这样」）时调用："
+                "只生成一张「记忆纠正确认卡」，不写记忆、不直接修改文档。"
+                "传 quote（用户这次说的原话，原样保留）和 content（纠正后要长期记住的一句话，"
+                "尽量沿用用户说法）。"
+                "系统会自动带上今天日期；调用后必须告诉用户点卡片上的「确认写入」才会写进「偏好与纠正」，"
+                "没点确认前不能声称已经改好。不要把进展、待办写进记忆。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "quote": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["quote", "content"],
             },
         },
     },
@@ -1038,12 +1063,19 @@ def _update_watchlist_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _start_research_background(security_id: int, settings: Any) -> None:
+def _start_research_background(
+    security_id: int, settings: Any, user_id: int | None = None
+) -> None:
     """先把 running 落库再起后台线程：SSE 立刻返回，研究进度可在个股页看到。"""
-    ResearchProgress(security_id).start()
+    if user_id is None:
+        ResearchProgress(security_id).start()
+        job_args: tuple[Any, ...] = (settings, security_id)
+    else:
+        ResearchProgress(security_id, user_id=user_id).start()
+        job_args = (settings, security_id, user_id)
     threading.Thread(
         target=run_research_job,
-        args=(settings, security_id),
+        args=job_args,
         daemon=True,
         name=f"assistant-research-{security_id}",
     ).start()
@@ -1074,8 +1106,14 @@ def _start_research(db: Session, args: dict[str, Any], settings: Any) -> dict[st
             "error": f"该标的研究正在进行（{current.get('stage') or '进行中'}），完成后再发起",
             "security_id": security.id,
         }
+    uid = session_user_id(db)
+    if uid is None:
+        return {"error": "当前会话没有绑定用户作用域，不能发起研究"}
     try:
-        _start_research_background(security.id, settings)
+        if uid == local_owner_id(db):
+            _start_research_background(security.id, settings)
+        else:
+            _start_research_background(security.id, settings, user_id=uid)
     except Exception as exc:  # noqa: BLE001 - 启动失败交回模型，别让工具循环挂掉
         logger.warning("助理发起研究失败 %s：%s", security.symbol, exc)
         return {"error": f"发起研究失败：{type(exc).__name__}: {exc}"[:200]}
@@ -1119,7 +1157,11 @@ def _cancel_research(db: Session, args: dict[str, Any]) -> dict[str, Any]:
             "name": security.name,
             "message": "已经在停止中：当前步骤结束后退出，不能说已经立刻停掉。",
         }
-    db.merge(ResearchCancel(security_id=security.id))
+    existing = db.scalar(
+        select(ResearchCancel).where(ResearchCancel.security_id == security.id)
+    )
+    if existing is None:
+        db.add(ResearchCancel(security_id=security.id))
     row.status = "cancelling"
     row.detail = "正在停止：当前步骤结束后退出"
     row.updated_at = datetime.now(UTC)
@@ -1472,6 +1514,35 @@ def _add_memory_note(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _propose_memory_correction(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    """只生成记忆纠正确认卡（带日期和用户原话），绝不直接改记忆文档。"""
+    quote = str(args.get("quote") or "").strip()
+    content = " ".join(str(args.get("content") or "").split())
+    if not quote:
+        return {"error": "quote 要给用户这次说的原话"}
+    if not content:
+        return {"error": "content 要给纠正后要记住的一句话"}
+    if len(quote) > memory_document.MAX_NOTE_CHARS:
+        quote = quote[: memory_document.MAX_NOTE_CHARS]
+    if len(content) > memory_document.MAX_NOTE_CHARS:
+        return {"error": f"content 最多 {memory_document.MAX_NOTE_CHARS} 字"}
+    proposal = {
+        "action": "correct_memory",
+        "section": memory_document.SECTION_PREFERENCES,
+        "date": memory_document.today_beijing(),
+        "quote": quote,
+        "content": content,
+    }
+    return {
+        "ok": True,
+        "proposal": proposal,
+        "message": (
+            "已生成记忆纠正确认卡，等用户在卡片上点「确认写入」后才会写进「偏好与纠正」；"
+            "没点确认前不要对用户说已经改好。"
+        ),
+    }
+
+
 _HANDLERS = {
     "get_security_brief": _get_security_brief,
     "get_security_financials": _get_security_financials,
@@ -1493,6 +1564,7 @@ _HANDLERS = {
     "update_today_item": _update_today_item,
     "resolve_checkpoint": _resolve_checkpoint,
     "add_memory_note": _add_memory_note,
+    "propose_memory_correction": _propose_memory_correction,
 }
 
 
@@ -1511,7 +1583,7 @@ def call(
         if handler is not None:
             return handler(db, args)
         if name in kernel_tools.HANDLERS:
-            return kernel_tools.call(db, name, args)
+            return kernel_tools.call(db, name, args, settings)
         return {"error": f"未知工具：{name}"}
     except Exception as exc:  # noqa: BLE001 - 工具异常不能让工具循环挂掉
         try:

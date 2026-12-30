@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -36,8 +37,47 @@ class ResearchClient(Protocol):
 ClientFactory = Callable[[Settings, EventSink], ResearchClient]
 
 
-def _default_client_factory(settings: Settings, sink: EventSink) -> ResearchClient:
-    return ArkResearchClient(settings, event_sink=sink)
+logger = logging.getLogger(__name__)
+
+
+def _resolve_evaluation_llm(settings: Settings, model_override: str | None = None):
+    """评测角色配置：读库失败（例如还没建表）时回退默认档案 / 环境变量。"""
+    from stock_agent import app_settings
+
+    try:
+        from stock_agent.database import SessionLocal
+
+        session = SessionLocal()
+        try:
+            return app_settings.resolve_llm(
+                session,
+                "evaluation",
+                settings,
+                model_override=model_override,
+            )
+        finally:
+            session.close()
+    except Exception as exc:  # noqa: BLE001 - 评测命令要能在没有库时照常跑
+        logger.warning("读取评测模型配置失败，回退默认配置：%s", exc)
+        return app_settings.resolve_llm(
+            None,
+            "evaluation",
+            settings,
+            model_override=model_override,
+        )
+
+
+def _default_client_factory(
+    settings: Settings, sink: EventSink, *, model_override: str | None = None
+) -> ResearchClient:
+    resolved = _resolve_evaluation_llm(settings, model_override)
+    return ArkResearchClient(
+        settings,
+        event_sink=sink,
+        model=resolved.model,
+        effort=resolved.effort,
+        llm=resolved,
+    )
 
 
 class FixtureExecutionAdapter:
@@ -47,11 +87,16 @@ class FixtureExecutionAdapter:
         self,
         settings: Settings,
         artifact_store: ArtifactStore,
-        client_factory: ClientFactory = _default_client_factory,
+        client_factory: ClientFactory | None = None,
+        model_override: str | None = None,
     ) -> None:
         self.settings = settings
         self.artifact_store = artifact_store
-        self.client_factory = client_factory
+        self.model_override = model_override
+        self._uses_default_factory = (
+            client_factory is None or client_factory is _default_client_factory
+        )
+        self.client_factory = client_factory or _default_client_factory
 
     def execute(self, case: EvaluationCase) -> ResearchExecutionEvidence:
         started_at = datetime.now(UTC)
@@ -68,7 +113,14 @@ class FixtureExecutionAdapter:
         error_message = ""
         try:
             documents = self._build_documents(case, sink)
-            client = self.client_factory(self.settings, sink)
+            if self._uses_default_factory:
+                client = _default_client_factory(
+                    self.settings,
+                    sink,
+                    model_override=self.model_override,
+                )
+            else:
+                client = self.client_factory(self.settings, sink)
             if case.task_type == "deep_research":
                 context = research_context(documents, event_sink=sink)
                 output = client.deep_research(

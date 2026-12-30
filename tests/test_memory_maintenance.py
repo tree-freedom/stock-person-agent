@@ -313,3 +313,71 @@ def test_add_assistant_note_appends_once_and_records_revision() -> None:
         assert session.scalars(select(MemoryDocument)).one().content.endswith(
             "- 看不懂的生意不碰"
         )
+
+
+def test_refresh_memory_uses_background_role_profile(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """后台整理角色单独指定档案与模型时，自动整理记忆要用解析后的配置。"""
+    from stock_agent import app_settings, connections
+
+    settings = replace(
+        get_settings(),
+        ark_api_key="",
+        ark_base_url="https://env.example.com/v1",
+        ark_model="env-model",
+        connections_file=tmp_path / "connections.json",
+        feishu_webhook_url="",
+        feishu_signing_secret="",
+        feishu_credential_file=tmp_path / "feishu.json",
+    )
+    factory = _factory()
+    with factory() as session:
+        session.add(_trade("600001", "票1", reason="估值低"))
+        session.commit()
+        connections.save_llm_profile(
+            None,
+            {
+                "name": "主力",
+                "base_url": "https://default.example.com/v1",
+                "model": "default-model",
+                "api_key": "default-key",
+            },
+            settings,
+        )
+        created = connections.save_llm_profile(
+            None,
+            {
+                "name": "后台专用",
+                "base_url": "https://background.example.com/v1",
+                "model": "background-default",
+                "api_key": "background-key",
+            },
+            settings,
+        )
+        background_id = created["profiles"][1]["id"]
+        app_settings.set_model_roles(
+            session,
+            {"background": {"profile": background_id, "model": "background-model"}},
+            settings,
+        )
+        app_settings.set_research_effort(session, "low")
+        captured: dict = {}
+
+        class FakeClient:
+            def __init__(self, settings_arg, model=None, effort="", llm=None):
+                captured.update(model=model, effort=effort, llm=llm)
+
+            def update_memory(self, payload):
+                return MemoryUpdate(content="我的持仓\n- 持有票1", change_summary="自动整理")
+
+        monkeypatch.setattr("stock_agent.agent.ArkResearchClient", FakeClient)
+
+        result = refresh_memory(session, settings=settings)
+
+    assert result["updated"] is True
+    assert captured["llm"].profile_id == background_id
+    assert captured["llm"].base_url == "https://background.example.com/v1"
+    assert captured["llm"].api_key == "background-key"
+    assert captured["model"] == "background-model"
+    assert captured["effort"] == "low"

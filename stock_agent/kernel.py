@@ -26,9 +26,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from stock_agent import industry_scan, kernel_tools
-from stock_agent.app_settings import research_effort, research_model
+from stock_agent.app_settings import resolve_llm
 from stock_agent.config import Settings, get_settings
-from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ActivityFeedback,
     AgentTask,
@@ -36,6 +35,7 @@ from stock_agent.database import (
     JobRun,
     Security,
     SessionLocal,
+    bind_owner_scope,
 )
 
 logger = logging.getLogger(__name__)
@@ -288,6 +288,16 @@ def _normalize_payload(
     raise ValueError("任务类型只能是 deep_research 或 industry_scan")
 
 
+def is_b_share(market: str | None, code: str | None, industry: str | None = "") -> bool:
+    """A 股市场里的 B 股：行业标记为「B股」或代码段 900（沪 B）/ 200（深 B）。"""
+    if (industry or "").strip() == "B股":
+        return True
+    if (market or "").strip().upper() != "A":
+        return False
+    clean = (code or "").strip().split(".", 1)[0]
+    return clean.startswith("900") or clean.startswith("200")
+
+
 def create_task(
     db: Session,
     *,
@@ -300,12 +310,24 @@ def create_task(
     created_by: str = "agent",
     source: str = "agent",
     fingerprint: str = "",
+    settings: Settings | None = None,
 ) -> AgentTask:
     """往任务账本里加一条；同类型同参数且还在排队/执行中的不重复排。"""
     clean_kind = (kind or "").strip()
     if clean_kind not in TASK_KINDS:
         raise ValueError("任务类型只能是 deep_research 或 industry_scan")
     normalized, security = _normalize_payload(db, clean_kind, payload)
+    effective_settings = settings or get_settings()
+    if (
+        clean_kind == "deep_research"
+        and security is not None
+        and not effective_settings.enable_b_share_auto_research
+        and is_b_share(security.market, security.code, security.industry)
+    ):
+        raise ValueError(
+            f"B 股自动深研已关闭：{security.name}（{security.code}）暂无可用财报/公告源，"
+            "不自动排队；需要时请在个股页手动发起研究"
+        )
     payload_text = payload_json(normalized)
     duplicate = db.scalars(
         select(AgentTask)
@@ -422,7 +444,7 @@ def _next_local_midnight_plus(settings: Settings, now: datetime, minutes: int = 
 
 def recover_interrupted(reason: str = "服务重启，任务中断") -> int:
     """启动时把残留的 running 任务收尾，避免永远挂在进行中。"""
-    db = SessionLocal()
+    db = bind_owner_scope(SessionLocal())
     try:
         rows = list(db.scalars(select(AgentTask).where(AgentTask.status == "running")).all())
         now = _now()
@@ -520,8 +542,15 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
     weekdays = "一二三四五六日"
     holdings = kernel_tools.call(db, "list_holdings", {}).get("items", [])
     watch = kernel_tools.call(db, "list_watchlist", {}).get("items", [])
+    if not settings.enable_b_share_auto_research:
+        # 关闭期间别让模型在状态里看到 B 股又去安排自动深研
+        watch = [
+            item
+            for item in watch
+            if not is_b_share(item.get("market"), item.get("code"), item.get("industry"))
+        ]
     pending = kernel_tools.call(db, "list_signals", {"limit": 5}).get("items", [])
-    plan_data = kernel_tools.call(db, "list_plans", {})
+    plan_data = kernel_tools.call(db, "list_plans", {}, settings)
     agenda = [
         {
             "id": row.id,
@@ -541,7 +570,7 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
         }
         for row in _recent_task_rows(db, limit=5)
     ]
-    return {
+    payload = {
         "当前时间": f"{local:%Y-%m-%d %H:%M} 周{weekdays[local.weekday()]}",
         "今日已醒来": _wakes_today(db, settings, now),
         "每日唤醒上限": settings.kernel_max_wakes_per_day,
@@ -561,6 +590,11 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
         "当前计划": [row.get("title") for row in plan_data.get("plans", [])[:6]],
         "未处理阻碍": [row.get("title") for row in plan_data.get("blockers", [])[:6]],
     }
+    if not settings.enable_b_share_auto_research:
+        payload["自动深研限制"] = (
+            "B 股暂无可用财报/公告源，自动深研已关闭；不要为 B 股排 deep_research 任务"
+        )
+    return payload
 
 
 # ---------------------------------------------------------------- 工具循环
@@ -616,6 +650,7 @@ def _tool_schedule_task(
             due_at=_now() + timedelta(minutes=delay) if delay else _now(),
             priority=_coerce_int(args.get("priority"), 0),
             created_by="agent",
+            settings=settings,
         )
     except ValueError as exc:
         return {"error": str(exc)}
@@ -642,7 +677,7 @@ def _execute_tool(
 ) -> dict[str, Any]:
     if name == "schedule_task":
         return _tool_schedule_task(db, args, ctx, settings)
-    result = kernel_tools.call(db, name, args)
+    result = kernel_tools.call(db, name, args, settings)
     if name == "scan_industries" and not result.get("error"):
         ctx["inspected"] = True
     return result
@@ -761,15 +796,14 @@ def wake(
     created: list[dict[str, Any]] = []
     inspected = False
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             run = JobRun(job_name=TICK_JOB, status="running")
             db.add(run)
             db.commit()
             run_id = run.id
             active_client = client
-            model = research_model(db, settings)
-            effort = research_effort(db, settings)
+            resolved = resolve_llm(db, "background", settings)
             payload = build_state_payload(db, settings, current)
         finally:
             db.close()
@@ -779,18 +813,23 @@ def wake(
         result: dict[str, Any] = {}
         next_minutes = settings.kernel_idle_minutes
         try:
-            if not llm_configured(settings) and active_client is None:
+            if not resolved.configured and active_client is None:
                 raise RuntimeError("未配置模型密钥")
             if active_client is None:
                 from stock_agent.agent import ArkResearchClient
 
-                active_client = ArkResearchClient(settings, model=model, effort=effort)
+                active_client = ArkResearchClient(
+                    settings,
+                    model=resolved.model,
+                    effort=resolved.effort,
+                    llm=resolved,
+                )
             messages: list[dict[str, Any]] = [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
             ]
             ctx: dict[str, Any] = {"created": [], "tool_calls": 0, "inspected": False}
-            tool_db = SessionLocal()
+            tool_db = bind_owner_scope(SessionLocal())
             try:
                 result = _run_tool_loop(tool_db, active_client, messages, ctx, settings)
             finally:
@@ -812,7 +851,7 @@ def wake(
             detail = _compose_detail(
                 {"created": created, "inspected": inspected}, result, next_at, settings
             )
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             row = db.get(JobRun, run_id)
             if row is not None:
@@ -845,7 +884,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
     """执行一条自主任务（同步）：deep_research 调现有深研；industry_scan 跑行业聚合。"""
     settings = settings or get_settings()
     now = _now()
-    db = SessionLocal()
+    db = bind_owner_scope(SessionLocal())
     try:
         task = db.get(AgentTask, task_id) if task_id is not None else None
         if task is None or task.status not in ("queued", "running"):
@@ -869,7 +908,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
     detail = ""
     try:
         if kind == "industry_scan":
-            work = SessionLocal()
+            work = bind_owner_scope(SessionLocal())
             try:
                 scanned = industry_scan.scan(work, market=str(payload.get("market") or "A"))
             finally:
@@ -880,40 +919,51 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
             if security_id <= 0:
                 raise ValueError("deep_research 任务缺少 security_id")
             name = f"个股 #{security_id}"
-            check = SessionLocal()
+            security = None
+            check = bind_owner_scope(SessionLocal())
             try:
                 security = check.get(Security, security_id)
                 if security is not None:
                     name = security.name
             finally:
                 check.close()
-            from stock_agent.services import run_research_job
-
-            run_research_job(settings, security_id)
-            research_run = None
-            check = SessionLocal()
-            try:
-                research_run = check.scalars(
-                    select(JobRun)
-                    .where(
-                        JobRun.job_name == f"deep_research:{security_id}",
-                        JobRun.started_at >= started_at,
-                    )
-                    .order_by(JobRun.id.desc())
-                    .limit(1)
-                ).first()
-                research_status = research_run.status if research_run is not None else ""
-                research_detail = (research_run.detail or "") if research_run is not None else ""
-            finally:
-                check.close()
-            if research_status == "success":
-                detail = f"自主研究：{name} 已完成——{research_detail or '研报已生成'}"
-            elif research_run is not None:
+            if (
+                security is not None
+                and not settings.enable_b_share_auto_research
+                and is_b_share(security.market, security.code, security.industry)
+            ):
                 status = "failed"
-                detail = f"自主研究：{name} 失败——{research_detail or research_status}"
+                detail = f"自主研究：{name} 已跳过——B 股自动深研已关闭"
             else:
-                status = "failed"
-                detail = f"自主研究：{name} 未留下研究记录"
+                from stock_agent.services import run_research_job
+
+                run_research_job(settings, security_id)
+                research_run = None
+                check = bind_owner_scope(SessionLocal())
+                try:
+                    research_run = check.scalars(
+                        select(JobRun)
+                        .where(
+                            JobRun.job_name == f"deep_research:{security_id}",
+                            JobRun.started_at >= started_at,
+                        )
+                        .order_by(JobRun.id.desc())
+                        .limit(1)
+                    ).first()
+                    research_status = research_run.status if research_run is not None else ""
+                    research_detail = (
+                        (research_run.detail or "") if research_run is not None else ""
+                    )
+                finally:
+                    check.close()
+                if research_status == "success":
+                    detail = f"自主研究：{name} 已完成——{research_detail or '研报已生成'}"
+                elif research_run is not None:
+                    status = "failed"
+                    detail = f"自主研究：{name} 失败——{research_detail or research_status}"
+                else:
+                    status = "failed"
+                    detail = f"自主研究：{name} 未留下研究记录"
         else:
             raise ValueError(f"未知任务类型：{kind}")
     except Exception as exc:  # noqa: BLE001 - 任务失败写回账本，不抛死执行器
@@ -922,7 +972,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
         logger.warning("自主任务 %s 失败：%s", task_id, exc)
 
     detail = detail[:MAX_DETAIL]
-    db2 = SessionLocal()
+    db2 = bind_owner_scope(SessionLocal())
     try:
         row = db2.get(AgentTask, task_id)
         run_row = db2.get(JobRun, run_id)
@@ -952,7 +1002,7 @@ def _start_due_task(settings: Settings) -> bool:
         return False
     task_id: int | None = None
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             task = _next_due(db, _now())
             task_id = task.id if task is not None else None
@@ -1014,7 +1064,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
     if not _check_lock.acquire(blocking=False):
         return {"skipped": "busy"}
     try:
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             state = load_state(db)
             if not state.get("enabled", True):
@@ -1023,7 +1073,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
         finally:
             db.close()
         _route_events(settings, now)
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             due = _next_due(db, now)
             due_id = due.id if due is not None else None
@@ -1033,7 +1083,7 @@ def check(settings: Settings | None = None) -> dict[str, Any]:
             started = _start_due_task(settings)
             return {"started_task": started, "task_id": due_id if started else None}
 
-        db = SessionLocal()
+        db = bind_owner_scope(SessionLocal())
         try:
             state = load_state(db)
             now = _now()

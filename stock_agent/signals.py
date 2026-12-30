@@ -30,6 +30,7 @@ from stock_agent.database import (
     Trade,
     ValuationSample,
     Watchlist,
+    bind_owner_scope,
 )
 from stock_agent.notifier import build_notifier
 from stock_agent.trades import (
@@ -334,6 +335,7 @@ def pending_signal(db: Session) -> dict[str, Any] | None:
 def scan_valuation_signals(settings: Settings) -> str:
     """信号扫描流水线：算信号 → 写库 → 飞书推一条。"""
     session = SessionLocal()
+    bind_owner_scope(session)
     run = JobRun(job_name="signal_scan")
     session.add(run)
     session.commit()

@@ -111,6 +111,18 @@ def _hk_sina_spot() -> str:
     return f"{rows} 行"
 
 
+def _hkex_spot() -> str:
+    """测港交所官方证券名单（备源/交叉校验）：复用 market 的下载解析与行数校验。"""
+    frame = market._hkex_hk_frame()
+    return f"{len(frame)} 只"
+
+
+def _exchange_spot() -> str:
+    """测真实主源：交易所官方名单，走 market 同一套取数与行数下限校验。"""
+    frame = market._exchange_a_frame()
+    return f"{len(frame)} 只"
+
+
 def _sina_spot() -> str:
     import akshare as ak
 
@@ -128,6 +140,7 @@ def _akshare_interface() -> str:
     import akshare as ak
 
     required = (
+        "stock_info_a_code_name",
         "stock_zh_a_spot_em",
         "stock_zh_a_spot_sina",
         "stock_hk_spot_em",
@@ -238,10 +251,17 @@ def checks() -> list[SourceCheck]:
             runner=_fundamentals_f10,
         ),
         SourceCheck(
-            key="sina_spot",
-            label="新浪 A 股（主源）",
+            key="exchange_spot",
+            label="交易所 A 股（主源）",
             group="A股代码表",
             role="primary",
+            runner=_exchange_spot,
+        ),
+        SourceCheck(
+            key="sina_spot",
+            label="新浪 A 股（备源）",
+            group="A股代码表",
+            role="backup",
             runner=_sina_spot,
         ),
         SourceCheck(
@@ -257,6 +277,13 @@ def checks() -> list[SourceCheck]:
             group="港股代码表",
             role="primary",
             runner=_hk_sina_spot,
+        ),
+        SourceCheck(
+            key="hkex_spot",
+            label="港交所港股（备源）",
+            group="港股代码表",
+            role="backup",
+            runner=_hkex_spot,
         ),
         SourceCheck(
             key="hk_spot",
@@ -333,12 +360,13 @@ def run_checks() -> list[dict[str, Any]]:
 def verdict(results: list[dict[str, Any]]) -> dict[str, Any]:
     """按兜底链分组判定状态。
 
-    - 组内全部失败 → down：真的没数据了
-    - 主源失败、还有源在跑 → degraded：正在用次等数据（primary_down）
+    - 组内成员源（primary / backup）全部失败 → down：真的没数据了
+    - 主源失败、还有成员源在跑 → degraded：正在用次等数据（primary_down）
     - 只有备用/加速源掉线 → ok：出数不受影响，记进 redundancy_lost 让人看得见
 
     "备用源挂了"刻意不算降级：东财常年被家庭 IP 限流，把它算降级，
-    页面会永远挂黄标，真出事时反而看不出差别。
+    页面会永远挂黄标，真出事时反而看不出差别。加速源（accelerate）只补字段、
+    不顶替成员源：它活着也不能把成员源全挂的组判成可用。
     """
     groups: dict[str, list[dict[str, Any]]] = {}
     for item in results:
@@ -348,7 +376,7 @@ def verdict(results: list[dict[str, Any]]) -> dict[str, Any]:
     primary_down: list[str] = []
     redundancy_lost: list[str] = []
     for name, items in groups.items():
-        alive = [item for item in items if item["ok"]]
+        alive = [item for item in items if item["ok"] and item["role"] != ACCELERATE]
         if not alive:
             down_groups.append(name)
             continue

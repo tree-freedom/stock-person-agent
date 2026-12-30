@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, TypeVar
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from openai import APIConnectionError, APIError, APITimeoutError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from stock_agent import connections
 from stock_agent.config import Settings
+
+if TYPE_CHECKING:
+    from stock_agent.app_settings import ResolvedLlm
 from stock_agent.models import (
     CandidateNote,
     ChangeAssessment,
@@ -39,6 +45,100 @@ from stock_agent.prompts import (
 )
 
 T = TypeVar("T", bound=BaseModel)
+logger = logging.getLogger(__name__)
+
+# 已确认不支持 reasoning_effort 的「档案 + 地址 + 模型」；同一进程内不再重复试探
+_UNSUPPORTED_EFFORT_KEYS: set[str] = set()
+_EFFORT_LOCK = threading.Lock()
+# 已确认不支持「stream=True + tools」的服务商；下一轮直接走非流式，免得每次多挨一次 400
+_UNSUPPORTED_STREAM_TOOL_KEYS: set[str] = set()
+_STREAM_TOOL_LOCK = threading.Lock()
+
+
+def clear_stream_tool_support_cache() -> None:
+    """清掉「服务商不支持流式工具调用」的进程内记忆。"""
+    with _STREAM_TOOL_LOCK:
+        _UNSUPPORTED_STREAM_TOOL_KEYS.clear()
+
+
+def clear_effort_support_cache() -> None:
+    """测试或切换配置后清掉「模型不支持推理等级 / 流式工具调用」的进程内记忆。"""
+    with _EFFORT_LOCK:
+        _UNSUPPORTED_EFFORT_KEYS.clear()
+    clear_stream_tool_support_cache()
+
+
+def _error_status_code(exc: APIError) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+    try:
+        return int(status) if status is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_effort_unsupported_error(exc: APIError) -> bool:
+    """只认 400/422 且明确说 reasoning_effort 不支持/未知，其他错误不吞。"""
+    if _error_status_code(exc) not in (400, 422):
+        return False
+    parts = [
+        str(exc),
+        str(getattr(exc, "body", "") or ""),
+        str(getattr(exc, "message", "") or ""),
+    ]
+    text = " ".join(parts).lower()
+    if "reasoning_effort" not in text and "reasoning effort" not in text:
+        return False
+    markers = (
+        "unsupported",
+        "not support",
+        "does not support",
+        "don't support",
+        "unknown",
+        "unrecognized",
+        "unexpected",
+        "extra",
+        "not permitted",
+        "not allowed",
+        "invalid parameter",
+        "unknown field",
+        "不支持",
+        "未知",
+        "无法识别",
+        "多余",
+        "不允许",
+    )
+    return any(marker in text for marker in markers)
+
+
+def _is_stream_tools_unsupported_error(exc: APIError) -> bool:
+    """服务商拒绝「stream=True + tools」：客户端错误或明确说流式不支持工具。"""
+    status = _error_status_code(exc)
+    if status in (400, 404, 405, 415, 422, 501):
+        return True
+    parts = [
+        str(exc),
+        str(getattr(exc, "body", "") or ""),
+        str(getattr(exc, "message", "") or ""),
+    ]
+    text = " ".join(parts).lower()
+    if "stream" not in text:
+        return False
+    tool_words = ("tool", "function", "tool_choice")
+    markers = (
+        "not support",
+        "unsupported",
+        "does not support",
+        "cannot",
+        "invalid",
+        "不支持",
+        "未知",
+    )
+    return any(word in text for word in tool_words) and any(
+        marker in text for marker in markers
+    )
 
 
 def _extract_json(text: str) -> str:
@@ -69,34 +169,96 @@ class ArkResearchClient:
         model: str | None = None,
         # 推理等级：空串不传参数，交给网关默认
         effort: str = "",
+        # app_settings.resolve_llm 解析好的档案/运行参数；不传保持旧行为
+        llm: ResolvedLlm | None = None,
     ) -> None:
-        llm = connections.llm_config(settings)
-        if not llm.api_key:
-            raise ValueError("尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY）")
-        self.model = (model or "").strip() or llm.model
-        self.effort = (effort or "").strip().lower()
-        self.timeout_seconds = settings.llm_timeout_seconds
+        if llm is not None:
+            if not llm.configured:
+                raise ValueError(
+                    "尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY）"
+                )
+            effective = connections.LlmConfig(
+                api_key=llm.api_key,
+                base_url=llm.base_url,
+                model=llm.model,
+                source=llm.source,
+                profile_id=llm.profile_id,
+                profile_name=llm.profile_name,
+            )
+            timeout_seconds = llm.timeout_seconds
+            max_retries = llm.max_retries
+            research_context_chars = llm.research_context_chars
+            resolved_effort = llm.effort
+        else:
+            effective = connections.llm_config(settings)
+            if not effective.configured:
+                raise ValueError(
+                    "尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY）"
+                )
+            timeout_seconds = settings.llm_timeout_seconds
+            max_retries = settings.llm_max_retries
+            research_context_chars = settings.research_context_chars
+            resolved_effort = ""
+        self.model = (model or "").strip() or effective.model
+        self.effort = (effort or "").strip().lower() or resolved_effort.strip().lower()
+        self.timeout_seconds = timeout_seconds
+        self.max_retries = max_retries
+        self.research_context_chars = research_context_chars
+        self.profile_id = effective.profile_id
+        self.base_url = effective.base_url
         self.client = OpenAI(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            timeout=settings.llm_timeout_seconds,
-            max_retries=settings.llm_max_retries,
+            # OpenAI SDK 不喜欢空 Key；本机 Ollama 不校验 Authorization，给占位值即可
+            api_key=effective.api_key or "ollama",
+            base_url=effective.base_url,
+            timeout=timeout_seconds,
+            max_retries=max_retries,
         )
         self.event_sink = event_sink
         self.on_token = on_token
 
+    def _effort_key(self) -> str:
+        return f"{self.profile_id}|{self.base_url.rstrip('/')}|{self.model}"
+
+    def _effort_suppressed(self) -> bool:
+        if not self.effort:
+            return False
+        with _EFFORT_LOCK:
+            return self._effort_key() in _UNSUPPORTED_EFFORT_KEYS
+
+    def _mark_effort_unsupported(self) -> None:
+        with _EFFORT_LOCK:
+            _UNSUPPORTED_EFFORT_KEYS.add(self._effort_key())
+
+    def _create_completion(self, **kwargs: Any) -> Any:
+        """带 reasoning_effort 的请求；模型明确不支持时去掉参数重试一次并记住。"""
+        if self._effort_suppressed():
+            return self.client.chat.completions.create(**kwargs)
+        try:
+            if self.effort:
+                return self.client.chat.completions.create(
+                    **kwargs, reasoning_effort=self.effort
+                )
+            return self.client.chat.completions.create(**kwargs)
+        except APIError as exc:
+            if not self.effort or not _is_effort_unsupported_error(exc):
+                raise
+            self._mark_effort_unsupported()
+            emit_event(
+                self.event_sink,
+                "model_retry",
+                "reasoning_effort_dropped",
+                model=self.model,
+            )
+            return self.client.chat.completions.create(**kwargs)
+
     def _stream_content(self, messages: list[dict[str, str]], max_tokens: int) -> tuple[str, dict]:
         """流式收集正文。非流式时整段生成要几十万毫秒没有读事件，读超时必然误杀。"""
-        extra: dict[str, Any] = {}
-        if self.effort:
-            extra["reasoning_effort"] = self.effort
-        stream = self.client.chat.completions.create(
+        stream = self._create_completion(
             model=self.model,
             messages=messages,  # type: ignore[arg-type]
             max_tokens=max_tokens,
             stream=True,
             stream_options={"include_usage": True},
-            **extra,
         )
         parts: list[str] = []
         usage: dict = {}
@@ -134,17 +296,13 @@ class ArkResearchClient:
         与 _stream_content 不同：不攒完整结果、不做重试——用户在看实时输出，
         中途断了就把错误交给调用方，不要悄悄整段重来。
         """
-        extra: dict[str, Any] = {}
-        if self.effort:
-            extra["reasoning_effort"] = self.effort
         try:
-            stream = self.client.chat.completions.create(
+            stream = self._create_completion(
                 model=self.model,
                 messages=[{"role": "system", "content": system}, *messages],  # type: ignore[list-item]
                 max_tokens=max_tokens,
                 stream=True,
                 stream_options={"include_usage": True},
-                **extra,
             )
             for chunk in stream:
                 if not chunk.choices:
@@ -199,23 +357,171 @@ class ArkResearchClient:
         常驻内核用：把状态与工具清单交给模型，让模型自己决定查什么 / 排什么事 /
         何时结束本轮。非流式，单轮短；失败直接抛 RuntimeError 由内核记录并退避。
         """
-        extra: dict[str, Any] = {}
-        if self.effort:
-            extra["reasoning_effort"] = self.effort
         try:
-            response = self.client.chat.completions.create(
+            response = self._create_completion(
                 model=self.model,
                 messages=messages,  # type: ignore[arg-type]
                 tools=tools,  # type: ignore[arg-type]
                 tool_choice="auto",
                 max_tokens=max_tokens,
-                **extra,
             )
         except APIError as exc:
             raise RuntimeError(f"模型调用失败：{exc}") from exc
         if not response.choices:
             raise RuntimeError("模型没有返回内容")
         return response.choices[0].message
+
+    def _stream_tools_suppressed(self) -> bool:
+        with _STREAM_TOOL_LOCK:
+            return self._effort_key() in _UNSUPPORTED_STREAM_TOOL_KEYS
+
+    def _mark_stream_tools_unsupported(self) -> None:
+        with _STREAM_TOOL_LOCK:
+            _UNSUPPORTED_STREAM_TOOL_KEYS.add(self._effort_key())
+
+    def _fallback_non_stream_tool_turn(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int,
+        exc: Exception,
+    ) -> Any:
+        """服务商不支持流式工具调用时退回非流式；成功一次就记住。"""
+        logger.warning("服务商不支持流式工具调用，退回非流式：%s", exc)
+        message = self.tool_turn(messages, tools, max_tokens)
+        self._mark_stream_tools_unsupported()
+        emit_event(
+            self.event_sink,
+            "model_retry",
+            "stream_tools_unsupported",
+            model=self.model,
+        )
+        return message
+
+    def stream_tool_turn(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        max_tokens: int = 2400,
+    ) -> Iterator[dict[str, Any]]:
+        """原生工具调用的一轮流式输出，边收正文增量边下发。
+
+        事件：{"type": "delta", "text"} 正文增量；
+        {"type": "tool_progress", "name", "index"} 工具名已出现（页面先显示「正在查」）；
+        {"type": "message", "message"} 本轮攒好的 assistant message（可能带 tool_calls）。
+
+        各家对「流式 + 工具调用」支持不一：被服务商拒绝时退回非流式 tool_turn 并记住，
+        原来能用的服务商不会因为改成流式而坏掉。
+        """
+        if self._stream_tools_suppressed():
+            yield {
+                "type": "message",
+                "message": self.tool_turn(messages, tools, max_tokens),
+            }
+            return
+        try:
+            stream = self._create_completion(
+                model=self.model,
+                messages=messages,  # type: ignore[arg-type]
+                tools=tools,  # type: ignore[arg-type]
+                tool_choice="auto",
+                max_tokens=max_tokens,
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+        except APIError as exc:
+            if _is_stream_tools_unsupported_error(exc):
+                yield {
+                    "type": "message",
+                    "message": self._fallback_non_stream_tool_turn(
+                        messages, tools, max_tokens, exc
+                    ),
+                }
+                return
+            raise RuntimeError(f"模型调用失败：{exc}") from exc
+
+        known_names = {
+            str((tool.get("function") or {}).get("name") or "")
+            for tool in tools
+            if isinstance(tool, dict) and isinstance(tool.get("function"), dict)
+        }
+        known_names.discard("")
+        content_parts: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        announced: set[int] = set()
+        last_index = 0
+        try:
+            for chunk in stream:
+                if not getattr(chunk, "choices", None):
+                    continue
+                delta = getattr(chunk.choices[0], "delta", None)
+                if delta is None:
+                    continue
+                for item in getattr(delta, "tool_calls", None) or []:
+                    raw_index = getattr(item, "index", None)
+                    try:
+                        index = int(raw_index) if raw_index is not None else last_index
+                    except (TypeError, ValueError):
+                        index = last_index
+                    last_index = index
+                    slot = calls.setdefault(
+                        index, {"id": "", "name": "", "arguments": ""}
+                    )
+                    call_id = str(getattr(item, "id", None) or "")
+                    if call_id and not slot["id"]:
+                        slot["id"] = call_id
+                    function = getattr(item, "function", None)
+                    name_piece = str(getattr(function, "name", None) or "")
+                    if name_piece and not slot["name"].endswith(name_piece):
+                        slot["name"] += name_piece
+                    arg_piece = str(getattr(function, "arguments", None) or "")
+                    if arg_piece:
+                        slot["arguments"] += arg_piece
+                    if index not in announced and (
+                        slot["name"] in known_names
+                        or (slot["name"] and slot["arguments"])
+                    ):
+                        announced.add(index)
+                        yield {
+                            "type": "tool_progress",
+                            "name": slot["name"],
+                            "index": index,
+                        }
+                text = getattr(delta, "content", None) or ""
+                if text:
+                    content_parts.append(text)
+                    yield {"type": "delta", "text": text}
+        except APIError as exc:
+            raise RuntimeError(f"模型调用失败：{exc}") from exc
+
+        for index in sorted(calls):
+            if index not in announced and calls[index]["name"]:
+                announced.add(index)
+                yield {
+                    "type": "tool_progress",
+                    "name": calls[index]["name"],
+                    "index": index,
+                }
+        tool_calls = [
+            SimpleNamespace(
+                index=index,
+                id=calls[index]["id"] or f"call_{index}",
+                type="function",
+                function=SimpleNamespace(
+                    name=calls[index]["name"],
+                    arguments=calls[index]["arguments"] or "{}",
+                ),
+            )
+            for index in sorted(calls)
+            if calls[index]["name"] or calls[index]["arguments"]
+        ]
+        yield {
+            "type": "message",
+            "message": SimpleNamespace(
+                content="".join(content_parts),
+                tool_calls=tool_calls,
+            ),
+        }
 
     def _structured(
         self,

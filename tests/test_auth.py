@@ -146,7 +146,7 @@ def test_auth_disabled_returns_local_user(auth_env, monkeypatch):
     assert me == {
         "authenticated": True,
         "auth_enabled": False,
-        "user": {"id": 0, "username": "local", "display_name": "本地"},
+        "user": {"id": 0, "username": "local", "display_name": "本地", "role": "owner"},
     }
     assert client.get("/api/dashboard").status_code == 200
     login = client.post("/api/auth/login", json={"username": "x", "password": "y"})

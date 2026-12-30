@@ -497,7 +497,11 @@ def test_financials_prefer_fresh_disk_cache(monkeypatch, factory, tmp_path) -> N
     cache_dir.mkdir(parents=True, exist_ok=True)
     (cache_dir / "A_600519.json").write_text(
         json.dumps(
-            {"fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "core": core},
+            {
+                "schema_version": fundamentals_source.CACHE_SCHEMA_VERSION,
+                "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "core": core,
+            },
             ensure_ascii=False,
         ),
         encoding="utf-8",
@@ -534,7 +538,13 @@ def test_financials_ignore_stale_disk_cache(monkeypatch, factory, tmp_path) -> N
     cache_dir.mkdir(parents=True, exist_ok=True)
     old = datetime.now() - timedelta(hours=48)
     (cache_dir / "A_600519.json").write_text(
-        json.dumps({"fetched_at": old.strftime("%Y-%m-%d %H:%M:%S"), "core": core}),
+        json.dumps(
+            {
+                "schema_version": fundamentals_source.CACHE_SCHEMA_VERSION,
+                "fetched_at": old.strftime("%Y-%m-%d %H:%M:%S"),
+                "core": core,
+            }
+        ),
         encoding="utf-8",
     )
     called: list[str] = []

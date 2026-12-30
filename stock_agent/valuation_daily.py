@@ -27,7 +27,13 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from stock_agent import evidence
-from stock_agent.database import SecurityUniverse, SessionLocal, ValuationDaily, init_db
+from stock_agent.database import (
+    SecurityUniverse,
+    SessionLocal,
+    ValuationDaily,
+    bind_owner_scope,
+    init_db,
+)
 from stock_agent.sources import baidu, hk
 
 logger = logging.getLogger(__name__)
@@ -143,6 +149,8 @@ def backfill(
         "points": {},
     }
     with SessionLocal() as db:
+        # 个人数据（买过的票）在批 1 统一按主人作用域读取，和别的个人后台任务一致
+        bind_owner_scope(db)
         codes = buy_codes(db, MARKET) if only_bought else universe_codes(db)
         if only_code:
             codes = [code for code in codes if code == only_code] or [only_code]

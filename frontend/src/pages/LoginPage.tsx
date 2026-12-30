@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { Button, Input } from 'antd'
 import { useAuth } from '../auth'
 
-/** 登录页：项目自己的单账号登录（账号 + 密码），没有访客入口。 */
+/** 登录页：项目自己的账号登录（账号 + 密码），没有访客入口。 */
 export default function LoginPage() {
   const { login } = useAuth()
   const [username, setUsername] = useState('')
