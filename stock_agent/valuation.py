@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -64,6 +65,12 @@ A_PERIOD_LOOKBACK = 4
 MARKETS = ("A", "HK")
 # 一次 executemany 送多少行：几十万行一次塞进去内存吃不消，切批送
 BULK_CHUNK = 5000
+# 港股日频回写每多少只提交一次：SQLite 写事务会挡住其他任务的写操作，
+# 批太大（原来 200 只约 10 秒）会把通知派发、价格轮询挡到超时。
+WRITE_BATCH = 50
+# 每批提交后让出一下写锁：SQLite 的 busy 重试不保证排队公平，
+# 刷新连续抢锁会让等待中的写入一直等到整轮跑完。
+WRITE_YIELD_SECONDS = 0.05
 
 
 def _today() -> date:
@@ -296,6 +303,7 @@ def _recompute(session: Session, market: str) -> int:
         entry["roe_trend_3y"] = _roe_trend(rows)
         entry["roe_now"] = rows[-1][1]
     if not metrics:
+        session.commit()
         return 0
     now = datetime.now(UTC)
     payload = []
@@ -317,6 +325,10 @@ def _recompute(session: Session, market: str) -> int:
                 "updated_at": now,
             }
         )
+    # 上面读样本/算分位可能花几秒。先结束只读事务再写：
+    # 否则 WAL 下拿着旧快照升级成写事务会直接撞 SQLITE_BUSY_SNAPSHOT，
+    # 也让写锁只覆盖最后这批 upsert。
+    session.commit()
     _upsert(
         session,
         ValuationMetric,
@@ -525,6 +537,8 @@ def refresh_a(session: Session, today: date | None = None) -> dict[str, Any]:
     if latest_sample is None or _week_key(trade_date) != _week_key(latest_sample):
         added = _store_samples(session, "A", rows)
     _prune_samples(session, "A", _window_start(today).isoformat())
+    # 先把当前值/样本/清理这个短事务提交，重算的读和计算在只读事务里做，不占写锁
+    session.commit()
     metrics = _recompute(session, "A")
     session.commit()
     return {
@@ -557,7 +571,10 @@ def _refresh_a_periods(session: Session, today: date | None = None) -> int:
     新一期出来时它已经在窗口里了。
     """
     if _periods_are_fresh(session, "A"):
+        session.commit()
         return 0
+    # 先结束只读查询事务，网络请求期间不占任何事务/快照
+    session.commit()
     report_dates = _quarter_ends(today or _today(), A_PERIOD_LOOKBACK)
     roe_rows = valuation_source.fetch_a_roe_rows(report_dates)
     if not roe_rows:
@@ -567,15 +584,25 @@ def _refresh_a_periods(session: Session, today: date | None = None) -> int:
         periods.setdefault(row["code"], []).append(
             {"report_date": row["report_date"], "roe": row["roe"]}
         )
-    return _store_periods(session, "A", periods)
+    stored = _store_periods(session, "A", periods)
+    # 写完立刻提交：不能把写锁带到后面的行情网络请求和重算里
+    session.commit()
+    return stored
 
 
 def _refresh_hk_periods(session: Session, codes: list[str]) -> int:
     """港股多期财务：24 小时内取过就跳过，新报告期出来自然会被补上。"""
     if _periods_are_fresh(session, "HK"):
+        session.commit()
         return 0
+    # 先结束只读查询事务，网络请求期间不占任何事务/快照
+    session.commit()
     periods = valuation_source.fetch_hk_periods(codes)
-    return _store_periods(session, "HK", periods)
+    stored = _store_periods(session, "HK", periods)
+    # 写完立刻提交：后面还有约 5 分钟的百度网络拉取，
+    # 这里不提交就会把 SQLite 写锁一直带过去，别的任务全被挡成 database is locked。
+    session.commit()
+    return stored
 
 
 def refresh_hk(session: Session, today: date | None = None) -> dict[str, Any]:
@@ -607,10 +634,13 @@ def refresh_hk(session: Session, today: date | None = None) -> dict[str, Any]:
     written = 0
     for index, (code, rows) in enumerate(sorted(ok.items()), start=1):
         written += _store_daily(session, code, rows, replace=False)
-        if index % 200 == 0:
+        if index % WRITE_BATCH == 0:
             session.commit()
+            time.sleep(WRITE_YIELD_SECONDS)
     session.commit()
     latest = sync_hk_current(session, ok)
+    # 当前值写完先提交：重算要读 130 多万行日频样本，不能拿着写锁读
+    session.commit()
     metrics = _recompute(session, "HK")
     session.commit()
     return {

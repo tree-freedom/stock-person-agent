@@ -288,6 +288,16 @@ def _normalize_payload(
     raise ValueError("任务类型只能是 deep_research 或 industry_scan")
 
 
+def is_b_share(market: str | None, code: str | None, industry: str | None = "") -> bool:
+    """A 股市场里的 B 股：行业标记为「B股」或代码段 900（沪 B）/ 200（深 B）。"""
+    if (industry or "").strip() == "B股":
+        return True
+    if (market or "").strip().upper() != "A":
+        return False
+    clean = (code or "").strip().split(".", 1)[0]
+    return clean.startswith("900") or clean.startswith("200")
+
+
 def create_task(
     db: Session,
     *,
@@ -300,12 +310,24 @@ def create_task(
     created_by: str = "agent",
     source: str = "agent",
     fingerprint: str = "",
+    settings: Settings | None = None,
 ) -> AgentTask:
     """往任务账本里加一条；同类型同参数且还在排队/执行中的不重复排。"""
     clean_kind = (kind or "").strip()
     if clean_kind not in TASK_KINDS:
         raise ValueError("任务类型只能是 deep_research 或 industry_scan")
     normalized, security = _normalize_payload(db, clean_kind, payload)
+    effective_settings = settings or get_settings()
+    if (
+        clean_kind == "deep_research"
+        and security is not None
+        and not effective_settings.enable_b_share_auto_research
+        and is_b_share(security.market, security.code, security.industry)
+    ):
+        raise ValueError(
+            f"B 股自动深研已关闭：{security.name}（{security.code}）暂无可用财报/公告源，"
+            "不自动排队；需要时请在个股页手动发起研究"
+        )
     payload_text = payload_json(normalized)
     duplicate = db.scalars(
         select(AgentTask)
@@ -520,6 +542,13 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
     weekdays = "一二三四五六日"
     holdings = kernel_tools.call(db, "list_holdings", {}).get("items", [])
     watch = kernel_tools.call(db, "list_watchlist", {}).get("items", [])
+    if not settings.enable_b_share_auto_research:
+        # 关闭期间别让模型在状态里看到 B 股又去安排自动深研
+        watch = [
+            item
+            for item in watch
+            if not is_b_share(item.get("market"), item.get("code"), item.get("industry"))
+        ]
     pending = kernel_tools.call(db, "list_signals", {"limit": 5}).get("items", [])
     plan_data = kernel_tools.call(db, "list_plans", {}, settings)
     agenda = [
@@ -541,7 +570,7 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
         }
         for row in _recent_task_rows(db, limit=5)
     ]
-    return {
+    payload = {
         "当前时间": f"{local:%Y-%m-%d %H:%M} 周{weekdays[local.weekday()]}",
         "今日已醒来": _wakes_today(db, settings, now),
         "每日唤醒上限": settings.kernel_max_wakes_per_day,
@@ -561,6 +590,11 @@ def build_state_payload(db: Session, settings: Settings, now: datetime) -> dict[
         "当前计划": [row.get("title") for row in plan_data.get("plans", [])[:6]],
         "未处理阻碍": [row.get("title") for row in plan_data.get("blockers", [])[:6]],
     }
+    if not settings.enable_b_share_auto_research:
+        payload["自动深研限制"] = (
+            "B 股暂无可用财报/公告源，自动深研已关闭；不要为 B 股排 deep_research 任务"
+        )
+    return payload
 
 
 # ---------------------------------------------------------------- 工具循环
@@ -616,6 +650,7 @@ def _tool_schedule_task(
             due_at=_now() + timedelta(minutes=delay) if delay else _now(),
             priority=_coerce_int(args.get("priority"), 0),
             created_by="agent",
+            settings=settings,
         )
     except ValueError as exc:
         return {"error": str(exc)}
@@ -884,6 +919,7 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
             if security_id <= 0:
                 raise ValueError("deep_research 任务缺少 security_id")
             name = f"个股 #{security_id}"
+            security = None
             check = bind_owner_scope(SessionLocal())
             try:
                 security = check.get(Security, security_id)
@@ -891,33 +927,43 @@ def execute_task(settings: Settings | None = None, task_id: int | None = None) -
                     name = security.name
             finally:
                 check.close()
-            from stock_agent.services import run_research_job
-
-            run_research_job(settings, security_id)
-            research_run = None
-            check = bind_owner_scope(SessionLocal())
-            try:
-                research_run = check.scalars(
-                    select(JobRun)
-                    .where(
-                        JobRun.job_name == f"deep_research:{security_id}",
-                        JobRun.started_at >= started_at,
-                    )
-                    .order_by(JobRun.id.desc())
-                    .limit(1)
-                ).first()
-                research_status = research_run.status if research_run is not None else ""
-                research_detail = (research_run.detail or "") if research_run is not None else ""
-            finally:
-                check.close()
-            if research_status == "success":
-                detail = f"自主研究：{name} 已完成——{research_detail or '研报已生成'}"
-            elif research_run is not None:
+            if (
+                security is not None
+                and not settings.enable_b_share_auto_research
+                and is_b_share(security.market, security.code, security.industry)
+            ):
                 status = "failed"
-                detail = f"自主研究：{name} 失败——{research_detail or research_status}"
+                detail = f"自主研究：{name} 已跳过——B 股自动深研已关闭"
             else:
-                status = "failed"
-                detail = f"自主研究：{name} 未留下研究记录"
+                from stock_agent.services import run_research_job
+
+                run_research_job(settings, security_id)
+                research_run = None
+                check = bind_owner_scope(SessionLocal())
+                try:
+                    research_run = check.scalars(
+                        select(JobRun)
+                        .where(
+                            JobRun.job_name == f"deep_research:{security_id}",
+                            JobRun.started_at >= started_at,
+                        )
+                        .order_by(JobRun.id.desc())
+                        .limit(1)
+                    ).first()
+                    research_status = research_run.status if research_run is not None else ""
+                    research_detail = (
+                        (research_run.detail or "") if research_run is not None else ""
+                    )
+                finally:
+                    check.close()
+                if research_status == "success":
+                    detail = f"自主研究：{name} 已完成——{research_detail or '研报已生成'}"
+                elif research_run is not None:
+                    status = "failed"
+                    detail = f"自主研究：{name} 失败——{research_detail or research_status}"
+                else:
+                    status = "failed"
+                    detail = f"自主研究：{name} 未留下研究记录"
         else:
             raise ValueError(f"未知任务类型：{kind}")
     except Exception as exc:  # noqa: BLE001 - 任务失败写回账本，不抛死执行器

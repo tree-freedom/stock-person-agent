@@ -297,6 +297,7 @@ def _handle(
             created_by="router",
             source=rule.name,
             fingerprint=event.fingerprint,
+            settings=settings,
         )
     except ValueError as exc:
         message = str(exc)

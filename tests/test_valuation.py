@@ -262,3 +262,107 @@ def test_both_markets_expose_percentile_metrics() -> None:
     keys = {"pe_percentile_3y", "pb_percentile_3y", "roe_trend_3y"}
     assert keys <= set(screener.METRIC_BY_KEY)
     assert keys <= set(screener.HK_METRIC_BY_KEY)
+
+
+def _file_session(tmp_path):
+    from stock_agent.database import Base
+
+    path = tmp_path / "lock.db"
+    engine = create_engine(
+        f"sqlite:///{path}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    return path, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+
+
+def _try_other_writer(path) -> None:
+    """用独立连接试写一笔：主事务没提交时会撞 database is locked。"""
+    import sqlite3
+
+    con = sqlite3.connect(path, timeout=0.2, isolation_level=None)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "INSERT OR REPLACE INTO app_settings(key, value, updated_at) "
+            "VALUES('__lock_probe__', '1', datetime('now'))"
+        )
+        con.execute("COMMIT")
+    finally:
+        con.close()
+
+
+def test_refresh_hk_does_not_hold_write_lock_across_fetch(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """港股财报期数写完要立刻提交：后面是几分钟的百度拉取，不能带着写锁。"""
+    import pandas as pd
+
+    from stock_agent import valuation
+
+    path, session = _file_session(tmp_path)
+    probes: list[str] = []
+
+    monkeypatch.setattr(
+        valuation.hk_source, "hk_universe", lambda: pd.DataFrame({"code": ["00700"]})
+    )
+    monkeypatch.setattr(
+        valuation_source,
+        "fetch_hk_periods",
+        lambda codes: {"00700": [{"report_date": "2026-09-30", "roe": 20.0}]},
+    )
+
+    def fake_fetch_many(codes, workers=None, progress=None):
+        _try_other_writer(path)
+        probes.append("fetch")
+        return {}, {}
+
+    monkeypatch.setattr(valuation.baidu_source, "fetch_many", fake_fetch_many)
+    original_recompute = valuation._recompute
+
+    def checked_recompute(db, market):
+        _try_other_writer(path)
+        probes.append("recompute")
+        return original_recompute(db, market)
+
+    monkeypatch.setattr(valuation, "_recompute", checked_recompute)
+    valuation.refresh_hk(session, date(2026, 12, 30))
+    session.close()
+    assert probes == ["fetch", "recompute"]
+
+
+def test_refresh_a_does_not_hold_write_lock_across_fetch(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 股财报期数/当前值写事务也不能跨网络请求与重算一直占着。"""
+    from stock_agent import valuation
+
+    path, session = _file_session(tmp_path)
+    probes: list[str] = []
+
+    monkeypatch.setattr(
+        valuation_source, "fetch_a_trade_dates", lambda code="600519": ["2026-12-30"]
+    )
+    monkeypatch.setattr(
+        valuation_source,
+        "fetch_a_roe_rows",
+        lambda dates: [{"code": "600519", "report_date": "2026-09-30", "roe": 30.0}],
+    )
+
+    def fake_valuation_rows(dates):
+        _try_other_writer(path)
+        probes.append("fetch")
+        return [{"code": "600519", "date": "2026-12-30", "pe": 10.0, "pb": 1.0}]
+
+    monkeypatch.setattr(valuation_source, "fetch_a_valuation_rows", fake_valuation_rows)
+    original_recompute = valuation._recompute
+
+    def checked_recompute(db, market):
+        _try_other_writer(path)
+        probes.append("recompute")
+        return original_recompute(db, market)
+
+    monkeypatch.setattr(valuation, "_recompute", checked_recompute)
+    valuation.refresh_a(session, date(2026, 12, 30))
+    session.close()
+    assert probes == ["fetch", "recompute"]

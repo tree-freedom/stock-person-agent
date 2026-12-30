@@ -737,3 +737,54 @@ def test_kernel_list_plans_hides_stale_model_blocker_when_configured(factory) ->
         assert executed["blockers"] == []
         stale_state = kernel.build_state_payload(db, no_key, NOW)
         assert stale_state["未处理阻碍"] == ["还没有配置研究模型授权"]
+
+
+def test_b_share_auto_research_off_by_default_and_a_share_unaffected(patched) -> None:
+    """B 股自动深研默认关闭：拦在自动排队入口，A 股自动深研照常；开关能恢复。"""
+    factory, settings = patched
+    assert settings.enable_b_share_auto_research is False
+    with factory() as db:
+        a_share = _security(db, code="600519", name="贵州茅台")
+        b_share = _security(db, code="900905", name="老凤祥Ｂ", industry="B股")
+        db.commit()
+        with pytest.raises(ValueError, match="B 股自动深研已关闭"):
+            kernel.create_task(
+                db, kind="deep_research", payload={"security_id": b_share.id}, settings=settings
+            )
+        a_task = kernel.create_task(
+            db, kind="deep_research", payload={"security_id": a_share.id}, settings=settings
+        )
+        assert a_task.status == "queued"
+        enabled = replace(settings, enable_b_share_auto_research=True)
+        b_task = kernel.create_task(
+            db, kind="deep_research", payload={"security_id": b_share.id}, settings=enabled
+        )
+        assert b_task.status == "queued"
+
+
+def test_b_share_task_already_queued_is_skipped_when_switch_off(
+    patched, monkeypatch
+) -> None:
+    factory, settings = patched
+    calls: list[int] = []
+    monkeypatch.setattr(
+        services, "run_research_job", lambda _settings, security_id: calls.append(security_id)
+    )
+    with factory() as db:
+        b_share = _security(db, code="200596", name="古井贡Ｂ", industry="B股")
+        db.commit()
+        task = kernel.create_task(
+            db,
+            kind="deep_research",
+            payload={"security_id": b_share.id},
+            settings=replace(settings, enable_b_share_auto_research=True),
+        )
+        task_id = task.id
+    result = kernel.execute_task(settings, task_id)
+    assert result["ok"] is False
+    assert "B 股自动深研已关闭" in result["detail"]
+    assert calls == []
+    with factory() as db:
+        row = db.get(AgentTask, task_id)
+        assert row.status == "failed"
+        assert "B 股自动深研已关闭" in row.result
