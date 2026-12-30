@@ -467,6 +467,7 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - **我的方案** `.reit-profiles[aria-label="我的方案"]`：列当前标的的方案（`GET /api/reit-valuations/profiles?security_id=`），每行名称 + 到期年 / 情景数 / 更新时间 + 「载入」「删除」；空态「还没有保存的方案：填好假设、起个名，点「保存方案」」。删除走 `App.useApp().modal.confirm` 二次确认（「删除这个方案？」+「…删掉后不能恢复。」）；载入回填表单并按该方案算一次。
 - **窄屏（< 1080px）**：`.reit-grid` 单列；`.reit-field-grid` 两列（买入价占整行）；`.reit-sources` 单列；名称行输入占满一行；行内按钮、「删」、载入 / 删除、加年 / 加档与加情景按钮 ≥ 44px（`--touch-min`）；输入字号 16px 沿用全局窄屏输入规则；360 / 390 无横向溢出。
 - **数据**：接口是第 2 批 `stock_agent/reit_valuation_api.py`（`/api/reit-valuations/*`），算法是第 1 批内核 `stock_agent/reit_valuation.py`；前端不重算，只显示接口返回的数。
+- **助手对话接入与权限（2026-12-30 批 4）**：`assistant_tools.py` 新增只读工具 `list_reit_valuation_profiles` / `list_reit_valuation_runs`（当前账号自己的方案与最近计算快照，不需要授权）与 `calculate_reit_valuation`（直接调用 `reit_valuation_api.calculate`，`source=assistant`，不保存方案但留计算快照，不需要授权）；写工具 `save_reit_valuation_profile`（新建 / 传 `profile_id` 修改并让版本号加一）与 `delete_reit_valuation_profile`（删除后历史快照保留、`profile_id` 置空）需要长期权限 `manage_reit_valuation`（标签「管理估值假设」），未授权返回 `permission_required` 并由 `request_permission` 出卡。提示词与工具返回统一口径：结果叫「按假设算的现值区间」并带「按你填的假设算出来的数，不构成投资建议」，不给目标价 / 买卖建议，缺项只列 missing 不出数，非 REIT（股票、ETF）不支持，未登记的 REIT 提示去个股页手工登记（助手无登记工具）。手工登记接口 `POST /api/reit-valuations/securities` 仅主人（`auth.require_owner`）可调用，其他账号 403。
 
 ## 7. 文案与格式
 

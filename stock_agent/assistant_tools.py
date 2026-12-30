@@ -24,6 +24,8 @@ import threading
 from datetime import UTC, datetime
 from typing import Any
 
+from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +34,7 @@ from stock_agent import (
     framework_events,
     kernel_tools,
     memory_document,
+    reit_valuation_api,
     repository,
     todo_feedback,
 )
@@ -56,6 +59,8 @@ from stock_agent.database import (
     session_user_id,
 )
 from stock_agent.progress import ResearchProgress, read_status
+from stock_agent.reit_registry import is_reit
+from stock_agent.reit_valuation import ReitValuationError
 from stock_agent.repository import list_trigger_events, list_triggers
 from stock_agent.security_profile import security_financials
 from stock_agent.services import run_research_job
@@ -104,6 +109,11 @@ TOOL_LABELS: dict[str, str] = {
     "resolve_checkpoint": "判定判断点",
     "add_memory_note": "记进记忆",
     "propose_memory_correction": "生成记忆纠正确认卡",
+    "list_reit_valuation_profiles": "估值假设方案",
+    "list_reit_valuation_runs": "估值计算历史",
+    "calculate_reit_valuation": "按假设计算现值区间",
+    "save_reit_valuation_profile": "保存 / 修改估值假设",
+    "delete_reit_valuation_profile": "删除估值假设",
 }
 
 BRIEF_FIELDS = (
@@ -262,7 +272,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "manage_watchlist（管理自选）/ start_research（发起研究）/ "
                 "manage_research（停止研究）/ manage_triggers（管理到价提醒）/ "
                 "manage_signals（处理估值信号）/ manage_today（处理今日待办）/ "
-                "manage_checkpoints（判定判断点）/ manage_memory（记进记忆）。"
+                "manage_checkpoints（判定判断点）/ manage_memory（记进记忆）/ "
+                "manage_reit_valuation（管理估值假设）。"
                 "必须传 permission 和一句 reason；调用后告诉用户点卡片上的「允许，长期有效」，"
                 "不能说已经获得权限或已经完成操作。已经允许的权限不用重复申请。"
             ),
@@ -282,6 +293,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
                             "manage_today",
                             "manage_checkpoints",
                             "manage_memory",
+                            "manage_reit_valuation",
                         ],
                     },
                     "reason": {"type": "string"},
@@ -562,6 +574,174 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "content": {"type": "string"},
                 },
                 "required": ["quote", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_reit_valuation_profiles",
+            "description": (
+                "查当前账号保存的收费公路 REIT 估值假设方案（只读，不需要授权）。"
+                "可按 market + code 或 security_id 过滤。返回方案 id、名称、标的、到期年、"
+                "折现率区间、默认买入价、各档情景的逐年现金流、版本号与更新时间。"
+                "用户问某只 REIT 存过哪些假设、或要用已保存方案试算 / 修改前，"
+                "先调用它拿 profile_id；"
+                "保存、修改或删除方案才需要「管理估值假设」权限，查询不需要。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_reit_valuation_runs",
+            "description": (
+                "查当前账号最近的收费公路 REIT 估值计算历史快照（只读，不需要授权）。"
+                "每次计算的输入假设（到期年、现金流情景、折现率区间、买入价、目标年化）和结果"
+                "（按假设算的现值区间、实际年化、门槛价）、来源（page / assistant）、时间、"
+                "关联方案 profile_id 都在记录里。用户问「当时为什么算出 2.89」「上次算的结果」时"
+                "用它，数字只来自记录，不能编。可按 market + code 过滤，limit 默认 3。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calculate_reit_valuation",
+            "description": (
+                "按假设算收费公路 REIT 的「按假设算的现值区间」（试算，不保存方案，但仍会留一份"
+                "来源标为 assistant 的计算历史快照；不需要授权）。与页面同一套计算内核。"
+                "两种用法：① 用当前账号已保存的方案——"
+                "先 list_reit_valuation_profiles 拿 profile_id，"
+                "只传 profile_id（可再覆盖 default_buy_price 等字段）；"
+                "② 用用户口头给的假设——传 market + code（或 security_id）、maturity_year、"
+                "scenarios（每档 {name, years, cashflows}）、discount_rate_low / discount_rate_high"
+                "（或 discount_range）、default_buy_price、target_returns（目标年化）。"
+                "用户没给的字段不能自己编（现金流、到期年、买入价都不行），"
+                "缺项时工具返回 ready=false 与 missing，照实告诉用户还缺哪几项并请用户补，不出数。"
+                "只支持有到期日、到期清零的收费公路 REIT；股票、ETF 等非 REIT 标的没有这个功能；"
+                "未登记的 REIT 要让用户去个股页手工登记，助手不能替用户登记。"
+                "回复时结果统一叫「按假设算的现值区间」并带上「按你填的假设算出来的数，不构成投资建议」，"
+                "不能说成估值结论、目标价或买卖建议。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "profile_id": {"type": "integer"},
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "name": {"type": "string"},
+                    "maturity_year": {"type": "integer"},
+                    "scenarios": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "years": {"type": "array", "items": {"type": "integer"}},
+                                "cashflows": {"type": "array", "items": {"type": "number"}},
+                            },
+                            "required": ["name", "years", "cashflows"],
+                        },
+                    },
+                    "discount_rate_low": {"type": "number"},
+                    "discount_rate_high": {"type": "number"},
+                    "discount_range": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
+                    "default_buy_price": {"type": "number"},
+                    "target_returns": {"type": "array", "items": {"type": "number"}},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_reit_valuation_profile",
+            "description": (
+                "按用户明确要求保存（新建）或修改收费公路 REIT 的估值假设方案。"
+                "需要用户已允许「管理估值假设」权限 manage_reit_valuation；没有权限时返回 "
+                "permission_required = manage_reit_valuation，先调用 request_permission，用户点"
+                "「允许，长期有效」后再重试。传 profile_id 表示修改已有方案（版本号加一，"
+                "profile_id 先用 list_reit_valuation_profiles 拿）；不传表示新建。"
+                "字段与页面一致：security_id 或 market + code、name、maturity_year、scenarios"
+                "（每档 {name, years, cashflows}）、discount_rate_low / discount_rate_high"
+                "（或 discount_range）、default_buy_price、sources。缺项或非法会报错，不要编数；"
+                "只支持已登记收费公路 REIT，未登记请用户去个股页手工登记，助手不能替用户登记。"
+                "保存成功后如要给现值区间，必须再调用 calculate_reit_valuation 算，不能编结果。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "profile_id": {"type": "integer"},
+                    "security_id": {"type": "integer"},
+                    "market": {"type": "string"},
+                    "code": {"type": "string"},
+                    "name": {"type": "string"},
+                    "maturity_year": {"type": "integer"},
+                    "scenarios": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "years": {"type": "array", "items": {"type": "integer"}},
+                                "cashflows": {"type": "array", "items": {"type": "number"}},
+                            },
+                            "required": ["name", "years", "cashflows"],
+                        },
+                    },
+                    "discount_rate_low": {"type": "number"},
+                    "discount_rate_high": {"type": "number"},
+                    "discount_range": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "minItems": 2,
+                        "maxItems": 2,
+                    },
+                    "default_buy_price": {"type": "number"},
+                    "sources": {"type": "object"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_reit_valuation_profile",
+            "description": (
+                "按用户明确要求删除一个已保存的收费公路 REIT 估值假设方案。"
+                "需要「管理估值假设」权限 manage_reit_valuation；没有权限返回 permission_required，"
+                "先调用 request_permission。profile_id 先用 list_reit_valuation_profiles 核对；"
+                "一次只删一个，不确定是哪条先问用户。删除后历史计算快照保留，但不再关联该方案；"
+                "删掉不能恢复。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"profile_id": {"type": "integer"}},
+                "required": ["profile_id"],
             },
         },
     },
@@ -1543,6 +1723,330 @@ def _propose_memory_correction(db: Session, args: dict[str, Any]) -> dict[str, A
     }
 
 
+REIT_VALUATION_UNSUPPORTED = (
+    "只支持有到期日、到期清零的收费公路 REIT；股票、ETF 等非 REIT 标的没有这个功能。"
+)
+REIT_VALUATION_REGISTER_HINT = (
+    "请用户到该标的的个股页手工登记为收费公路 REIT，助手不能替用户登记。"
+)
+_VALUATION_KEYS = (
+    "name",
+    "security_id",
+    "market",
+    "code",
+    "maturity_year",
+    "scenarios",
+    "discount_rate_low",
+    "discount_rate_high",
+    "discount_range",
+    "default_buy_price",
+    "sources",
+)
+
+
+def _looks_like_reit_code(code: str) -> bool:
+    text = (code or "").strip()
+    return text.startswith(("508", "180"))
+
+
+def _valuation_payload(args: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: args[key]
+        for key in _VALUATION_KEYS
+        if key in args and args[key] is not None
+    }
+
+
+def _reit_error(detail: Any) -> dict[str, Any]:
+    text = str(detail or "")
+    result: dict[str, Any] = {
+        "error": text,
+        "result_name": reit_valuation_api.RESULT_NAME,
+        "disclaimer": reit_valuation_api.DISCLAIMER,
+    }
+    if "还没登记" in text:
+        result["hint"] = REIT_VALUATION_REGISTER_HINT
+        result["needs_registration"] = True
+    elif "只支持" in text and "REIT" in text:
+        result["supported"] = False
+        result["hint"] = REIT_VALUATION_UNSUPPORTED
+    return result
+
+
+def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] | None:
+    """先挡非 REIT 标的；未登记的 508 / 180 代码留给接口报「还没登记」并提示去页面登记。"""
+    security: Security | None = None
+    sid = _int_arg(args.get("security_id"))
+    market, code = _market_code(args)
+    if sid is not None:
+        security = db.get(Security, sid)
+        if security is None:
+            return {
+                "error": "标的不存在",
+                "result_name": reit_valuation_api.RESULT_NAME,
+                "disclaimer": reit_valuation_api.DISCLAIMER,
+            }
+    elif code:
+        if market and market != "A":
+            return {
+                "error": "目前只支持 A 股收费公路 REIT",
+                "supported": False,
+                "hint": REIT_VALUATION_UNSUPPORTED,
+                "result_name": reit_valuation_api.RESULT_NAME,
+                "disclaimer": reit_valuation_api.DISCLAIMER,
+            }
+        query = select(Security).where(Security.code == code)
+        if market:
+            query = query.where(Security.market == market)
+        security = db.scalars(query.order_by(Security.id)).first()
+    else:
+        return None
+    if security is not None:
+        if is_reit(security.industry):
+            return None
+        return {
+            "error": (
+                f"{security.name}（{security.code}）不是收费公路 REIT，"
+                f"{REIT_VALUATION_UNSUPPORTED}"
+            ),
+            "supported": False,
+            "hint": REIT_VALUATION_UNSUPPORTED,
+            "result_name": reit_valuation_api.RESULT_NAME,
+            "disclaimer": reit_valuation_api.DISCLAIMER,
+        }
+    if not code:
+        return None
+    query = select(SecurityUniverse).where(SecurityUniverse.code == code)
+    if market:
+        query = query.where(SecurityUniverse.market == market)
+    entry = db.scalars(query.order_by(SecurityUniverse.id)).first()
+    if entry is not None and not is_reit(entry.industry):
+        industry = (entry.industry or "").strip()
+        convertible = industry in {"", "未知", "ETF", "B股"}
+        if not (convertible and _looks_like_reit_code(code)):
+            return {
+                "error": (
+                    f"{entry.name}（{code}）不是收费公路 REIT，"
+                    f"{REIT_VALUATION_UNSUPPORTED}"
+                ),
+                "supported": False,
+                "hint": REIT_VALUATION_UNSUPPORTED,
+                "result_name": reit_valuation_api.RESULT_NAME,
+                "disclaimer": reit_valuation_api.DISCLAIMER,
+            }
+    if _looks_like_reit_code(code):
+        return None
+    return {
+        "error": (
+            f"{code} 不是已登记的收费公路 REIT；{REIT_VALUATION_UNSUPPORTED}"
+            "如果它确实是收费公路 REIT，请用户到个股页手工登记。"
+        ),
+        "supported": False,
+        "hint": REIT_VALUATION_UNSUPPORTED,
+        "result_name": reit_valuation_api.RESULT_NAME,
+        "disclaimer": reit_valuation_api.DISCLAIMER,
+    }
+
+
+def _list_filter_security_id(
+    db: Session, args: dict[str, Any]
+) -> tuple[int | None, bool]:
+    sid = _int_arg(args.get("security_id"))
+    if sid is not None:
+        return sid, False
+    market, code = _market_code(args)
+    if not code:
+        return None, False
+    query = select(Security).where(Security.code == code)
+    if market:
+        query = query.where(Security.market == market)
+    row = db.scalars(query.order_by(Security.id)).first()
+    if row is None:
+        return None, True
+    return int(row.id), False
+
+
+def _list_reit_valuation_profiles(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    sid, no_match = _list_filter_security_id(db, args)
+    if no_match:
+        items: list[dict[str, Any]] = []
+        total = 0
+    else:
+        data = reit_valuation_api.list_profiles(db, security_id=sid)
+        items = data["items"][:10]
+        total = int(data["total"])
+    result: dict[str, Any] = {
+        "items": items,
+        "total": total,
+        "result_name": reit_valuation_api.RESULT_NAME,
+        "disclaimer": reit_valuation_api.DISCLAIMER,
+        "note": "只返回当前账号保存的方案；回答时数字只能来自这里记录的假设，不能编造。",
+    }
+    if not items:
+        result["message"] = "当前账号没有保存过符合条件的估值假设方案。"
+    return result
+
+
+def _trim_run_for_tool(row: dict[str, Any]) -> dict[str, Any]:
+    inputs = row.get("inputs") or {}
+    results = row.get("results") or {}
+    return {
+        "id": row.get("id"),
+        "profile_id": row.get("profile_id"),
+        "symbol": row.get("symbol"),
+        "security_name": row.get("security_name"),
+        "source": row.get("source"),
+        "created_at": row.get("created_at"),
+        "inputs": {
+            "maturity_year": inputs.get("maturity_year"),
+            "discount_range": inputs.get("discount_range"),
+            "default_buy_price": inputs.get("default_buy_price"),
+            "target_returns": inputs.get("target_returns"),
+            "scenarios": inputs.get("scenarios"),
+        },
+        "results": {
+            "scenarios": results.get("scenarios"),
+            "warnings": results.get("warnings"),
+        },
+        "result_name": row.get("result_name"),
+        "disclaimer": row.get("disclaimer"),
+    }
+
+
+def _list_reit_valuation_runs(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    sid, no_match = _list_filter_security_id(db, args)
+    if no_match:
+        items: list[dict[str, Any]] = []
+        total = 0
+    else:
+        raw_limit = _int_arg(args.get("limit"))
+        limit = 3 if raw_limit is None else min(max(raw_limit, 1), 10)
+        data = reit_valuation_api.list_runs(db, security_id=sid, limit=limit)
+        items = [_trim_run_for_tool(row) for row in data["items"]]
+        total = int(data["total"])
+    result: dict[str, Any] = {
+        "items": items,
+        "total": total,
+        "result_name": reit_valuation_api.RESULT_NAME,
+        "disclaimer": reit_valuation_api.DISCLAIMER,
+        "note": (
+            "这是当前账号计算历史里的快照（输入假设与当时结果都在）；"
+            "回答「当时为什么算出这个数」时只能引用这里记录的数字。"
+        ),
+    }
+    if not items:
+        result["message"] = "当前账号没有符合条件的估值计算历史。"
+    return result
+
+
+def _calculate_reit_valuation(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    allowed = (*_VALUATION_KEYS, "profile_id", "target_returns")
+    payload_args = {
+        key: args[key]
+        for key in allowed
+        if key in args and args[key] is not None
+    }
+    profile_id = _int_arg(args.get("profile_id"))
+    if profile_id is not None:
+        payload_args["profile_id"] = profile_id
+    else:
+        payload_args.pop("profile_id", None)
+        precheck = _reit_target_precheck(db, args)
+        if precheck is not None:
+            return precheck
+    payload_args["source"] = "assistant"
+    try:
+        payload = reit_valuation_api.ReitCalculateIn(**payload_args)
+        result = reit_valuation_api.calculate(payload, db)
+    except HTTPException as exc:
+        db.rollback()
+        return _reit_error(exc.detail)
+    except ValidationError as exc:
+        db.rollback()
+        errors = exc.errors()
+        return _reit_error(
+            "参数不合法：" + (str(errors[0].get("msg", "")) if errors else "")
+        )
+    except ReitValuationError as exc:
+        db.rollback()
+        return _reit_error(exc)
+    if result.get("ready"):
+        result["message"] = (
+            "试算完成（不保存方案，计算历史来源标为 assistant）。"
+            "回复正文里必须原样出现「按假设算的现值区间」这几个字，"
+            "并带上「按你填的假设算出来的数，不构成投资建议」；不能说成估值结论、目标价或买卖建议，"
+            "也不要把用户没给的假设补进来。"
+        )
+    else:
+        result["message"] = (
+            "还缺必填项：照实列出 missing 里的项目并请用户补，不要自己编现金流、到期年或买入价；"
+            "缺项不出数。"
+        )
+    return result
+
+
+def _save_reit_valuation_profile(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_reit_valuation"):
+        return _missing_permission("manage_reit_valuation", "save_reit_valuation_profile")
+    profile_id = _int_arg(args.get("profile_id"))
+    if profile_id is None:
+        precheck = _reit_target_precheck(db, args)
+        if precheck is not None:
+            return precheck
+    payload_args = _valuation_payload(args)
+    try:
+        payload = reit_valuation_api.ReitProfileIn(**payload_args)
+        if profile_id is not None:
+            saved = reit_valuation_api.update_profile(profile_id, payload, db)
+            action = "updated"
+        else:
+            saved = reit_valuation_api.create_profile(payload, db)
+            action = "created"
+    except HTTPException as exc:
+        db.rollback()
+        return _reit_error(exc.detail)
+    except ValidationError as exc:
+        db.rollback()
+        errors = exc.errors()
+        return _reit_error(
+            "参数不合法：" + (str(errors[0].get("msg", "")) if errors else "")
+        )
+    except ReitValuationError as exc:
+        db.rollback()
+        return _reit_error(exc)
+    title = saved.get("name") or "未命名"
+    return {
+        "ok": True,
+        "action": action,
+        "profile": saved,
+        "result_name": reit_valuation_api.RESULT_NAME,
+        "disclaimer": reit_valuation_api.DISCLAIMER,
+        "message": (
+            f"已{'修改' if action == 'updated' else '保存'}方案「{title}」"
+            f"（第 {saved.get('version')} 版）。若还要现值区间，请再调用 calculate_reit_valuation，"
+            "不能自己编结果。"
+        ),
+    }
+
+
+def _delete_reit_valuation_profile(db: Session, args: dict[str, Any]) -> dict[str, Any]:
+    if not assistant_permissions.has_permission(db, "manage_reit_valuation"):
+        return _missing_permission("manage_reit_valuation", "delete_reit_valuation_profile")
+    profile_id = _int_arg(args.get("profile_id"))
+    if profile_id is None:
+        return {"error": "profile_id 要给 list_reit_valuation_profiles 返回的数字 id"}
+    try:
+        result = reit_valuation_api.delete_profile(profile_id, db)
+    except HTTPException as exc:
+        db.rollback()
+        return _reit_error(exc.detail)
+    return {
+        "ok": True,
+        "deleted_id": result.get("deleted_id"),
+        "message": "已删除该假设方案；历史计算快照保留，但不再关联这个方案。删掉不能恢复。",
+    }
+
+
 _HANDLERS = {
     "get_security_brief": _get_security_brief,
     "get_security_financials": _get_security_financials,
@@ -1565,6 +2069,11 @@ _HANDLERS = {
     "resolve_checkpoint": _resolve_checkpoint,
     "add_memory_note": _add_memory_note,
     "propose_memory_correction": _propose_memory_correction,
+    "list_reit_valuation_profiles": _list_reit_valuation_profiles,
+    "list_reit_valuation_runs": _list_reit_valuation_runs,
+    "calculate_reit_valuation": _calculate_reit_valuation,
+    "save_reit_valuation_profile": _save_reit_valuation_profile,
+    "delete_reit_valuation_profile": _delete_reit_valuation_profile,
 }
 
 

@@ -21,9 +21,10 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
+from stock_agent import auth
 from stock_agent.database import (
     ReitValuationProfile,
     ReitValuationRun,
@@ -587,7 +588,7 @@ def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
 # ---------------------------------------------------------------- 手工登记 REIT
 
 
-@router.post("/securities")
+@router.post("/securities", dependencies=[Depends(auth.require_owner)])
 def register_security(payload: RegisterReitIn, db: DbSession) -> dict[str, Any]:
     """手工登记 REIT：填代码和名称，系统补成 508001.SH 并把行业标成 REIT。"""
     try:
@@ -686,6 +687,12 @@ def update_profile(
 @router.delete("/profiles/{profile_id}")
 def delete_profile(profile_id: int, db: DbSession) -> dict[str, Any]:
     row = _get_profile(db, profile_id)
+    # 历史计算快照保留，只把指向被删方案的关联置空
+    db.execute(
+        update(ReitValuationRun)
+        .where(ReitValuationRun.profile_id == profile_id)
+        .values(profile_id=None)
+    )
     db.delete(row)
     db.commit()
     return {"ok": True, "deleted_id": profile_id}

@@ -157,6 +157,15 @@ def _register_reit(
     return response.json()["security"]
 
 
+def _register_reit_as_owner(
+    code: str = "508001", name: str = "浙商沪杭甬REIT"
+) -> dict:
+    """手工登记 REIT 仅主人可调用；其他账号测试里用独立主人客户端先登记好标的。"""
+    owner = _client()
+    _login(owner, "owner", OWNER_PASSWORD)
+    return _register_reit(owner, code=code, name=name)
+
+
 def _save_profile(client: TestClient, security_id: int, **overrides: object) -> dict:
     response = client.post(
         "/api/reit-valuations/profiles",
@@ -209,7 +218,7 @@ def test_endpoints_require_login(accounts_env):
 
 def test_manual_register_reit_builds_symbol_and_marks_industry(accounts_env):
     client = _client()
-    _login(client, "member", MEMBER_PASSWORD)
+    _login(client, "owner", OWNER_PASSWORD)
 
     security = _register_reit(client, code="508001", name="浙商沪杭甬REIT")
     assert security == {
@@ -267,10 +276,29 @@ def test_manual_register_reit_builds_symbol_and_marks_industry(accounts_env):
     assert "不能" in conflict.json()["detail"]
 
 
+def test_manual_register_reit_is_owner_only(accounts_env):
+    """手工登记 REIT 仅主人可调用：普通账号和测试账号 403，且不会建出标的。"""
+    for username, password in (("member", MEMBER_PASSWORD), ("qa", TESTER_PASSWORD)):
+        client = _client()
+        _login(client, username, password)
+        response = client.post(
+            "/api/reit-valuations/securities",
+            json={"code": "508001", "name": "想登记的 REIT"},
+        )
+        assert response.status_code == 403, response.text
+        assert response.json()["detail"] == "仅主人可以执行此操作"
+    with accounts_env.factory() as db:
+        assert db.scalar(select(Security).where(Security.code == "508001")) is None
+        assert (
+            db.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508001"))
+            is None
+        )
+
+
 def test_universe_sync_does_not_overwrite_manual_reit(accounts_env, monkeypatch):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    _register_reit(client)
+    _register_reit_as_owner()
 
     # 模拟行情代码表把 508001 当 ETF、600001 当股票返回
     monkeypatch.setattr(
@@ -363,7 +391,7 @@ def test_example_508001_template_marked_and_load_saves_into_profile(accounts_env
 def test_profile_crud_stores_yearly_cashflows_and_bumps_version(accounts_env):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
 
     created = _save_profile(client, security["id"])
     profile_id = created["id"]
@@ -411,7 +439,7 @@ def test_profile_crud_stores_yearly_cashflows_and_bumps_version(accounts_env):
 def test_cross_account_access_returns_404(accounts_env):
     member = _client()
     _login(member, "member", MEMBER_PASSWORD)
-    security = _register_reit(member)
+    security = _register_reit_as_owner()
     profile = _save_profile(member, security["id"])
     calc = member.post(
         "/api/reit-valuations/calculate",
@@ -471,7 +499,7 @@ def test_calculate_reports_missing_fields_instead_of_inventing_numbers(accounts_
     assert payload["result_name"] == "按假设算的现值区间"
     assert "不构成投资建议" in payload["disclaimer"]
 
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
     partial = client.post(
         "/api/reit-valuations/calculate", json={"security_id": security["id"]}
     )
@@ -499,7 +527,7 @@ def test_calculate_reports_missing_fields_instead_of_inventing_numbers(accounts_
 def test_calculate_without_buy_price_does_not_invent_one(accounts_env):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
 
     response = client.post(
         "/api/reit-valuations/calculate",
@@ -525,7 +553,7 @@ def test_calculate_without_buy_price_does_not_invent_one(accounts_env):
 def test_trial_calculation_matches_kernel_and_leaves_history_snapshot(accounts_env):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
 
     response = client.post(
         "/api/reit-valuations/calculate",
@@ -578,7 +606,7 @@ def test_trial_calculation_matches_kernel_and_leaves_history_snapshot(accounts_e
 def test_calculate_with_saved_profile_links_run_to_profile(accounts_env):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
     profile = _save_profile(client, security["id"])
 
     response = client.post(
@@ -597,13 +625,44 @@ def test_calculate_with_saved_profile_links_run_to_profile(accounts_env):
     assert runs["items"][0]["profile_id"] == profile["id"]
 
 
+def test_delete_profile_nulls_run_profile_id_and_keeps_history(accounts_env):
+    client = _client()
+    _login(client, "member", MEMBER_PASSWORD)
+    security = _register_reit_as_owner()
+    profile = _save_profile(client, security["id"])
+    calc = client.post(
+        "/api/reit-valuations/calculate",
+        json={"profile_id": profile["id"]},
+    )
+    assert calc.status_code == 200, calc.text
+    run_id = calc.json()["run_id"]
+    assert client.get("/api/reit-valuations/runs").json()["items"][0]["profile_id"] == profile["id"]
+
+    deleted = client.delete(f"/api/reit-valuations/profiles/{profile['id']}")
+    assert deleted.status_code == 200
+    runs = client.get("/api/reit-valuations/runs").json()
+    assert runs["total"] == 1
+    item = runs["items"][0]
+    assert item["id"] == run_id
+    assert item["profile_id"] is None
+    # 历史快照本身保留，输入与结果都还在
+    assert item["inputs"]["maturity_year"] == 2031
+    assert item["results"]["scenarios"][0]["present_value_range"] == {
+        "low": 2.96,
+        "high": 3.1,
+    }
+    detail = client.get(f"/api/reit-valuations/runs/{run_id}")
+    assert detail.status_code == 200
+    assert detail.json()["profile_id"] is None
+
+
 # ---------------------------------------------------------------- 非法输入
 
 
 def test_invalid_inputs_are_rejected_with_clear_errors(accounts_env):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
 
     # 情景年份不递增
     bad_years = client.post(
@@ -753,7 +812,7 @@ _SCREEN_META = {
 def test_reit_excluded_from_screener_and_movers(accounts_env, monkeypatch):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    _register_reit(client)
+    _register_reit_as_owner()
 
     panel = (_panel_for_screen(), _SCREEN_META)
     monkeypatch.setattr(web, "current_panel", lambda market="A": panel)
@@ -788,7 +847,7 @@ def test_reit_excluded_from_screener_and_movers(accounts_env, monkeypatch):
 def test_reit_excluded_from_peers_and_pe_percentile(accounts_env, monkeypatch):
     client = _client()
     _login(client, "member", MEMBER_PASSWORD)
-    security = _register_reit(client)
+    security = _register_reit_as_owner()
 
     with accounts_env.factory() as db:
         db.add_all(

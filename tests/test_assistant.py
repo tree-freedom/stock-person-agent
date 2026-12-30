@@ -539,6 +539,11 @@ def test_system_prompt_has_guardrails() -> None:
     assert "manage_today" in prompt
     assert "manage_checkpoints" in prompt
     assert "manage_memory" in prompt
+    assert "manage_reit_valuation" in prompt
+    assert "管理估值假设" in prompt
+    assert "按假设算的现值区间" in prompt
+    assert "按你填的假设算出来的数，不构成投资建议" in prompt
+    assert "收费公路 REIT" in prompt
     assert "read_document" in prompt
     assert "parsed=false" in prompt
     assert "允许，长期有效" in prompt
@@ -1278,6 +1283,11 @@ def test_assistant_tool_loop_fetches_realtime_data(desk: Desk, monkeypatch) -> N
         "resolve_checkpoint",
         "add_memory_note",
         "propose_memory_correction",
+        "list_reit_valuation_profiles",
+        "list_reit_valuation_runs",
+        "calculate_reit_valuation",
+        "save_reit_valuation_profile",
+        "delete_reit_valuation_profile",
     ]
     assert first["messages"][0]["role"] == "system"
     second = seen["tool_turns"][1]["messages"]
