@@ -1718,6 +1718,64 @@ class UserSetting(UserOwned, Base):
     )
 
 
+class ReitValuationProfile(UserOwned, Base):
+    """收费公路 REIT「按假设算账」的假设方案：每个账号自己的输入。
+
+    口径：
+    - 逐年年份 + 逐年现金流必须整串存，不存「分流比例」——调研里的 0.82 / 0.767 /
+      0.73 / 0.674 不是同一个公式算出来的，套公式会算错；
+    - 每个输入的来源（手填 / 公告标题与链接 / 行情时间）存在 sources_json；
+    - 更新一次 version + 1，updated_at 跟着变；
+    - 新表由 ensure_schema 的 create_all 自动建，不动任何已有表。
+    """
+
+    __tablename__ = "reit_valuation_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    maturity_year: Mapped[int] = mapped_column(Integer)
+    scenarios_json: Mapped[str] = mapped_column(Text, default="[]")
+    discount_rate_low: Mapped[float] = mapped_column(Float, default=7.0)
+    discount_rate_high: Mapped[float] = mapped_column(Float, default=9.0)
+    default_buy_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    sources_json: Mapped[str] = mapped_column(Text, default="{}")
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    security: Mapped[Security] = relationship("Security")
+
+
+class ReitValuationRun(UserOwned, Base):
+    """收费公路 REIT「按假设算账」的每次计算快照。
+
+    半年后要能回答「当时为什么算出 2.89」：输入假设、算出的结果、算法版本、
+    来自助手还是页面、时间都整份留在这里，不随假设方案后续修改而变。
+    新表由 ensure_schema 的 create_all 自动建，不动任何已有表。
+    """
+
+    __tablename__ = "reit_valuation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("reit_valuation_profiles.id"), nullable=True, index=True
+    )
+    security_id: Mapped[int | None] = mapped_column(
+        ForeignKey("securities.id"), nullable=True, index=True
+    )
+    symbol: Mapped[str] = mapped_column(String(24), default="", index=True)
+    security_name: Mapped[str] = mapped_column(String(128), default="")
+    inputs_json: Mapped[str] = mapped_column(Text, default="{}")
+    results_json: Mapped[str] = mapped_column(Text, default="{}")
+    algorithm_version: Mapped[str] = mapped_column(String(32), default="")
+    # page = 页面试算/保存后计算；assistant = 助手工具调用
+    source: Mapped[str] = mapped_column(String(16), default="page", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class SchemaMigration(Base):
     """数据库迁移记录：脚本按名字判断是否已经跑过，保证可重跑。"""
 

@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from stock_agent.reit_registry import drop_reit_frame
 from stock_agent.sources import hk
 from stock_agent.sources.akshare_gate import akshare_gate
 
@@ -652,6 +653,8 @@ def build_panel(today: date | None = None) -> tuple[pd.DataFrame, dict[str, Any]
     panel = panel.reset_index().rename(columns={"index": "code"})
     panel["industry"] = panel["industry"].replace({"nan": "", "None": ""})
     panel = _merge_valuation(panel, "A")
+    # 标了 REIT 的标的走「按假设算账」，不进股票筛选面板
+    panel = drop_reit_frame(panel, market="A")
     meta = {
         "period": period,
         "window_start": start.isoformat(),
@@ -1056,6 +1059,7 @@ def build_hk_panel() -> tuple[pd.DataFrame, dict[str, Any]]:
         panel["float_cap"].notna() & (panel["float_cap"] > 0)
     )
     panel = _merge_valuation(panel, "HK")
+    panel = drop_reit_frame(panel, market="HK")
     meta = {
         "market": "HK",
         # 港股各公司报告期不同，没有统一报告期，页面不显示这一项

@@ -18,6 +18,7 @@ from stock_agent.database import (
     Watchlist,
 )
 from stock_agent.models import ResearchReport, SecurityCandidate
+from stock_agent.reit_registry import is_reit
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def upsert_security(session: Session, candidate: SecurityCandidate) -> Security:
     if security is None:
         security = Security(**candidate.model_dump())
         session.add(security)
-    else:
+    elif not is_reit(security.industry) or is_reit(candidate.industry):
         security.name = candidate.name
         # 标的池里的行业大多是「未知」：不能拿占位值把库里已有的行业冲掉
         if candidate.industry and candidate.industry != "未知":
@@ -35,6 +36,7 @@ def upsert_security(session: Session, candidate: SecurityCandidate) -> Security:
         elif not security.industry:
             security.industry = candidate.industry
         security.sector_template = candidate.sector_template
+    # 手工登记的 REIT 不被非 REIT 来源覆盖名字 / 行业
     session.commit()
     session.refresh(security)
     return security

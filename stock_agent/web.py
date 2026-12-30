@@ -32,6 +32,7 @@ from stock_agent import (
     http_security,
     kernel,
     plans,
+    reit_valuation_api,
     style,
     today_feed,
     todo_feedback,
@@ -140,6 +141,7 @@ from stock_agent.progress import (
     read_status,
 )
 from stock_agent.ranking import latest_replay as ranking_latest
+from stock_agent.reit_registry import drop_reit_frame
 from stock_agent.repository import (
     add_to_watchlist,
     latest_report,
@@ -424,6 +426,7 @@ app.add_middleware(auth.AuthMiddleware)
 app.add_middleware(http_security.SecurityHeadersMiddleware)
 app.include_router(auth_routes.router)
 app.include_router(admin_routes.router)
+app.include_router(reit_valuation_api.router)
 
 
 def _iso(value) -> str | None:
@@ -1364,6 +1367,8 @@ def screener_filter(payload: ScreenFilterRequest, db: DbSession):
         frame = frame[
             ~(names.str.upper().str.contains("ST") | names.str.contains("退"))
         ]
+    # 标了 REIT 的标的只走「按假设算账」，不进股票筛选结果
+    frame = drop_reit_frame(frame, session=db, market=payload.market)
     # 我自己的口径命中数：卡片上要显示命中几条，也能按命中数卡一道门槛
     criteria = list_criteria(db, enabled_only=True)
     if criteria:
@@ -1411,7 +1416,7 @@ def screener_filter(payload: ScreenFilterRequest, db: DbSession):
 
 
 @app.post("/api/screener/movers")
-def screener_movers(payload: ScreenMoversRequest):
+def screener_movers(payload: ScreenMoversRequest, db: DbSession):
     """市场榜单：按固定字段排序看全市场前 N 只，纯计算，不跑口径与风格分。
 
     面板还没拉好同样返回 202 让页面轮询；有缓存（可能已过期）就直接出，
@@ -1435,6 +1440,7 @@ def screener_movers(payload: ScreenMoversRequest):
         frame = frame[
             ~(names.str.upper().str.contains("ST") | names.str.contains("退"))
         ]
+    frame = drop_reit_frame(frame, session=db, market=payload.market)
     result = rank_panel(
         frame, payload.list, market=payload.market, limit=payload.limit
     )

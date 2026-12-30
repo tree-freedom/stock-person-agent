@@ -1,8 +1,9 @@
 """账户与角色隔离（批 1）回归测试：表清单、作用域隔离、迁移脚本。
 
 覆盖点：
-- 46 张历史个人表 + user_settings 都继承 UserOwned，SQLite 里都带 user_id NOT NULL 外键与索引，
-  唯一约束/唯一索引都包含 user_id；ResearchCancel 主键是 (user_id, security_id)；
+- 46 张历史个人表 + user_settings + REIT 估值两张新表都继承 UserOwned，
+  SQLite 里都带 user_id NOT NULL 外键与索引，唯一约束/唯一索引都包含 user_id；
+  ResearchCancel 主键是 (user_id, security_id)；
 - 生产模式（无测试默认作用域）下，裸会话碰个人表直接 MissingUserScope（fail-closed）；
 - 两个账号的数据互相看不到、写不进去，同一只股票可各有一份自选/研究状态/取消请求；
 - 个人 app_settings 键（权限与 digest）按账号隔离；记忆文档一人一份互不覆盖；
@@ -109,7 +110,12 @@ LEGACY_PERSONAL_TABLES = {
     "trigger_events",
     "watchlist",
 }
-EXPECTED_PERSONAL_TABLES = LEGACY_PERSONAL_TABLES | {"user_settings"}
+# 后来新增的个人表也必须走同一套账号隔离：REIT 估值方案与计算快照（批 2）
+LATER_PERSONAL_TABLES = {"reit_valuation_profiles", "reit_valuation_runs"}
+EXPECTED_PERSONAL_TABLES = (
+    LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}
+)
+MIGRATION_TABLES = EXPECTED_PERSONAL_TABLES - {"user_settings"}
 
 
 @pytest.fixture()
@@ -671,7 +677,7 @@ def test_migration_dry_run_is_read_only_and_reports_plan(tmp_path):
     assert before == after
     assert report["already_applied"] is False
     assert report["owner"]["id"] == 1 and report["owner"]["role"] == "user"
-    assert len(report["tables"]) == len(LEGACY_PERSONAL_TABLES)
+    assert len(report["tables"]) == len(MIGRATION_TABLES)
     actions = {item["name"]: item["action"] for item in report["tables"]}
     assert actions["watchlist"] == "rebuild"
     assert actions["trades"] == "create"
@@ -718,7 +724,7 @@ def test_migration_apply_is_complete_and_idempotent(tmp_path):
     assert report["quick_check_before"] == "ok"
     assert report["quick_check_after"] == "ok"
     assert report["new_foreign_key_violations"] == {}
-    assert len(report["tables"]) == len(LEGACY_PERSONAL_TABLES)
+    assert len(report["tables"]) == len(MIGRATION_TABLES)
     for item in report["tables"]:
         assert item["rows_before"] == item["rows_after"], item["name"]
         assert item["digest_match"] is True, item["name"]
@@ -732,7 +738,7 @@ def test_migration_apply_is_complete_and_idempotent(tmp_path):
 
     con = sqlite3.connect(db_path)
     try:
-        for name in sorted(LEGACY_PERSONAL_TABLES):
+        for name in sorted(MIGRATION_TABLES):
             columns = {row[1]: row for row in con.execute(f'PRAGMA table_info("{name}")')}
             assert "user_id" in columns, name
             assert columns["user_id"][3] == 1, name

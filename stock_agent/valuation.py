@@ -44,6 +44,7 @@ from stock_agent.database import (
     ValuationPeriod,
     ValuationSample,
 )
+from stock_agent.reit_registry import reit_codes
 from stock_agent.sources import baidu as baidu_source
 from stock_agent.sources import hk as hk_source
 from stock_agent.sources import valuation as valuation_source
@@ -258,6 +259,7 @@ def _recompute(session: Session, market: str) -> int:
     # 港股的历史样本在 valuation_daily（百度口径日频），A 股在 valuation_samples
     # （东财日频估值表，周频抽样）。两张表口径不同，不能混算，所以按市场分流。
     table = "valuation_daily" if market == "HK" else "valuation_samples"
+    excluded = reit_codes(session=session, market=market)
     samples = pd.read_sql(
         f"SELECT code, date, pe, pb FROM {table} WHERE market = :market",
         session.connection(),
@@ -275,9 +277,12 @@ def _recompute(session: Session, market: str) -> int:
         for row in session.scalars(
             select(ValuationMetric).where(ValuationMetric.market == market)
         ).all()
+        if str(row.code) not in excluded
     }
     if not samples.empty:
         for code, group in samples.groupby("code"):
+            if str(code) in excluded:
+                continue
             entry = metrics.setdefault(code, {"pe_now": None, "pb_now": None, "as_of": ""})
             pe_history = [value for value in group["pe"].dropna().tolist() if value > 0]
             pb_history = [value for value in group["pb"].dropna().tolist() if value > 0]
@@ -298,12 +303,22 @@ def _recompute(session: Session, market: str) -> int:
     for code, report_date, roe in periods_rows:
         roe_by_code.setdefault(code, []).append((report_date, roe))
     for code, rows in roe_by_code.items():
+        if str(code) in excluded:
+            continue
         rows.sort()
         entry = metrics.setdefault(code, {"pe_now": None, "pb_now": None, "as_of": ""})
         entry["roe_trend_3y"] = _roe_trend(rows)
         entry["roe_now"] = rows[-1][1]
     if not metrics:
         session.commit()
+        if excluded:
+            session.execute(
+                delete(ValuationMetric).where(
+                    ValuationMetric.market == market,
+                    ValuationMetric.code.in_(excluded),
+                )
+            )
+            session.commit()
         return 0
     now = datetime.now(UTC)
     payload = []
@@ -329,6 +344,14 @@ def _recompute(session: Session, market: str) -> int:
     # 否则 WAL 下拿着旧快照升级成写事务会直接撞 SQLITE_BUSY_SNAPSHOT，
     # 也让写锁只覆盖最后这批 upsert。
     session.commit()
+    if excluded:
+        session.execute(
+            delete(ValuationMetric).where(
+                ValuationMetric.market == market,
+                ValuationMetric.code.in_(excluded),
+            )
+        )
+        session.commit()
     _upsert(
         session,
         ValuationMetric,
@@ -478,6 +501,7 @@ def _set_current(
     session: Session, market: str, rows: list[dict[str, Any]], as_of: str
 ) -> int:
     """写当前 PE/PB。只动这两列，分位列留给重算时写。"""
+    excluded = reit_codes(session=session, market=market)
     payload = [
         {
             "market": market,
@@ -488,7 +512,7 @@ def _set_current(
             "updated_at": datetime.now(UTC),
         }
         for row in rows
-        if row.get("code")
+        if row.get("code") and str(row.get("code")) not in excluded
     ]
     return _upsert(
         session,
@@ -685,6 +709,7 @@ def bootstrap_valuation(session: Session | None = None) -> dict[str, Any]:
 def metric_frame(market: str) -> pd.DataFrame:
     """面板要的三列，按 code 索引。库里没有就返回空表（不是错）。"""
     session = SessionLocal()
+    excluded: set[str] = set()
     try:
         rows = session.execute(
             text(
@@ -693,6 +718,8 @@ def metric_frame(market: str) -> pd.DataFrame:
             ),
             {"market": market},
         ).all()
+        if rows:
+            excluded = reit_codes(session=session, market=market)
     except SQLAlchemyError as exc:
         # 表还没建出来（首次部署、冷启动之前）不该把整个面板拖垮：
         # 这三列空着，其他指标照常筛。
@@ -701,6 +728,8 @@ def metric_frame(market: str) -> pd.DataFrame:
     finally:
         session.close()
     columns = ["code", "pe_percentile_3y", "pb_percentile_3y", "roe_trend_3y"]
+    if rows and excluded:
+        rows = [row for row in rows if str(row[0]) not in excluded]
     if not rows:
         return pd.DataFrame(columns=columns[1:], index=pd.Index([], name="code"))
     return pd.DataFrame(rows, columns=columns).set_index("code")

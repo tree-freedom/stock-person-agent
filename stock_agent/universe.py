@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent.database import SecurityUniverse, SessionLocal
 from stock_agent.models import SecurityCandidate
+from stock_agent.reit_registry import is_reit
 from stock_agent.sectors import classify_sector
 from stock_agent.sources.market import (
     _first,
@@ -206,12 +207,15 @@ def _b_rows() -> list[dict[str, str]] | None:
 GROUP_STOCK = "a_stock"
 GROUP_ETF = "a_etf"
 GROUP_B = "a_b"
+GROUP_REIT = "a_reit"
 GROUP_HK = "hk"
 
 
 def _group_of(market: str, industry: str) -> str:
     if market == "HK":
         return GROUP_HK
+    if is_reit(industry):
+        return GROUP_REIT
     if industry == "ETF":
         return GROUP_ETF
     if industry == "B股":
@@ -282,6 +286,11 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                     )
                     added += 1
                 else:
+                    if is_reit(item.industry):
+                        # 手工登记的 REIT 不被行情代码表改回 ETF / 未知，也不被停用
+                        item.is_active = True
+                        item.updated_at = now
+                        continue
                     item.market = row["market"]
                     item.code = row["code"]
                     item.name = row["name"]

@@ -32,6 +32,7 @@ from stock_agent.database import (
     ValuationMetric,
 )
 from stock_agent.models import SecurityCandidate
+from stock_agent.reit_registry import is_reit, reit_codes
 from stock_agent.screener import current_panel
 from stock_agent.sources import fundamentals as fundamentals_source
 from stock_agent.sources import tencent
@@ -728,7 +729,10 @@ def _build_stats(session: Session, security: Security) -> dict[str, Any]:
         quote = tencent.quote(_symbol(market, code)) or {}
     except Exception as exc:  # noqa: BLE001 - 报价挂了后面还有日线和财报兜底
         logger.info("关键统计报价取不到 %s%s：%s", market, code, exc)
-    metric = session.get(ValuationMetric, (market, code))
+    # REIT 标的不进 PE/PB 分位口径
+    metric = None if is_reit(security.industry) else session.get(
+        ValuationMetric, (market, code)
+    )
     panel_row = _panel_row(market, code)
     hk_row = _hk_fundamental(session, code) if market == "HK" else {}
     daily = _daily_bars(market, code)
@@ -836,7 +840,7 @@ def _industry_codes(session: Session, market: str, industry: str) -> list[str]:
         SecurityUniverse.is_active.is_(True),
     ]
     if market != "HK":
-        conditions.append(~SecurityUniverse.industry.in_(("ETF", "B股")))
+        conditions.append(~SecurityUniverse.industry.in_(("ETF", "B股", "REIT")))
     rows = session.execute(
         select(SecurityIndustry.code)
         .select_from(SecurityIndustry)
@@ -939,16 +943,18 @@ def _peer_candidates(
     key = f"peers:rank:{market}:{industry}"
 
     def build() -> tuple[list[str], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        excluded = reit_codes(session=session, market=market)
+        pool = [code for code in codes if code not in excluded]
         panel = current_panel(market)
         if panel is not None:
-            ranked = _rank_from_panel(panel, codes, PEER_POOL + 1)
+            ranked = _rank_from_panel(panel, pool, PEER_POOL + 1)
             if ranked:
                 return list(ranked), ranked, {}
         if market == "HK":
-            ranked_hk = _rank_hk_fundamentals(session, codes, PEER_POOL + 1)
+            ranked_hk = _rank_hk_fundamentals(session, pool, PEER_POOL + 1)
             if ranked_hk:
                 return list(ranked_hk), ranked_hk, {}
-        quotes = _quotes_for(market, codes)
+        quotes = _quotes_for(market, pool)
         ordered = sorted(
             quotes,
             key=lambda code: _float(quotes[code].get("market_cap")) or 0.0,
@@ -1037,14 +1043,19 @@ def security_peers(session: Session, security: Security) -> dict[str, Any]:
 def _build_peers(session: Session, security: Security) -> dict[str, Any]:
     market, code = security.market, security.code
     empty = {"security": _security_ref(security), "industry": "", "items": [], "warning": ""}
+    if is_reit(security.industry):
+        return {**empty, "warning": "REIT 标的按假设算账，不做股票同业比较"}
     industry = _industry_of(session, security)
     if not industry:
         return empty
-    codes = _industry_codes(session, market, industry)
+    excluded = reit_codes(session=session, market=market)
+    codes = [item for item in _industry_codes(session, market, industry) if item not in excluded]
     if not codes:
         return {**empty, "industry": industry}
     ranked_codes, context, quotes = _peer_candidates(session, market, industry, codes)
-    pool_codes = [item for item in ranked_codes if item != code][:PEER_POOL]
+    pool_codes = [
+        item for item in ranked_codes if item != code and item not in excluded
+    ][:PEER_POOL]
     if not pool_codes:
         return {**empty, "industry": industry}
     if not quotes:
