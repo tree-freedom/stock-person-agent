@@ -29,6 +29,7 @@ from stock_agent.database import (
     ReitValuationProfile,
     ReitValuationRun,
     Security,
+    SecurityUniverse,
     get_db,
     utcnow,
 )
@@ -535,18 +536,65 @@ def get_example() -> dict[str, Any]:
     return example_payload()
 
 
+def _registered_reit_security(
+    db: Session, *, market: str, code: str, symbol: str
+) -> Security | None:
+    """当前库里已登记为收费公路 REIT 的标的（标的池与已建档标的都标了 REIT 才算）。"""
+    security = db.scalar(select(Security).where(Security.symbol == symbol))
+    if security is None:
+        security = db.scalar(
+            select(Security).where(Security.market == market, Security.code == code)
+        )
+    if security is None or not is_reit(security.industry):
+        return None
+    universe = db.scalar(
+        select(SecurityUniverse).where(SecurityUniverse.symbol == symbol)
+    )
+    if universe is None:
+        universe = db.scalar(
+            select(SecurityUniverse).where(
+                SecurityUniverse.market == market, SecurityUniverse.code == code
+            )
+        )
+    if universe is None or not is_reit(universe.industry):
+        return None
+    return security
+
+
 @router.post("/example/load", status_code=201)
 def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
-    """一键载入 508001 示例：登记 REIT 标的，把示例数字存进当前账号的方案里。"""
+    """一键载入 508001 示例：把示例数字存进当前账号的方案里。
+
+    508001 还没登记为 REIT 时只有主人能顺带登记；非主人被拒绝并提示先由主人登记，
+    不能通过「载入示例」绕过「手工登记 REIT 仅主人可调用」。
+    """
     template = example_payload()
     info = template["security"]
+    security = _registered_reit_security(
+        db,
+        market=info["market"],
+        code=info["code"],
+        symbol=info["symbol"],
+    )
+    if security is None:
+        if not auth.owner_or_background():
+            db.rollback()
+            raise HTTPException(
+                403,
+                f"{info['code']} 还没登记为收费公路 REIT，"
+                "需由主人先在个股页手工登记，登记完成后再载入示例",
+            )
+        try:
+            security = register_reit_security(
+                db,
+                code=info["code"],
+                name=info["name"],
+                market=info["market"],
+            )
+        except ReitValuationError as exc:
+            db.rollback()
+            raise HTTPException(422, str(exc)) from exc
     try:
-        security = register_reit_security(
-            db,
-            code=info["code"],
-            name=info["name"],
-            market=info["market"],
-        )
         state = {
             "name": (payload.name or template["name"]).strip(),
             "security_id": security.id,
@@ -724,11 +772,24 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
         has_security_ref = state.get("security_id") is not None or bool(
             str(state.get("code") or "").strip()
         )
-        has_security = has_security_ref
-        if profile is not None and not has_security_ref:
-            has_security = True
+        # 先判断标的是否已登记，再报缺项：未登记就直接说未登记，别让用户白填参数
+        security: Security | None = None
+        if has_security_ref:
+            security = _resolve_security(
+                db,
+                security_id=state.get("security_id"),
+                market=state.get("market"),
+                code=state.get("code"),
+                allow_missing=False,
+            )
+        elif profile is not None:
+            security = db.get(Security, profile.security_id)
+            if security is not None and not is_reit(security.industry):
+                raise ReitValuationError(
+                    "只支持已登记为 REIT 的收费公路标的，请先手工登记"
+                )
         missing = _missing_required(
-            has_security=has_security,
+            has_security=security is not None,
             maturity_year=state.get("maturity_year"),
             scenarios=state.get("scenarios"),
         )
@@ -740,31 +801,7 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
                 "result_name": RESULT_NAME,
                 "disclaimer": DISCLAIMER,
             }
-
-        # 有方案引用时复用方案里的标的；请求里显式换了标的就按新的解析
-        if has_security_ref:
-            security = _resolve_security(
-                db,
-                security_id=state.get("security_id"),
-                market=state.get("market"),
-                code=state.get("code"),
-                allow_missing=False,
-            )
-        else:
-            security = db.get(Security, profile.security_id) if profile else None
-            if security is None:
-                missing = ["标的"]
-                return {
-                    "ready": False,
-                    "missing": missing,
-                    "message": "还缺：标的",
-                    "result_name": RESULT_NAME,
-                    "disclaimer": DISCLAIMER,
-                }
-            if not is_reit(security.industry):
-                raise ReitValuationError(
-                    "只支持已登记为 REIT 的收费公路标的，请先手工登记"
-                )
+        assert security is not None
 
         maturity_year = _validate_year(state.get("maturity_year"))
         models = _build_scenarios(state.get("scenarios") or [], maturity_year)

@@ -1143,3 +1143,56 @@ def test_reit_valuation_tools_are_account_scoped() -> None:
             assert runs["total"] == 1 and runs["items"][0]["id"] == run_id
     finally:
         engine.dispose()
+
+
+def test_reit_valuation_cross_account_save_and_update_are_rejected() -> None:
+    """跨账号保存 / 修改：即使对方也开了权限，按别人的 profile_id 保存仍报方案不存在。"""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            security = _add_reit_security(db)
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            created = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {
+                    "name": "账号 2 的方案",
+                    "security_id": security.id,
+                    "maturity_year": 2031,
+                    "scenarios": [_NEUTRAL],
+                    "default_buy_price": 3.65,
+                },
+            )
+            profile_id = created["profile"]["id"]
+        with factory() as db:
+            database.bind_user_scope(db, 3)
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            cross_update = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {"profile_id": profile_id, "default_buy_price": 3.2},
+            )
+            assert cross_update.get("ok") is not True
+            assert "error" in cross_update and "不存在" in cross_update["error"]
+            assert "profile" not in cross_update
+            cross_rename = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {"profile_id": profile_id, "name": "想改别人的方案"},
+            )
+            assert cross_rename.get("ok") is not True
+            assert "error" in cross_rename and "不存在" in cross_rename["error"]
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            listed = assistant_tools.call(db, "list_reit_valuation_profiles", {})
+            assert listed["total"] == 1
+            profile = listed["items"][0]
+            assert profile["id"] == profile_id
+            assert profile["version"] == 1
+            assert profile["name"] == "账号 2 的方案"
+            assert profile["default_buy_price"] == 3.65
+    finally:
+        engine.dispose()

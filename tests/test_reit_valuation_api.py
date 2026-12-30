@@ -358,6 +358,8 @@ def test_example_508001_template_marked_and_load_saves_into_profile(accounts_env
     assert payload["result_name"] == "按假设算的现值区间"
     assert "不构成投资建议" in payload["disclaimer"]
 
+    # 508001 未登记时只有主人能登记；先由主人登记好，非主人再载入示例
+    _register_reit_as_owner()
     loaded = client.post("/api/reit-valuations/example/load", json={})
     assert loaded.status_code == 201, loaded.text
     profile = loaded.json()
@@ -383,6 +385,57 @@ def test_example_508001_template_marked_and_load_saves_into_profile(accounts_env
         rows = db.scalars(select(ReitValuationProfile)).all()
         assert len(rows) == 1
         assert "0.99" in rows[0].scenarios_json
+
+
+def test_example_load_cannot_register_reit_for_non_owner(accounts_env):
+    """508001 未登记时非主人载入示例被拒且不产生登记；主人可登记，之后非主人可正常载入。"""
+    for username, password in (("member", MEMBER_PASSWORD), ("qa", TESTER_PASSWORD)):
+        client = _client()
+        _login(client, username, password)
+        response = client.post("/api/reit-valuations/example/load", json={})
+        assert response.status_code == 403, response.text
+        detail = response.json()["detail"]
+        assert "还没登记" in detail and "主人" in detail and "手工登记" in detail
+    with accounts_env.factory() as db:
+        assert db.scalar(select(Security).where(Security.code == "508001")) is None
+        assert (
+            db.scalar(
+                select(SecurityUniverse).where(SecurityUniverse.code == "508001")
+            )
+            is None
+        )
+    for user_id in (2, 3):
+        with accounts_env.factory() as db:
+            database.bind_user_scope(db, user_id)
+            assert db.scalars(select(ReitValuationProfile)).all() == []
+
+    owner = _client()
+    _login(owner, "owner", OWNER_PASSWORD)
+    owner_loaded = owner.post("/api/reit-valuations/example/load", json={})
+    assert owner_loaded.status_code == 201, owner_loaded.text
+    assert owner_loaded.json()["security"]["industry"] == "REIT"
+    with accounts_env.factory() as db:
+        security = db.scalar(select(Security).where(Security.code == "508001"))
+        assert security is not None and security.industry == "REIT"
+        universe = db.scalar(
+            select(SecurityUniverse).where(SecurityUniverse.code == "508001")
+        )
+        assert universe is not None and universe.industry == "REIT"
+
+    # 主人登记 508001 之后，非主人可以照常载入示例到自己的方案
+    member = _client()
+    _login(member, "member", MEMBER_PASSWORD)
+    loaded = member.post("/api/reit-valuations/example/load", json={})
+    assert loaded.status_code == 201, loaded.text
+    profile = loaded.json()
+    assert profile["security"]["symbol"] == "508001.SH"
+    assert profile["version"] == 1
+    with accounts_env.factory() as db:
+        database.bind_user_scope(db, 2)
+        assert len(db.scalars(select(ReitValuationProfile)).all()) == 1
+    with accounts_env.factory() as db:
+        database.bind_user_scope(db, 3)
+        assert db.scalars(select(ReitValuationProfile)).all() == []
 
 
 # ---------------------------------------------------------------- 方案存取与隔离
@@ -522,6 +575,36 @@ def test_calculate_reports_missing_fields_instead_of_inventing_numbers(accounts_
     with accounts_env.factory() as db:
         database.bind_user_scope(db, 2)
         assert db.scalars(select(ReitValuationRun)).all() == []
+
+
+def test_calculate_checks_registration_before_missing_fields(accounts_env):
+    """未登记标的先报未登记，不先列缺项引导用户白填参数。"""
+    client = _client()
+    _login(client, "member", MEMBER_PASSWORD)
+
+    unregistered = client.post(
+        "/api/reit-valuations/calculate", json={"code": "508999"}
+    )
+    assert unregistered.status_code == 422, unregistered.text
+    detail = unregistered.json()["detail"]
+    assert "还没登记" in detail and "手工登记" in detail
+    assert "还缺" not in detail
+
+    full = client.post(
+        "/api/reit-valuations/calculate",
+        json={
+            "code": "508999",
+            "maturity_year": 2031,
+            "scenarios": [_neutral_scenario()],
+        },
+    )
+    assert full.status_code == 422
+    assert "还没登记" in full.json()["detail"]
+
+    # 没给标的时仍旧照实报缺项，不受影响
+    empty = client.post("/api/reit-valuations/calculate", json={})
+    assert empty.status_code == 200
+    assert empty.json()["missing"] == ["标的", "到期年", "现金流情景"]
 
 
 def test_calculate_without_buy_price_does_not_invent_one(accounts_env):
