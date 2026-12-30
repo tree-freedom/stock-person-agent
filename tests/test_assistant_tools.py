@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from stock_agent import assistant_permissions, assistant_tools, memory_document
+from stock_agent import assistant_permissions, assistant_tools, database, memory_document
 from stock_agent.database import (
     AgentBlocker,
     Alert,
@@ -20,6 +20,8 @@ from stock_agent.database import (
     Document,
     FrameworkEvent,
     PriceTrigger,
+    ReitValuationProfile,
+    ReitValuationRun,
     ResearchCancel,
     ResearchStatus,
     Security,
@@ -876,6 +878,7 @@ def test_cancel_research_requires_permission_and_requests_cancel(session) -> Non
         "manage_checkpoints",
         "manage_memory",
         "manage_research",
+        "manage_reit_valuation",
     ],
 )
 def test_request_permission_cards_for_new_permissions(session, name) -> None:
@@ -889,3 +892,323 @@ def test_request_permission_cards_for_new_permissions(session, name) -> None:
         == assistant_permissions.PERMISSIONS[name]["label"]
     )
     assert session.scalars(select(AppSetting)).all() == []
+
+
+# ---------------------------------------------------------------- 收费公路 REIT 估值测算
+
+
+_YEARS = [2027, 2028, 2029, 2030, 2031]
+_NEUTRAL = {"name": "中性", "years": list(_YEARS), "cashflows": [1.08, 0.73, 0.73, 0.58, 0.58]}
+
+
+def _add_reit_security(session, code: str = "508001") -> Security:
+    row = Security(
+        market="A",
+        code=code,
+        symbol=f"{code}.SH",
+        name="浙商沪杭甬REIT",
+        industry="REIT",
+    )
+    session.add(row)
+    if (
+        session.scalar(
+            select(SecurityUniverse).where(SecurityUniverse.symbol == row.symbol)
+        )
+        is None
+    ):
+        session.add(
+            SecurityUniverse(
+                market="A",
+                code=code,
+                symbol=f"{code}.SH",
+                name="浙商沪杭甬REIT",
+                industry="REIT",
+                is_active=True,
+            )
+        )
+    session.commit()
+    return row
+
+
+def test_reit_valuation_read_and_trial_need_no_permission(session) -> None:
+    security = _add_reit_security(session)
+
+    # 查询与试算都不需要「管理估值假设」权限
+    profiles = assistant_tools.call(session, "list_reit_valuation_profiles", {})
+    assert profiles["total"] == 0
+    assert "error" not in profiles
+    runs = assistant_tools.call(session, "list_reit_valuation_runs", {})
+    assert runs["total"] == 0
+    assert "error" not in runs
+
+    missing = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"security_id": security.id, "maturity_year": 2031},
+    )
+    assert missing["ready"] is False
+    assert "现金流情景" in missing["missing"]
+    assert "scenarios" not in missing
+    assert session.scalars(select(ReitValuationRun)).all() == []
+
+    calc = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {
+            "security_id": security.id,
+            "maturity_year": 2031,
+            "scenarios": [_NEUTRAL],
+            "discount_range": [7.0, 9.0],
+            "default_buy_price": 3.65,
+        },
+    )
+    assert calc["ready"] is True
+    assert calc["source"] == "assistant"
+    assert calc["result_name"] == "按假设算的现值区间"
+    assert "不构成投资建议" in calc["disclaimer"]
+    scenario = calc["scenarios"][0]
+    assert scenario["present_value_range"] == {"low": 2.96, "high": 3.1}
+    assert scenario["irr_percent"] == pytest.approx(0.51, abs=0.005)
+    assert [
+        (item["target_return"], item["max_price"]) for item in scenario["target_prices"]
+    ] == [(8.0, 3.03), (10.0, 2.89)]
+    # 试算不保存方案，但留了来源为 assistant 的计算快照
+    assert session.scalars(select(ReitValuationProfile)).all() == []
+    saved_runs = session.scalars(select(ReitValuationRun)).all()
+    assert len(saved_runs) == 1 and saved_runs[0].source == "assistant"
+
+    history = assistant_tools.call(
+        session, "list_reit_valuation_runs", {"code": "508001"}
+    )
+    assert history["total"] == 1
+    row = history["items"][0]
+    assert row["source"] == "assistant"
+    assert row["results"]["scenarios"][0]["target_prices"][1] == {
+        "target_return": 10.0,
+        "max_price": 2.89,
+    }
+    assert row["inputs"]["scenarios"][0]["cashflows"] == _NEUTRAL["cashflows"]
+
+
+def test_reit_valuation_save_update_delete_require_permission(session) -> None:
+    security = _add_reit_security(session)
+    payload = {
+        "name": "示例方案",
+        "security_id": security.id,
+        "maturity_year": 2031,
+        "scenarios": [_NEUTRAL],
+        "discount_rate_low": 7.0,
+        "discount_rate_high": 9.0,
+        "default_buy_price": 3.65,
+    }
+
+    blocked = assistant_tools.call(session, "save_reit_valuation_profile", payload)
+    assert blocked["permission_required"] == "manage_reit_valuation"
+    assert "管理估值假设" in blocked["error"]
+    assert session.scalars(select(ReitValuationProfile)).all() == []
+
+    assistant_permissions.grant(session, "manage_reit_valuation")
+    created = assistant_tools.call(session, "save_reit_valuation_profile", payload)
+    assert created["ok"] is True and created["action"] == "created"
+    profile_id = created["profile"]["id"]
+    assert created["profile"]["version"] == 1
+
+    updated = assistant_tools.call(
+        session,
+        "save_reit_valuation_profile",
+        {"profile_id": profile_id, "default_buy_price": 3.2},
+    )
+    assert updated["ok"] is True and updated["action"] == "updated"
+    assert updated["profile"]["version"] == 2
+    assert updated["profile"]["default_buy_price"] == 3.2
+    assert updated["profile"]["maturity_year"] == 2031
+    assert updated["profile"]["scenarios"] == [_NEUTRAL]
+
+    listed = assistant_tools.call(
+        session, "list_reit_valuation_profiles", {"code": "508001"}
+    )
+    assert listed["total"] == 1
+    assert listed["items"][0]["id"] == profile_id
+
+    calc = assistant_tools.call(
+        session, "calculate_reit_valuation", {"profile_id": profile_id}
+    )
+    assert calc["ready"] is True
+    assert calc["profile_id"] == profile_id
+    assert calc["scenarios"][0]["present_value_range"] == {"low": 2.96, "high": 3.1}
+    assert calc["source"] == "assistant"
+
+    assistant_permissions.revoke(session, "manage_reit_valuation")
+    blocked_delete = assistant_tools.call(
+        session, "delete_reit_valuation_profile", {"profile_id": profile_id}
+    )
+    assert blocked_delete["permission_required"] == "manage_reit_valuation"
+    assert session.get(ReitValuationProfile, profile_id) is not None
+
+    assistant_permissions.grant(session, "manage_reit_valuation")
+    deleted = assistant_tools.call(
+        session, "delete_reit_valuation_profile", {"profile_id": profile_id}
+    )
+    assert deleted["ok"] is True
+    assert session.get(ReitValuationProfile, profile_id) is None
+    run_row = session.scalars(select(ReitValuationRun)).one()
+    assert run_row.profile_id is None
+
+
+def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
+    session.add(
+        Security(
+            market="A",
+            code="600887",
+            symbol="600887.SH",
+            name="伊利股份",
+            industry="食品饮料",
+            sector_template="consumer",
+        )
+    )
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="561580",
+            symbol="561580.SH",
+            name="某 ETF",
+            industry="ETF",
+            is_active=True,
+        )
+    )
+    session.commit()
+
+    stock = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"code": "600887", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
+    )
+    assert stock.get("supported") is False
+    assert "收费公路 REIT" in stock["error"]
+    assert "股票、ETF" in stock["hint"]
+
+    etf = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"code": "561580", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
+    )
+    assert etf.get("supported") is False
+    assert "收费公路 REIT" in etf["error"]
+
+    unregistered = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"code": "508999", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
+    )
+    assert unregistered.get("needs_registration") is True
+    assert "还没登记" in unregistered["error"]
+    assert "个股页" in unregistered["hint"]
+
+    # 助理工具里没有「登记 REIT」的工具：手工登记只在页面做
+    assert all(
+        "register" not in spec["function"]["name"] for spec in assistant_tools.TOOL_SPECS
+    )
+    assert all("register" not in name for name in assistant_tools._HANDLERS)
+
+
+def test_reit_valuation_tools_are_account_scoped() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            security = _add_reit_security(db)
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            created = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {
+                    "name": "账号 2 的方案",
+                    "security_id": security.id,
+                    "maturity_year": 2031,
+                    "scenarios": [_NEUTRAL],
+                },
+            )
+            profile_id = created["profile"]["id"]
+            calc = assistant_tools.call(
+                db, "calculate_reit_valuation", {"profile_id": profile_id}
+            )
+            run_id = calc["run_id"]
+        with factory() as db:
+            database.bind_user_scope(db, 3)
+            assert assistant_tools.call(db, "list_reit_valuation_profiles", {})["total"] == 0
+            assert assistant_tools.call(db, "list_reit_valuation_runs", {})["total"] == 0
+            cross_calc = assistant_tools.call(
+                db, "calculate_reit_valuation", {"profile_id": profile_id}
+            )
+            assert "error" in cross_calc and "不存在" in cross_calc["error"]
+            assert assistant_tools.call(
+                db, "list_reit_valuation_runs", {}
+            )["total"] == 0
+            # 另一个账号即使自己开了权限，也删不到别人的方案
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            cross_delete = assistant_tools.call(
+                db, "delete_reit_valuation_profile", {"profile_id": profile_id}
+            )
+            assert "error" in cross_delete and "不存在" in cross_delete["error"]
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            assert assistant_tools.call(db, "list_reit_valuation_profiles", {})["total"] == 1
+            runs = assistant_tools.call(db, "list_reit_valuation_runs", {})
+            assert runs["total"] == 1 and runs["items"][0]["id"] == run_id
+    finally:
+        engine.dispose()
+
+
+def test_reit_valuation_cross_account_save_and_update_are_rejected() -> None:
+    """跨账号保存 / 修改：即使对方也开了权限，按别人的 profile_id 保存仍报方案不存在。"""
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    try:
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            security = _add_reit_security(db)
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            created = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {
+                    "name": "账号 2 的方案",
+                    "security_id": security.id,
+                    "maturity_year": 2031,
+                    "scenarios": [_NEUTRAL],
+                    "default_buy_price": 3.65,
+                },
+            )
+            profile_id = created["profile"]["id"]
+        with factory() as db:
+            database.bind_user_scope(db, 3)
+            assistant_permissions.grant(db, "manage_reit_valuation")
+            cross_update = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {"profile_id": profile_id, "default_buy_price": 3.2},
+            )
+            assert cross_update.get("ok") is not True
+            assert "error" in cross_update and "不存在" in cross_update["error"]
+            assert "profile" not in cross_update
+            cross_rename = assistant_tools.call(
+                db,
+                "save_reit_valuation_profile",
+                {"profile_id": profile_id, "name": "想改别人的方案"},
+            )
+            assert cross_rename.get("ok") is not True
+            assert "error" in cross_rename and "不存在" in cross_rename["error"]
+        with factory() as db:
+            database.bind_user_scope(db, 2)
+            listed = assistant_tools.call(db, "list_reit_valuation_profiles", {})
+            assert listed["total"] == 1
+            profile = listed["items"][0]
+            assert profile["id"] == profile_id
+            assert profile["version"] == 1
+            assert profile["name"] == "账号 2 的方案"
+            assert profile["default_buy_price"] == 3.65
+    finally:
+        engine.dispose()

@@ -29,6 +29,7 @@ from stock_agent.database import (
     Base,
     Document,
     JobRun,
+    Security,
     SecurityUniverse,
     Session,
     get_db,
@@ -75,6 +76,8 @@ class Flow:
     # 最近一次深研时，模型实际收到的最近事件与我的框架规则
     recent_events_seen: list[dict] = field(default_factory=list)
     my_rules_seen: dict | None = None
+    # 指定下一次假研报吐出的行业值（测研究回写，不影响默认流程）
+    report_industry: str | None = None
 
     def seed_universe(self, **overrides) -> SecurityUniverse:
         row = SecurityUniverse(
@@ -237,7 +240,10 @@ class FakeModelClient:
         if self.flow.model_failures:
             self.flow.model_failures -= 1
             raise RuntimeError("模型接口 500")
-        return _report(candidate)
+        report = _report(candidate)
+        if self.flow.report_industry is not None:
+            report.industry = self.flow.report_industry
+        return report
 
     def assess_change(
         self,
@@ -751,6 +757,37 @@ def test_user_cancel_is_not_reported_as_failure(flow: Flow, monkeypatch) -> None
             select(JobRun).where(JobRun.job_name == f"deep_research:{security_id}")
         )
         assert run is not None and run.status == "cancelled"
+
+
+def test_research_backfill_does_not_write_reit_industry(flow: Flow) -> None:
+    """研究回写只补普通行业；模型吐出 REIT 类行业不能把标的写成 REIT。"""
+    universe = flow.seed_universe(industry="未知")
+    security_id = flow.add_watchlist(universe.id)["security"]["id"]
+    flow.report_industry = "REITs"
+    assert _run_research(flow, security_id)["status"] == "success"
+    with flow.factory() as session:
+        security = session.get(Security, security_id)
+        assert security is not None and security.industry == "未知"
+
+    # 普通行业照常回写，研究回写本身没有被整体关掉
+    normal = flow.seed_universe(
+        code="600520", symbol="sh600520", name="测试公司", industry="未知"
+    )
+    normal_id = flow.add_watchlist(normal.id)["security"]["id"]
+    flow.report_industry = "专用设备"
+    flow.pending_docs = [
+        {
+            **_annual_report_spec(),
+            "source_url": "https://static.example.test/600520-2025.pdf",
+        }
+    ]
+    response = flow.client.post(f"/api/securities/{normal_id}/research")
+    assert response.status_code == 200, response.text
+    status = flow.client.get(f"/api/securities/{normal_id}/research/status").json()
+    assert status["status"] == "success"
+    with flow.factory() as session:
+        security = session.get(Security, normal_id)
+        assert security is not None and security.industry == "专用设备"
 
 
 def test_research_creates_trackable_checkpoints(flow: Flow) -> None:

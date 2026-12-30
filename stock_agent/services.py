@@ -43,6 +43,7 @@ from stock_agent.notifier import build_notifier
 from stock_agent.observability import EventSink, emit_event
 from stock_agent.preferences import weekly_review_text
 from stock_agent.progress import NullProgress, ResearchCancelled, ResearchProgress
+from stock_agent.reit_registry import is_reit_like
 from stock_agent.repository import (
     documents_pending_assessment,
     documents_without_text,
@@ -374,7 +375,12 @@ def run_deep_research(
     normalize_report_identity(report, candidate, event_sink)
     if security.name == security.code and report.company and report.company != security.code:
         security.name = report.company
-    if security.industry == "未知" and report.industry:
+    # 研究回写只补普通行业；REIT 类行业值只能由主人手工登记，不能靠模型输出写进库
+    if (
+        security.industry == "未知"
+        and report.industry
+        and not is_reit_like(report.industry)
+    ):
         security.industry = report.industry
     detected_template = classify_sector(report.industry, report.company)
     if security.sector_template == "general" and detected_template != "general":
