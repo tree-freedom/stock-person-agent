@@ -2044,3 +2044,82 @@ export interface ActivityOverview {
   items: ActivityItem[]
   truncated: boolean
 }
+
+/** 收费公路 REIT「按假设算账」：每条来源记类型与备注（公告要标题和链接、行情要行情时间）。 */
+export interface ReitSource {
+  kind?: 'manual' | 'announcement' | 'quote'
+  note?: string
+  title?: string
+  url?: string
+  as_of?: string
+  [key: string]: unknown
+}
+
+/** 一档情景：名字 + 逐年一串年份与现金流（元/份），不套公式。 */
+export interface ReitValuationScenarioInput {
+  name: string
+  years: number[]
+  cashflows: number[]
+}
+
+/** 试算 / 保存方案的请求体（只带要用的字段）。 */
+export interface ReitValuationPayload {
+  security_id?: number | null
+  name?: string
+  maturity_year?: number | null
+  scenarios?: ReitValuationScenarioInput[] | null
+  discount_rate_low?: number | null
+  discount_rate_high?: number | null
+  default_buy_price?: number | null
+  sources?: Record<string, ReitSource | string>
+  target_returns?: number[] | null
+}
+
+/** 已保存的假设方案（GET /api/reit-valuations/profiles）。 */
+export interface ReitValuationProfile {
+  id: number
+  name: string
+  security: { id: number; market: string; code: string; symbol: string; name: string; industry: string } | null
+  maturity_year: number | null
+  scenarios: ReitValuationScenarioInput[]
+  discount_rate_low: number
+  discount_rate_high: number
+  discount_range: [number, number]
+  default_buy_price: number | null
+  sources: Record<string, ReitSource | string>
+  version: number
+  created_at: string | null
+  updated_at: string | null
+}
+
+/** 目标年化对应的门槛价：要拿到这个年化，最多出多少钱。 */
+export interface ReitTargetPrice {
+  target_return: number
+  max_price: number
+}
+
+/** 一档情景算出来的数。 */
+export interface ReitScenarioResult {
+  name: string
+  years: number[]
+  cashflows: number[]
+  present_value_range: { low: number; high: number }
+  irr_percent: number | null
+  target_prices: ReitTargetPrice[]
+}
+
+/** POST /api/reit-valuations/calculate：缺项时 ready=false + missing；有数时带 result_name。 */
+export interface ReitValuationResult {
+  ready: boolean
+  result_name: string
+  disclaimer: string
+  missing: string[]
+  message?: string
+  warnings?: string[]
+  scenarios?: ReitScenarioResult[]
+  inputs?: { default_buy_price?: number | null; target_returns?: number[] }
+  algorithm_version?: string
+  run_id?: number | null
+  profile_id?: number | null
+  created_at?: string | null
+}
