@@ -24,6 +24,7 @@ import type {
   SentinelSnapshot,
 } from '../types'
 import CorrectionModal, { REASON_EFFECT } from '../components/CorrectionModal'
+import OfficialIndexCard from '../components/OfficialIndexCard'
 import PoolFilter from '../components/PoolFilter'
 
 type MetricKey = keyof SentinelSnapshot
@@ -1111,6 +1112,7 @@ export default function SentinelTodayPage() {
 
   return (
     <div>
+      <OfficialIndexCard />
       <div className="discover-bar">
         <div className="discover-search">
           <Input.Search

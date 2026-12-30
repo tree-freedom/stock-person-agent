@@ -30,6 +30,7 @@ from stock_agent import (
     framework_insight,
     framework_review,
     http_security,
+    index_reference,
     kernel,
     plans,
     reit_valuation_api,
@@ -1325,6 +1326,12 @@ class ScreenMoversRequest(BaseModel):
     market: ScreenMarket = "A"
     list: str = "gainers"
     limit: int = MOVERS_LIMIT_DEFAULT
+
+
+@app.get("/api/market/official-indexes")
+def market_official_indexes(db: DbSession):
+    """找股页顶部「官方指数对照」：六条官方指数点位、区间涨跌与银行 / 四大行权重。"""
+    return index_reference.snapshot(db=db)
 
 
 @app.get("/api/screener/metrics")

@@ -4,27 +4,31 @@
  */
 import * as echarts from 'echarts/core'
 import type { ComposeOption } from 'echarts/core'
-import { BarChart } from 'echarts/charts'
-import type { BarSeriesOption } from 'echarts/charts'
+import { BarChart, LineChart } from 'echarts/charts'
+import type { BarSeriesOption, LineSeriesOption } from 'echarts/charts'
 import {
   AxisPointerComponent,
   DataZoomComponent,
   GridComponent,
+  LegendComponent,
   TooltipComponent,
 } from 'echarts/components'
 import type {
   AxisPointerComponentOption,
   DataZoomComponentOption,
   GridComponentOption,
+  LegendComponentOption,
   TooltipComponentOption,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([
   BarChart,
+  LineChart,
   AxisPointerComponent,
   DataZoomComponent,
   GridComponent,
+  LegendComponent,
   TooltipComponent,
   CanvasRenderer,
 ])
@@ -32,9 +36,11 @@ echarts.use([
 /** 当前用到的图表 option 组合；后续加分时 / K 线时在这里扩展。 */
 export type ChartOption = ComposeOption<
   | BarSeriesOption
+  | LineSeriesOption
   | AxisPointerComponentOption
   | DataZoomComponentOption
   | GridComponentOption
+  | LegendComponentOption
   | TooltipComponentOption
 >
 
