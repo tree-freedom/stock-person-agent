@@ -8,6 +8,8 @@ import ReviewPage from './pages/ReviewPage'
 import SettingsPage from './pages/SettingsPage'
 import SecurityPage from './pages/SecurityPage'
 import AdminUsersPage from './pages/AdminUsersPage'
+import StudyListPage from './pages/StudyListPage'
+import StudyProjectPage from './pages/StudyProjectPage'
 import SimAccountView from './components/SimAccountView'
 import AssistantDrawer from './components/AssistantDrawer'
 import MobileNav from './components/MobileNav'
@@ -76,6 +78,16 @@ const NAV = [
       </svg>
     ),
   },
+  {
+    label: '研究',
+    value: '/study',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v15.5H7a2.5 2.5 0 0 0-2.5 2.5z" />
+        <path d="M4.5 5.5V21M8.5 7.5h7M8.5 11h7" />
+      </svg>
+    ),
+  },
 ]
 
 /** 活动：智能体在做什么、产出与我的反馈。 */
@@ -123,6 +135,8 @@ export default function App() {
         ? '/me'
         : location.pathname.startsWith('/review')
           ? '/review'
+          : location.pathname.startsWith('/study')
+            ? '/study'
           : location.pathname.startsWith('/activity')
             ? '/activity'
             : onAdmin
@@ -138,6 +152,8 @@ export default function App() {
       ? '账号'
       : location.pathname.startsWith('/security/')
         ? '个股详情'
+        : location.pathname.startsWith('/study/')
+          ? '研究项目'
         : allNav.find((item) => item.value === active)?.label ?? '今天'
 
   if (loading) {
@@ -199,6 +215,8 @@ export default function App() {
           <Route path="/me" element={<MyPage />} />
           <Route path="/review" element={<ReviewPage />} />
           <Route path="/activity" element={<ActivityPage />} />
+          <Route path="/study" element={<StudyListPage />} />
+          <Route path="/study/:securityId" element={<StudyProjectPage />} />
           <Route path="/security/:id" element={<SecurityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/admin/users" element={<AdminUsersPage />} />

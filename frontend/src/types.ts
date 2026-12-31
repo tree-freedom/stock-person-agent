@@ -2245,3 +2245,93 @@ export interface ReitValuationResult {
   profile_id?: number | null
   created_at?: string | null
 }
+
+
+/** 研究工作台（批 3 前端）：项目、步骤、资料与自动收集进度。 */
+export interface ResearchSecurityBrief {
+  id: number
+  market: string
+  code: string
+  symbol: string
+  name: string
+  industry: string
+}
+
+export interface ResearchProjectCounts {
+  steps_total: number
+  steps_done: number
+  materials: number
+  watch_items: number
+  note_chars: number
+}
+
+export interface ResearchProject {
+  id: number
+  security_id: number
+  security: ResearchSecurityBrief | null
+  status: string
+  status_label: string
+  last_researched_at: string | null
+  next_review_date: string | null
+  missing_note: string
+  created_from: string
+  counts: ResearchProjectCounts
+  created_at: string | null
+  updated_at: string | null
+  created?: boolean
+}
+
+export interface ResearchStep {
+  id: number
+  project_id: number
+  position: number
+  question: string
+  material_hint: string
+  source_hint: string
+  pass_criteria: string
+  done: boolean
+  done_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface ResearchMaterial {
+  id: number
+  project_id: number
+  category: string
+  category_label: string
+  title: string
+  source: string
+  fetched_at: string | null
+  url: string
+  document_id: number | null
+  file_path: string
+  mime_type: string
+  size_bytes: number
+  sha256: string
+  evidence_level: string
+  evidence_label: string
+  user_provided: boolean
+  has_content: boolean
+  content_chars: number
+  created_at: string | null
+  updated_at: string | null
+  content?: string
+}
+
+export interface ResearchCollectStatus {
+  status: 'idle' | 'running' | 'cancelling' | 'success' | 'failed' | 'cancelled' | string
+  running: boolean
+  cancelling: boolean
+  step: number
+  total: number
+  stage: string
+  detail: string
+  steps: string[]
+  new_count: number
+  skipped_count: number
+  missing_count: number
+  started_at: string | null
+  updated_at: string | null
+  elapsed_seconds: number
+}

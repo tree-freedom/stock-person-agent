@@ -27,6 +27,7 @@ import {
   FileTextOutlined,
   LinkOutlined,
   LoadingOutlined,
+  ReadOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   WarningOutlined,
@@ -1388,6 +1389,7 @@ export default function SecurityPage() {
               模拟交易
             </Button>
             <Button icon={<EditOutlined />} onClick={() => setRecording(true)}>记录交易</Button>
+            <Button icon={<ReadOutlined />} onClick={() => navigate('/study/' + security.id)}>研究资料</Button>
             {modelReady === true ? (
               <Button type="primary" icon={<FileTextOutlined />} loading={researching || running} disabled={running} onClick={research}>{running ? '研究进行中…' : report ? '更新深度研究' : '开始首次研究'}</Button>
             ) : null}

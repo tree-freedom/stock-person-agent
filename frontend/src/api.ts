@@ -1,4 +1,4 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData, SecurityRegistrationRecord, SecurityRegistrationApproveResult, SecurityRegistrationRevokeResult } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData, SecurityRegistrationRecord, SecurityRegistrationApproveResult, SecurityRegistrationRevokeResult, ResearchCollectStatus, ResearchMaterial, ResearchProject, ResearchStep } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -611,6 +611,48 @@ export const api = {
       { method: 'POST' },
     ),
   // 公募 REIT「按假设算账」：假设方案增删改查、不保存的试算、508001 示例
+  // 研究工作台（批 1/2 后端接口）：项目、步骤、资料与自动收集
+  researchProjects: (securityId?: number) =>
+    request<{ items: ResearchProject[]; total: number }>(
+      '/api/research/projects' + (securityId != null ? `?security_id=${securityId}` : ''),
+    ),
+  researchEnterProject: (payload: {
+    security_id?: number
+    symbol?: string
+    market?: string
+    code?: string
+    created_from?: 'manual' | 'deep_research' | 'import'
+  }) =>
+    request<ResearchProject>('/api/research/projects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  researchProject: (projectId: number) =>
+    request<ResearchProject>(`/api/research/projects/${projectId}`),
+  researchSteps: (projectId: number) =>
+    request<{ items: ResearchStep[]; total: number }>(`/api/research/projects/${projectId}/steps`),
+  researchUpdateStep: (stepId: number, payload: { done?: boolean; question?: string }) =>
+    request<ResearchStep>(`/api/research/steps/${stepId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  researchMaterials: (projectId: number, category?: string) =>
+    request<{ items: ResearchMaterial[]; total: number }>(
+      `/api/research/projects/${projectId}/materials` +
+        (category ? `?category=${encodeURIComponent(category)}` : ''),
+    ),
+  researchMaterial: (materialId: number) =>
+    request<ResearchMaterial>(`/api/research/materials/${materialId}`),
+  researchCollectStatus: (projectId: number) =>
+    request<ResearchCollectStatus>(`/api/research/projects/${projectId}/collect/status`),
+  researchStartCollect: (projectId: number) =>
+    request<{ ok: boolean; message: string }>(`/api/research/projects/${projectId}/collect`, {
+      method: 'POST',
+    }),
+  researchCancelCollect: (projectId: number) =>
+    request<{ ok: boolean; message: string }>(`/api/research/projects/${projectId}/collect/cancel`, {
+      method: 'POST',
+    }),
   reitValuationLoadExample: (name = '') =>
     request<ReitValuationProfile>('/api/reit-valuations/example/load', {
       method: 'POST',

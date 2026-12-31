@@ -573,15 +573,13 @@ export default function SentinelTodayPage() {
     void loadMovers()
   }, [mode, market, moverList, loadMovers])
 
-  /** deep：点了「深研」就顺手发起研究。花钱的动作仍然是我自己点的。 */
-  const open = async (item: SentinelCandidateItem, deep = false) => {
+  /** 点卡片进个股页。 */
+  const open = async (item: SentinelCandidateItem) => {
     const key = `${item.market}:${item.code}`
     if (opening) return
     setOpening(key)
     try {
       const security = await api.openSecurity(item.market, item.code, item.industry)
-      // 研究没起来不该挡住我看个股页：失败就只是没有这份报告
-      if (deep) await api.research(security.id).catch(() => null)
       navigate(`/security/${security.id}`)
     } catch (error) {
       message.error(error instanceof Error ? error.message : '打不开这只票')
@@ -589,7 +587,7 @@ export default function SentinelTodayPage() {
     }
   }
 
-  /** 深研：记下我的表态、进个股页、并真的发起研究。 */
+  /** 深入研究：记下我的表态，进这只票的研究项目页；这一下就是批准，进去直接发起资料收集。 */
   const research = async (item: SentinelCandidateItem) => {
     const key = `${item.market}:${item.code}`
     if (busy) return
@@ -604,8 +602,9 @@ export default function SentinelTodayPage() {
         price: item.snapshot.price ?? null,
         scan_date: item.scan_date,
       })
+      const security = await api.openSecurity(item.market, item.code, item.industry)
       setBusy('')
-      await open(item, true)
+      navigate(`/study/${security.id}?collect=1&from=deep_research`)
     } catch (error) {
       message.error(error instanceof Error ? error.message : '记不下这个表态')
       setBusy('')
@@ -1484,19 +1483,17 @@ export default function SentinelTodayPage() {
                   onClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => event.stopPropagation()}
                 >
-                  {hasModel ? (
-                    <button
-                      type="button"
-                      className="sentinel-act primary"
-                      disabled={busy === key}
-                      onClick={() => void research(item)}
-                    >
-                      深研
-                    </button>
-                  ) : null}
                   <button
                     type="button"
-                    className={'sentinel-act' + (hasModel ? '' : ' primary')}
+                    className="sentinel-act primary"
+                    disabled={busy === key}
+                    onClick={() => void research(item)}
+                  >
+                    深入研究
+                  </button>
+                  <button
+                    type="button"
+                    className="sentinel-act"
                     disabled={addBusy === key || added[key]}
                     onClick={() => void addByCode(item.market, item.code, item.industry)}
                   >
