@@ -1076,6 +1076,27 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
             is_active=True,
         )
     )
+    # 标的池同步过来的 REIT（含深市 181 段）：行业标 REIT，但还没建档算未登记
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="508999",
+            symbol="508999.SH",
+            name="待登记的收费公路REIT",
+            industry="REIT",
+            is_active=True,
+        )
+    )
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="181002",
+            symbol="181002.SZ",
+            name="华泰华住安住REIT",
+            industry="REIT",
+            is_active=True,
+        )
+    )
     session.commit()
 
     stock = assistant_tools.call(
@@ -1103,6 +1124,23 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
     assert unregistered.get("needs_registration") is True
     assert "还没登记" in unregistered["error"]
     assert "个股页" in unregistered["hint"]
+
+    # 深市 181 段同样按库里的 REIT 标记识别，不靠 508 / 180 前缀猜
+    shenzhen = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"code": "181002", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
+    )
+    assert shenzhen.get("needs_registration") is True
+    assert "还没登记" in shenzhen["error"]
+
+    not_in_pool = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {"code": "508998", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
+    )
+    assert not_in_pool.get("supported") is False
+    assert not_in_pool.get("needs_registration") is None
 
     # 助理工具里没有「登记 REIT」的工具：手工登记只在页面做
     assert all(

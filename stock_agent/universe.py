@@ -18,11 +18,13 @@ import pandas as pd
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from stock_agent.database import SecurityUniverse, SessionLocal
+from stock_agent.database import Security, SecurityUniverse, SessionLocal
 from stock_agent.models import SecurityCandidate
-from stock_agent.reit_registry import is_reit_like
+from stock_agent.reit_registry import is_reit, is_reit_like
+from stock_agent.reit_types import missing_reit_type_codes, reit_type
 from stock_agent.sectors import classify_sector
 from stock_agent.sources.market import (
+    MIN_REIT_ROWS,
     _first,
     _text,
     board_suffix,
@@ -30,6 +32,7 @@ from stock_agent.sources.market import (
     fetch_b_share_listing,
     fetch_etf_listing,
     fetch_hk_listing,
+    fetch_reit_listing,
     resolve_security,
 )
 
@@ -190,6 +193,33 @@ def _etf_rows() -> list[dict[str, str]] | None:
     return _exchange_rows(frame, "ETF")
 
 
+def _reit_rows() -> list[dict[str, str]] | None:
+    """公募 REIT 行。少于下限或源失败返回 None，调用方保留旧数据。"""
+    try:
+        frame = fetch_reit_listing()
+    except Exception as exc:
+        logger.warning("公募 REIT 标的池同步失败: %s", exc)
+        return None
+    if frame is None or frame.empty:
+        return None
+    rows = _exchange_rows(frame, "REIT")
+    if len(rows) < MIN_REIT_ROWS:
+        logger.warning(
+            "公募 REIT 标的池同步只有 %d 行（正常 ≥%d），本次判失败、保留旧数据",
+            len(rows),
+            MIN_REIT_ROWS,
+        )
+        return None
+    missing = missing_reit_type_codes([row["code"] for row in rows])
+    if missing:
+        logger.warning(
+            "REIT 类型对照表缺少 %d 只（页面显示「未分类」，请补录 stock_agent/reit_types.py）：%s",
+            len(missing),
+            ",".join(missing),
+        )
+    return rows
+
+
 def _b_rows() -> list[dict[str, str]] | None:
     """B 股行。返回 None 表示源这次拿不到。"""
     try:
@@ -209,6 +239,11 @@ GROUP_ETF = "a_etf"
 GROUP_B = "a_b"
 GROUP_REIT = "a_reit"
 GROUP_HK = "hk"
+
+
+def _is_manual_reit(item: SecurityUniverse) -> bool:
+    """人工补登记的 REIT：行业是 REIT 且拼音为空（手工登记不写拼音，同步行会写首字母）。"""
+    return is_reit(item.industry) and not (item.pinyin or "").strip()
 
 
 def _group_of(market: str, industry: str) -> str:
@@ -244,6 +279,14 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
             etf_rows = _load_rows("场内 ETF", _etf_rows)
             b_rows = _load_rows("B 股", _b_rows)
             hk_rows = _load_rows("港股", _hk_rows)
+            reit_rows = _load_rows("公募 REIT", _reit_rows)
+            if reit_rows is not None and len(reit_rows) < MIN_REIT_ROWS:
+                logger.warning(
+                    "公募 REIT 标的池同步只有 %d 行（正常 ≥%d），本次判失败、保留旧数据",
+                    len(reit_rows),
+                    MIN_REIT_ROWS,
+                )
+                reit_rows = None
             rows: list[dict[str, str]] = []
             refreshed_groups: set[str] = set()
             if a_rows is not None:
@@ -258,21 +301,32 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
             if hk_rows is not None:
                 rows.extend(hk_rows)
                 refreshed_groups.add(GROUP_HK)
+            if reit_rows is not None:
+                rows.extend(reit_rows)
+                refreshed_groups.add(GROUP_REIT)
             if not rows:
                 logger.warning("标的池同步：行情源没有返回任何标的，保留原数据")
                 return {"total": 0, "added": 0, "updated": 0, "deactivated": 0}
 
             now = datetime.now(UTC)
             existing = {item.symbol: item for item in db.scalars(select(SecurityUniverse)).all()}
+            # 已建档 / 人工登记的 REIT 即使这次源里暂时没有，也不跟着停用
+            held_reit_symbols = set(
+                db.scalars(
+                    select(Security.symbol).where(Security.industry == "REIT")
+                ).all()
+            )
             for item in existing.values():
-                if _group_of(item.market, item.industry) in refreshed_groups:
+                group = _group_of(item.market, item.industry)
+                if group in refreshed_groups and not (
+                    group == GROUP_REIT
+                    and (_is_manual_reit(item) or item.symbol in held_reit_symbols)
+                ):
                     item.is_active = False
 
             added = updated = 0
             for row in rows:
                 item = existing.get(row["symbol"])
-                # REIT 只能由主人手工登记；行情代码表里即使出现 REIT 类行业也忽略
-                source_reit_like = is_reit_like(row["industry"])
                 if item is None:
                     db.add(
                         SecurityUniverse(
@@ -280,7 +334,7 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                             code=row["code"],
                             symbol=row["symbol"],
                             name=row["name"],
-                            industry="未知" if source_reit_like else row["industry"],
+                            industry=row["industry"],
                             pinyin=pinyin_initials(row["name"]),
                             is_active=True,
                             updated_at=now,
@@ -289,15 +343,20 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                     added += 1
                 else:
                     if is_reit_like(item.industry):
-                        # 手工登记的 REIT 不被行情代码表改回 ETF / 未知，也不被停用
-                        item.is_active = True
-                        item.updated_at = now
-                        continue
+                        # 人工补登记的 REIT 不被行情代码表改回 ETF / 未知，也不被停用
+                        if _is_manual_reit(item):
+                            item.is_active = True
+                            item.updated_at = now
+                            continue
+                        # 已同步为 REIT 的行只允许 REIT 组刷新，别的组（ETF / 股票）不能改回去
+                        if not is_reit_like(row["industry"]):
+                            item.is_active = True
+                            item.updated_at = now
+                            continue
                     item.market = row["market"]
                     item.code = row["code"]
                     item.name = row["name"]
-                    if not source_reit_like:
-                        item.industry = row["industry"]
+                    item.industry = row["industry"]
                     item.pinyin = pinyin_initials(row["name"])
                     item.is_active = True
                     item.updated_at = now
@@ -308,6 +367,10 @@ def sync_universe(session: Session | None = None) -> dict[str, int]:
                 1
                 for symbol, item in existing.items()
                 if _group_of(item.market, item.industry) in refreshed_groups
+                and not (
+                    _group_of(item.market, item.industry) == GROUP_REIT
+                    and (_is_manual_reit(item) or symbol in held_reit_symbols)
+                )
                 and symbol not in new_symbols
             )
             summary = {
@@ -331,6 +394,7 @@ def _to_item(item: SecurityUniverse) -> dict[str, object]:
         "symbol": item.symbol,
         "name": item.name,
         "industry": item.industry,
+        "reit_type": reit_type(item.code) if is_reit(item.industry) else "",
     }
 
 

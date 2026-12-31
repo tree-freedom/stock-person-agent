@@ -1395,7 +1395,10 @@ export default function SecurityPage() {
         </div>
         <div className="security-title">
           <Typography.Title level={2} className="security-name">{security.name}</Typography.Title>
-          <span className="security-sub">{security.symbol} · {security.industry}</span>
+          <span className="security-sub">
+            {security.symbol} · {security.industry}
+            {security.reit_type ? ' · ' + security.reit_type : ''}
+          </span>
           <span className="security-quote" aria-label="实时行情">
             <strong className={'security-price ' + pnlClass(changePct)}>
               {priceValue == null ? '—' : priceValue.toFixed(2)}
@@ -1433,6 +1436,7 @@ export default function SecurityPage() {
         <ReitValuationSection
           key={security.id}
           security={{ id: security.id, code: security.code, name: security.name, industry: security.industry, market: security.market }}
+          reitType={security.reit_type}
           latestPrice={priceValue}
           latestQuoteAt={quote?.as_of ?? brief?.as_of ?? null}
         />

@@ -298,7 +298,7 @@ function WatchlistTab() {
             return (
               <div className="pick-row" key={key}>
                 <strong>{hit.name}</strong>
-                <span>{hit.code}{hit.market === 'HK' ? ' · 港股' : ''}{hit.industry ? ' · ' + hit.industry : ''}</span>
+                <span>{hit.code}{hit.market === 'HK' ? ' · 港股' : ''}{hit.industry ? ' · ' + hit.industry : ''}{hit.reit_type ? ' · ' + hit.reit_type : ''}</span>
                 <button type="button" className="my-act primary" disabled={adding === key} onClick={() => void addHit(hit)}>
                   加自选
                 </button>

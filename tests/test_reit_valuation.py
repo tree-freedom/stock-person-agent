@@ -26,6 +26,15 @@ from stock_agent.reit_valuation import (
     summarize_scenarios,
 )
 
+
+def test_normalize_reit_code_recognizes_shenzhen_180_181() -> None:
+    from stock_agent.reit_registry import normalize_reit_code
+
+    assert normalize_reit_code("508001") == ("A", "508001", "508001.SH")
+    assert normalize_reit_code("180201") == ("A", "180201", "180201.SZ")
+    assert normalize_reit_code("sz181002") == ("A", "181002", "181002.SZ")
+
+
 YEARS = (2027, 2028, 2029, 2030, 2031)
 
 # 508001 五档每份现金流（元），逐年一串数字，不是分流比例套公式算的

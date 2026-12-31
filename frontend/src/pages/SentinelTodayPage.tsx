@@ -1164,6 +1164,7 @@ export default function SentinelTodayPage() {
                   {hit.code}
                   {hit.market === 'HK' ? ' · 港股' : ''}
                   {hit.industry ? ' · ' + hit.industry : ''}
+                  {hit.reit_type ? ' · ' + hit.reit_type : ''}
                 </span>
                 <button type="button" className="my-act primary" onClick={() => void openByCode(hit.market, hit.code, hit.industry)}>看个股</button>
                 <button type="button" className="my-act" disabled={addBusy === key || added[key]} onClick={() => void addHit(hit)}>

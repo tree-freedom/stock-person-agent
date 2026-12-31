@@ -8,6 +8,8 @@ export interface Security {
   symbol: string
   name: string
   industry: string
+  /** REIT 的文字类型提示（仅展示，不参与任何算法）；非 REIT 为空串。 */
+  reit_type?: string
   sector_template: string
 }
 
@@ -1609,6 +1611,8 @@ export interface SecuritySearchItem {
   symbol: string
   name: string
   industry: string
+  /** REIT 的文字类型提示（仅展示，不参与任何算法）；非 REIT 为空串。 */
+  reit_type?: string
 }
 
 /** 保存下来的筛选方案。 */

@@ -1744,11 +1744,6 @@ _VALUATION_KEYS = (
 )
 
 
-def _looks_like_reit_code(code: str) -> bool:
-    text = (code or "").strip()
-    return text.startswith(("508", "180"))
-
-
 def _valuation_payload(args: dict[str, Any]) -> dict[str, Any]:
     return {
         key: args[key]
@@ -1774,7 +1769,10 @@ def _reit_error(detail: Any) -> dict[str, Any]:
 
 
 def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] | None:
-    """先挡非 REIT 标的；未登记的 508 / 180 代码留给接口报「还没登记」并提示去页面登记。"""
+    """先挡非 REIT 标的；标的池里已标 REIT 但还没建档的留给接口报「还没登记」。
+
+    识别只认库里的行业标记（标的池同步 / 手工登记），不再按代码前缀猜。
+    """
     security: Security | None = None
     sid = _int_arg(args.get("security_id"))
     market, code = _market_code(args)
@@ -1820,22 +1818,19 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
     if market:
         query = query.where(SecurityUniverse.market == market)
     entry = db.scalars(query.order_by(SecurityUniverse.id)).first()
-    if entry is not None and not is_reit(entry.industry):
-        industry = (entry.industry or "").strip()
-        convertible = industry in {"", "未知", "ETF", "B股"}
-        if not (convertible and _looks_like_reit_code(code)):
-            return {
-                "error": (
-                    f"{entry.name}（{code}）不是收费公路 REIT，"
-                    f"{REIT_VALUATION_UNSUPPORTED}"
-                ),
-                "supported": False,
-                "hint": REIT_VALUATION_UNSUPPORTED,
-                "result_name": reit_valuation_api.RESULT_NAME,
-                "disclaimer": reit_valuation_api.DISCLAIMER,
-            }
-    if _looks_like_reit_code(code):
-        return None
+    if entry is not None:
+        if is_reit(entry.industry):
+            return None
+        return {
+            "error": (
+                f"{entry.name}（{code}）不是收费公路 REIT，"
+                f"{REIT_VALUATION_UNSUPPORTED}"
+            ),
+            "supported": False,
+            "hint": REIT_VALUATION_UNSUPPORTED,
+            "result_name": reit_valuation_api.RESULT_NAME,
+            "disclaimer": reit_valuation_api.DISCLAIMER,
+        }
     return {
         "error": (
             f"{code} 不是已登记的收费公路 REIT；{REIT_VALUATION_UNSUPPORTED}"

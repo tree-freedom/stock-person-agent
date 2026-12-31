@@ -19,6 +19,7 @@ export function isReitIndustry(industry: string | null | undefined): boolean {
 
 interface Props {
   security: Pick<Security, 'id' | 'code' | 'name' | 'industry' | 'market'>
+  reitType?: string
   latestPrice: number | null
   latestQuoteAt: string | null
 }
@@ -174,7 +175,7 @@ function formatPrice(value: number): string {
   return value.toFixed(2)
 }
 
-export default function ReitValuationSection({ security, latestPrice, latestQuoteAt }: Props) {
+export default function ReitValuationSection({ security, reitType = '', latestPrice, latestQuoteAt }: Props) {
   const { modal, message } = App.useApp()
 
   const [profileName, setProfileName] = useState('')
@@ -558,6 +559,9 @@ export default function ReitValuationSection({ security, latestPrice, latestQuot
     <section className="reit-valuation" aria-label="估值测算">
       <Card title="估值测算" className="reit-card" extra={<span className="card-extra-meta">收费公路 REIT · 按假设算账</span>}>
         <p className="reit-disclaimer">按你填的假设算出来的数，不构成投资建议</p>
+        {reitType ? (
+          <p className="reit-type-hint">REIT 类型：{reitType}（仅文字提示，不参与计算）</p>
+        ) : null}
         <div className="reit-grid">
           <div className="reit-form">
             <div className="reit-toolbar">

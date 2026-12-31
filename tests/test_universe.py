@@ -120,7 +120,8 @@ def test_sync_deactivates_delisted_symbol(monkeypatch: pytest.MonkeyPatch) -> No
     assert rows["000001.SZ"].is_active is True
 
 
-def test_sync_ignores_reit_industry_from_source(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_sync_keeps_reit_industry_from_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """REIT 现在是独立一组：行情源带来的 REIT 类行业不再被改写成「未知」。"""
     session = _session()
     monkeypatch.setattr(
         universe,
@@ -133,10 +134,11 @@ def test_sync_ignores_reit_industry_from_source(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(universe, "_etf_rows", lambda: [])
     monkeypatch.setattr(universe, "_b_rows", lambda: [])
     monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "_reit_rows", lambda: None)
     universe.sync_universe(session)
     rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
-    assert rows["508001.SH"].industry == "未知"
-    assert rows["508002.SH"].industry == "未知"
+    assert rows["508001.SH"].industry == "REIT"
+    assert rows["508002.SH"].industry == "房地产投资信托"
 
 
 def test_sync_keeps_data_when_source_returns_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -416,3 +418,246 @@ def test_exchange_rows_keeps_shenzhen_etf() -> None:
     assert {row["symbol"] for row in rows} == {"159915.SZ", "510300.SH", "200596.SZ"}
     assert all(row["market"] == "A" for row in rows)
     assert all(row["industry"] == "ETF" for row in rows)
+
+
+def _reit_frame(count: int = 90) -> pd.DataFrame:
+    codes = ["508001", "180201", "181002"]
+    for index in range(count - len(codes)):
+        if index < 50:
+            codes.append(f"508{index + 200:03d}")
+        else:
+            codes.append(f"180{index + 100:03d}")
+    rows = []
+    for code in codes:
+        prefix = "sh" if code.startswith("508") else "sz"
+        rows.append({"代码": f"{prefix}{code}", "名称": f"REIT{code}"})
+    return pd.DataFrame(rows)
+
+
+def _reit_rows_fixture(count: int = 90) -> list[dict[str, str]]:
+    rows = [
+        _row("A", "508001", "508001.SH", "浙商沪杭甬REIT", "REIT"),
+        _row("A", "180201", "180201.SZ", "平安广州广河REIT", "REIT"),
+        _row("A", "181002", "181002.SZ", "华泰华住安住REIT", "REIT"),
+    ]
+    for index in range(count - len(rows)):
+        code = f"508{index + 200:03d}"
+        rows.append(_row("A", code, f"{code}.SH", f"REIT{code}", "REIT"))
+    return rows[:count]
+
+
+def test_reit_rows_builds_reit_group_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(universe, "fetch_reit_listing", lambda: _reit_frame(90))
+    rows = universe._reit_rows()
+    assert rows is not None
+    assert len(rows) == 90
+    assert all(row["industry"] == "REIT" for row in rows)
+    symbols = {row["symbol"] for row in rows}
+    assert {"508001.SH", "180201.SZ", "181002.SZ"} <= symbols
+
+
+def test_reit_rows_rejects_below_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(universe, "fetch_reit_listing", lambda: _reit_frame(90).head(79))
+    assert universe._reit_rows() is None
+
+
+def test_sync_adds_reit_group_and_searches_sh_and_sz(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    monkeypatch.setattr(universe, "_a_share_rows", lambda: [])
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "_reit_rows", lambda: _reit_rows_fixture(90))
+    summary = universe.sync_universe(session)
+    assert summary["added"] == 90
+
+    sh = universe.search_universe(session, "508001")
+    assert sh and sh[0]["symbol"] == "508001.SH"
+    assert sh[0]["industry"] == "REIT"
+    assert sh[0]["reit_type"] == "收费公路"
+    sz = universe.search_universe(session, "180201")
+    assert sz and sz[0]["symbol"] == "180201.SZ"
+    assert sz[0]["reit_type"] == "收费公路"
+    sz2 = universe.search_universe(session, "181002")
+    assert sz2 and sz2[0]["symbol"] == "181002.SZ"
+    assert sz2[0]["reit_type"] == "商业"
+
+
+def test_sync_reit_below_floor_does_not_deactivate_existing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    monkeypatch.setattr(universe, "_a_share_rows", lambda: [])
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "fetch_reit_listing", lambda: _reit_frame(90))
+    universe.sync_universe(session)
+    assert (
+        session.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508001"))
+        is not None
+    )
+
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(universe, "fetch_reit_listing", lambda: _reit_frame(90).head(10))
+    universe.sync_universe(session)
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["508001.SH"].is_active is True
+    assert rows["180201.SZ"].is_active is True
+    assert rows["600519.SH"].is_active is True
+
+
+def test_sync_reit_source_failure_keeps_old_reit_and_other_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    monkeypatch.setattr(universe, "_a_share_rows", lambda: [])
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "_reit_rows", lambda: _reit_rows_fixture(90))
+    universe.sync_universe(session)
+
+    def _boom() -> list[dict[str, str]]:
+        raise RuntimeError("REIT 源暂时不可用")
+
+    monkeypatch.setattr(universe, "_reit_rows", _boom)
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    summary = universe.sync_universe(session)
+    assert summary["total"] == 1
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["508001.SH"].is_active is True
+    assert rows["600519.SH"].is_active is True
+
+
+def test_sync_deactivates_missing_synced_reit_but_keeps_manual(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _session()
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="508001",
+            symbol="508001.SH",
+            name="手工登记的REIT",
+            industry="REIT",
+            pinyin="",
+            is_active=True,
+        )
+    )
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="508002",
+            symbol="508002.SH",
+            name="同步过的REIT",
+            industry="REIT",
+            pinyin="tbgdreit",
+            is_active=True,
+        )
+    )
+    session.commit()
+
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    # 源里有 508001（但它是人工登记行，名字不能被覆盖），源里没有 508002
+    source_rows = _reit_rows_fixture(90)
+    source_rows[0] = _row("A", "508001", "508001.SH", "行情源里的名字", "REIT")
+    assert all(row["code"] != "508002" for row in source_rows)
+    monkeypatch.setattr(universe, "_reit_rows", lambda: source_rows)
+    summary = universe.sync_universe(session)
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["508001.SH"].is_active is True
+    assert rows["508001.SH"].name == "手工登记的REIT"
+    assert rows["508002.SH"].is_active is False
+    assert summary["deactivated"] == 1
+
+
+def test_sync_reit_floor_applies_even_from_loader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同步入口自己再卡一次 80 行下限：加载器给了残缺列表也不停用旧 REIT。"""
+    session = _session()
+    monkeypatch.setattr(universe, "_a_share_rows", lambda: [])
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "_reit_rows", lambda: _reit_rows_fixture(90))
+    universe.sync_universe(session)
+
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(universe, "_reit_rows", lambda: _reit_rows_fixture(90)[:5])
+    universe.sync_universe(session)
+    rows = {item.symbol: item for item in session.scalars(select(SecurityUniverse)).all()}
+    assert rows["508001.SH"].is_active is True
+    assert rows["180201.SZ"].is_active is True
+    assert rows["600519.SH"].is_active is True
+
+
+def test_sync_keeps_opened_reit_when_source_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """源里暂时没有的已建档 REIT 也不停用。"""
+    from stock_agent.database import Security
+
+    session = _session()
+    session.add(
+        Security(
+            market="A",
+            code="508003",
+            symbol="508003.SH",
+            name="中金联东科创REIT",
+            industry="REIT",
+        )
+    )
+    session.add(
+        SecurityUniverse(
+            market="A",
+            code="508003",
+            symbol="508003.SH",
+            name="中金联东科创REIT",
+            industry="REIT",
+            pinyin="zjlkkcreit",
+            is_active=True,
+        )
+    )
+    session.commit()
+    monkeypatch.setattr(
+        universe,
+        "_a_share_rows",
+        lambda: [_row("A", "600519", "600519.SH", "贵州茅台", "食品饮料")],
+    )
+    monkeypatch.setattr(universe, "_etf_rows", lambda: [])
+    monkeypatch.setattr(universe, "_b_rows", lambda: [])
+    monkeypatch.setattr(universe, "_hk_rows", lambda: [])
+    monkeypatch.setattr(universe, "_reit_rows", lambda: _reit_rows_fixture(90))
+    universe.sync_universe(session)
+    row = session.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508003"))
+    assert row is not None and row.is_active is True
+
+
+def test_reit_type_table_has_104_rows_and_text_only_hints() -> None:
+    from stock_agent.reit_types import REIT_TYPES, reit_type
+
+    assert len(REIT_TYPES) == 104
+    assert reit_type("508001") == "收费公路"
+    assert reit_type("180201.SZ") == "收费公路"
+    assert reit_type("181002") == "商业"
+    assert reit_type("508092") == "产业园"
+    assert reit_type("999999") == "未分类"

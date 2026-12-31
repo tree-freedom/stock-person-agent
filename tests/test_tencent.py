@@ -320,6 +320,9 @@ def test_board_suffix_covers_beijing_exchange():
     assert market.board_suffix("000001") == "SZ"
     assert market.board_suffix("300750") == "SZ"
     assert market.board_suffix("200001") is None  # 深 B，不入池
+    # 深市公募 REIT 在 180 / 181 号段
+    assert market.board_suffix("180201") == "SZ"
+    assert market.board_suffix("181002") == "SZ"
 
 
 def test_tencent_symbol_keeps_beijing_prefix():
