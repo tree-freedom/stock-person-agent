@@ -643,6 +643,8 @@ export const api = {
     ),
   researchMaterial: (materialId: number) =>
     request<ResearchMaterial>(`/api/research/materials/${materialId}`),
+  researchMaterialFileUrl: (materialId: number, download = false) =>
+    `${BASE}/api/research/materials/${materialId}/file${download ? '?download=1' : ''}`,
   researchCollectStatus: (projectId: number) =>
     request<ResearchCollectStatus>(`/api/research/projects/${projectId}/collect/status`),
   researchStartCollect: (projectId: number) =>

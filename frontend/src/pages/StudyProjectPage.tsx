@@ -77,6 +77,98 @@ function stageState(
   return 'todo'
 }
 
+function fileExt(path: string): string {
+  const clean = (path || '').split('?')[0]
+  const index = clean.lastIndexOf('.')
+  return index >= 0 ? clean.slice(index + 1).toLowerCase() : ''
+}
+
+function formatBytes(value: number): string {
+  if (!value || value < 0) return '0 B'
+  if (value < 1024) return value + ' B'
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB'
+  return (value / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']
+const VIDEO_EXTS = ['mp4', 'webm', 'ogg', 'mov']
+const TEXT_EXTS = ['txt', 'csv', 'srt', 'tsv', 'json', 'log']
+
+/** 附件（导入到 data/research/ 的文件）：站内看图片/视频/Markdown/文本，其他给下载。 */
+function MaterialAttachment({ material }: { material: ResearchMaterial }) {
+  const ext = fileExt(material.file_path)
+  const inlineUrl = api.researchMaterialFileUrl(material.id)
+  const downloadUrl = api.researchMaterialFileUrl(material.id, true)
+  const isImage = IMAGE_EXTS.includes(ext)
+  const isVideo = VIDEO_EXTS.includes(ext)
+  const isMarkdown = ext === 'md' || ext === 'markdown'
+  const isText = TEXT_EXTS.includes(ext)
+  const asText = isMarkdown || isText
+  const [text, setText] = useState('')
+  const [textError, setTextError] = useState('')
+  const [textLoading, setTextLoading] = useState(false)
+
+  useEffect(() => {
+    if (!asText) return
+    let alive = true
+    setTextLoading(true)
+    setText('')
+    setTextError('')
+    fetch(inlineUrl, { credentials: 'same-origin' })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('附件打不开（' + response.status + '）')
+        return response.text()
+      })
+      .then((body) => {
+        if (alive) setText(body)
+      })
+      .catch((err) => {
+        if (alive) setTextError(err instanceof Error ? err.message : '附件打不开')
+      })
+      .finally(() => {
+        if (alive) setTextLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [inlineUrl, asText])
+
+  return (
+    <div className="study-reader-attachment">
+      <div className="study-reader-attachment-actions">
+        <a className="study-reader-link" href={inlineUrl} target="_blank" rel="noreferrer">
+          <FileTextOutlined /> 打开附件
+        </a>
+        <a className="study-reader-link" href={downloadUrl} download>
+          <LinkOutlined /> 下载附件
+        </a>
+        <span className="study-reader-file">
+          {material.file_path}
+          {material.size_bytes ? ' · ' + formatBytes(material.size_bytes) : ''}
+        </span>
+      </div>
+      {isImage ? <img className="study-reader-image" src={inlineUrl} alt={material.title} /> : null}
+      {isVideo ? <video className="study-reader-video" src={inlineUrl} controls preload="metadata" /> : null}
+      {asText ? (
+        textLoading ? (
+          <Skeleton active paragraph={{ rows: 6 }} />
+        ) : textError ? (
+          <Alert type="error" showIcon message="附件打不开" description={textError} />
+        ) : isMarkdown ? (
+          <MaterialContent content={text} />
+        ) : (
+          <pre className="study-reader-text">{text}</pre>
+        )
+      ) : null}
+      {!isImage && !isVideo && !asText ? (
+        <div className="study-muted study-reader-empty">
+          这类文件（{ext || '未知格式'}）请在站内下载后查看；点击上面的「下载附件」保存。
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 /** 资料正文：行情 / 财报 / 同业这类是 JSON，排成缩进文本；其余按站内 Markdown 渲染。 */
 function MaterialContent({ content }: { content: string }) {
   const trimmed = content.trim()
@@ -814,6 +906,8 @@ export default function StudyProjectPage() {
                   ) : null}
                   {readerData.content ? (
                     <MaterialContent content={readerData.content} />
+                  ) : readerData.file_path ? (
+                    <MaterialAttachment material={readerData} />
                   ) : (
                     <div className="study-muted study-reader-empty">
                       {readerData.url
@@ -821,9 +915,6 @@ export default function StudyProjectPage() {
                         : '这份资料没有正文内容。'}
                     </div>
                   )}
-                  {readerData.file_path ? (
-                    <div className="study-reader-file">文件：{readerData.file_path}</div>
-                  ) : null}
                   {readerData.sha256 ? (
                     <div className="study-reader-file">指纹：{readerData.sha256.slice(0, 16)}…</div>
                   ) : null}

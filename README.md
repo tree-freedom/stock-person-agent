@@ -21,6 +21,7 @@ English overview: an evidence-first A-share and Hong Kong stock research workben
 - [连接](#连接)
 - [飞书机器人](#飞书机器人)
 - [数据和隐私](#数据和隐私)
+- [导入 508001 自助研究包（命令行）](#导入-508001-自助研究包命令行)
 - [行情数据源](#行情数据源)
 - [数据源体检](#数据源体检)
 - [Docker](#docker)
@@ -199,6 +200,26 @@ python app.py
   脚本会重建 46 张个人表（补 `user_id` 外键与索引、唯一键改为含 `user_id` 的复合键）、创建 `user_settings` 与 `schema_migrations`、迁移个人键、把 id=1 主人角色改为 `owner`、停用旧 guest 并清会话。迁移后不再兼容旧版单账号镜像，回滚需恢复迁移前备份（或先停用非主人账号并清其会话）。
 - 登录接口为 `POST /api/auth/login`；`GET /api/auth/me` 返回当前账号与角色（`role`）。会话是 HttpOnly + SameSite=Lax（HTTPS 下加 Secure）的 Cookie `sa_session`，有效期 `AUTH_SESSION_DAYS`（默认 30 天）。
 - 兼容旧变量名 `AUTH_OWNER_USERNAME` / `AUTH_OWNER_PASSWORD`。开启后除登录、退出、当前账号与数据源体检外，`/api/*` 均要求已登录。
+
+### 导入 508001 自助研究包（命令行）
+
+把沪杭甬 REIT（508001）的自助研究包导入成某个账号下的第一个研究项目。只写本机数据库与附件目录，不调模型、不改数据结构、不碰旧专区与线上环境。
+
+```bash
+# 默认导入到主人账号（auth_users.role=owner）
+python -m stock_agent.research_import /path/to/沪杭甬REIT-自助研究包
+
+# 指定账号用户名；--json 输出机器可读摘要
+python -m stock_agent.research_import /path/to/沪杭甬REIT-自助研究包 --account liwangping --json
+```
+
+- 参数：`pack_dir`（资料包目录，含 4 份 Markdown、`pack.json` 与 `材料/` 目录）；`--account`（目标账号用户名，不填默认主人账号）；`--json`（输出 JSON 摘要，失败时返回码 1）。
+- 连接哪个库、附件放哪由 `DATABASE_URL` / `DOCUMENT_DIR` 决定（命令行在应用环境里执行）。导入前会先查 508001 是否已登记为收费公路 REIT，没登记就按系统既有登记函数补登记；已登记则跳过。
+- 导入内容：4 份 Markdown 各成一条可读资料（标题取文件名、顺序按文件名 00→03，正文原样存入，链接可点）；`材料/` 下的全部附件（图表、视频、PPT、CSV、字幕等）各成一条资料并复制到附件目录；00 号文档里的 15 步路线图导入成步骤清单、「接下来要盯的三件事」导入成要盯的事、研究笔记模板预填到笔记区；02 号文档的「还没查到」清单写进项目的【没核到】标注。
+- 附件位置：`data/research/<账号用户名>/<标的代码>/`（本次为 `data/research/<账号用户名>/508001/材料/...`，Docker 为 `/data/research/...`），不进 Git；项目页资料抽屉里能站内看图片/视频/Markdown/文本或下载其他文件，接口为 `GET /api/research/materials/<资料id>/file`（加 `?download=1` 作为附件下载），跨账号 404。注意附件按账号隔离：别的账号看不到这个项目，也打不开它的附件。
+- 附件路径约束：写资料的 `POST/PUT /api/research/materials` 接口要求 `file_path` 是当前账号、当前项目目录下的相对路径（如 `<账号用户名>/<标的代码>/材料/...`），不能是绝对路径、不能含 `..` 或空字节，不合规回 422 且不入库；读附件只允许解析到当前账号、当前项目目录内的真实文件，越界、符号链接逃逸或历史遗留的坏路径回 404。站内内联只允许图片、音视频、文本/Markdown、CSV 类白名单文件（并带 `Content-Security-Policy: sandbox` 与 `nosniff`），PPTX/HTML/SVG 等其余类型一律按附件下载。
+- 重复执行：幂等。已有项目不新建第二份；已导入的文档和附件按标题匹配，内容/文件指纹没变就跳过，变了就更新；已存在的步骤（按位置或问题匹配）和要盯的事（按「盯的第X件：」前缀）跳过，不重复添加；笔记区已有非空内容时不覆盖；【没核到】自动行整体重建并保留手写备注；附件文件 sha256 相同不重复复制。
+- 怎么撤销：在项目页删除这个研究项目（或主人调用 `DELETE /api/research/projects/<项目id>`），会一并删掉步骤、资料、笔记、要盯的事和收集进度；再删掉附件目录 `data/research/<账号用户名>/508001/`。只想清空内容可分别在项目页删资料/步骤/要盯的事或清空笔记。撤销导入前做的数据库备份恢复也可整体回滚；508001 的 REIT 登记是全局标的表，通常保留不动（其他功能也会用到）。
 
 ### 行情数据源
 

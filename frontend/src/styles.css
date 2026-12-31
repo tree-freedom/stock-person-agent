@@ -5519,3 +5519,24 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .today-research-item { display: flex; align-items: center; min-height: var(--touch-min); }
   .review-project { min-height: var(--touch-min); }
 }
+
+/* ---------- 研究工作台（批 6）：导入资料包的附件站内查看与下载 ---------- */
+.study-reader-attachment { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.study-reader-attachment-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
+.study-reader-attachment-actions .study-reader-file { flex: 1 1 100%; min-width: 0; }
+.study-reader-image,
+.study-reader-video {
+  display: block; max-width: 100%; height: auto; border-radius: var(--radius-s);
+  border: 1px solid var(--border-soft); background: var(--bg-2);
+}
+.study-reader-video { max-height: 420px; width: 100%; }
+.study-reader-text {
+  margin: 0; padding: 12px; max-width: 100%; max-height: 520px; overflow: auto;
+  border-radius: var(--radius-s); border: 1px solid var(--border-soft); background: var(--bg-2);
+  color: var(--ink-2); font-family: var(--font-mono); font-size: var(--fs-2); line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+@media (max-width: 1079px) {
+  .study-reader-attachment-actions .study-reader-link { min-height: var(--touch-min); display: inline-flex; align-items: center; }
+  .study-reader-video { max-height: 320px; }
+}
