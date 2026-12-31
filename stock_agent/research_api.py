@@ -1,0 +1,403 @@
+"""研究工作台（批 1）接口：5 张表的增删改查，全部按账号隔离。
+
+路径统一挂在 /api/research 下：
+- 未登录 401（沿用全局登录中间件）；跨账号按 id 读写一律 404（不是 403），
+  主人也读不到别人的项目、资料与笔记；
+- 项目按 (账号, 标的) 唯一：POST /projects 幂等，重复进入返回已有项目（created=false）；
+- 删除项目会一并删掉它的步骤、资料、笔记和要盯的事；
+- 笔记有长度上限（20000 字），超限回 422，并留改动历史（快照在笔记行内）；
+- 不调模型、不做自动收集、不做转判断点。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from stock_agent import research
+from stock_agent.database import get_db
+
+router = APIRouter(prefix="/api/research", tags=["research"])
+
+DbSession = Annotated[Session, Depends(get_db)]
+
+
+class ProjectEnterIn(BaseModel):
+    security_id: int | None = None
+    symbol: str | None = None
+    market: str | None = None
+    code: str | None = None
+    status: str | None = None
+    next_review_date: str | None = None
+    missing_note: str | None = None
+    created_from: str = "manual"
+
+
+class ProjectUpdateIn(BaseModel):
+    status: str | None = None
+    last_researched_at: datetime | None = None
+    next_review_date: str | None = None
+    missing_note: str | None = None
+
+
+class StepIn(BaseModel):
+    position: int | None = None
+    question: str = ""
+    material_hint: str = ""
+    source_hint: str = ""
+    pass_criteria: str = ""
+    done: bool | None = False
+
+
+class StepUpdateIn(BaseModel):
+    position: int | None = None
+    question: str | None = None
+    material_hint: str | None = None
+    source_hint: str | None = None
+    pass_criteria: str | None = None
+    done: bool | None = None
+
+
+class MaterialIn(BaseModel):
+    category: str = research.DEFAULT_MATERIAL_CATEGORY
+    title: str = ""
+    source: str = ""
+    fetched_at: datetime | None = None
+    url: str = ""
+    document_id: int | None = None
+    file_path: str = ""
+    mime_type: str = ""
+    size_bytes: int = 0
+    sha256: str = ""
+    evidence_level: str = research.DEFAULT_EVIDENCE_LEVEL
+    user_provided: bool = False
+    content: str = ""
+
+
+class MaterialUpdateIn(BaseModel):
+    category: str | None = None
+    title: str | None = None
+    source: str | None = None
+    fetched_at: datetime | None = None
+    url: str | None = None
+    document_id: int | None = None
+    file_path: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    sha256: str | None = None
+    evidence_level: str | None = None
+    user_provided: bool | None = None
+    content: str | None = None
+
+
+class NoteSaveIn(BaseModel):
+    # 字段都可以不传：只更新真正传了的字段，不传 content 时正文保持不变；
+    # 显式传空串 "" 仍然算清空正文。
+    content: str | None = None
+    summary: str | None = None
+    source: str | None = None
+
+
+class WatchItemIn(BaseModel):
+    content: str = ""
+    due_date: str | None = None
+    converted_to_checkpoint: bool = False
+    checkpoint_id: int | None = None
+
+
+class WatchItemUpdateIn(BaseModel):
+    content: str | None = None
+    due_date: str | None = None
+    converted_to_checkpoint: bool | None = None
+    checkpoint_id: int | None = None
+
+
+def _http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, research.ResearchNotFound):
+        return HTTPException(404, str(exc))
+    if isinstance(exc, research.ResearchInvalid):
+        return HTTPException(422, str(exc))
+    return HTTPException(400, str(exc))
+
+
+# ---------------------------------------------------------------- 项目
+
+
+@router.get("/projects")
+def list_projects(db: DbSession, security_id: int | None = None) -> dict[str, Any]:
+    items = research.list_projects(db, security_id=security_id)
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/projects", status_code=201)
+def enter_project(payload: ProjectEnterIn, db: DbSession) -> dict[str, Any]:
+    try:
+        data, created = research.enter_project(
+            db,
+            security_id=payload.security_id,
+            symbol=payload.symbol,
+            market=payload.market,
+            code=payload.code,
+            status=payload.status,
+            next_review_date=payload.next_review_date,
+            missing_note=payload.missing_note,
+            created_from=payload.created_from,
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+    data["created"] = created
+    return data
+
+
+@router.get("/projects/{project_id}")
+def get_project(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.get_project(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/projects/{project_id}")
+def update_project(
+    project_id: int, payload: ProjectUpdateIn, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.update_project(
+            db, project_id, payload.model_dump(exclude_unset=True)
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/projects/{project_id}")
+def delete_project(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.delete_project(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------- 步骤
+
+
+@router.get("/projects/{project_id}/steps")
+def list_steps(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        items = research.list_steps(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/projects/{project_id}/steps", status_code=201)
+def create_step(project_id: int, payload: StepIn, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.create_step(
+            db,
+            project_id,
+            position=payload.position,
+            question=payload.question,
+            material_hint=payload.material_hint,
+            source_hint=payload.source_hint,
+            pass_criteria=payload.pass_criteria,
+            done=payload.done,
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/steps/{step_id}")
+def get_step(step_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.get_step(db, step_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/steps/{step_id}")
+def update_step(step_id: int, payload: StepUpdateIn, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.update_step(db, step_id, payload.model_dump(exclude_unset=True))
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/steps/{step_id}")
+def delete_step(step_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.delete_step(db, step_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------- 资料
+
+
+@router.get("/projects/{project_id}/materials")
+def list_materials(
+    project_id: int, db: DbSession, category: str | None = None
+) -> dict[str, Any]:
+    try:
+        items = research.list_materials(db, project_id, category=category)
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/projects/{project_id}/materials", status_code=201)
+def create_material(
+    project_id: int, payload: MaterialIn, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.create_material(db, project_id, **payload.model_dump())
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/materials/{material_id}")
+def get_material(material_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.get_material(db, material_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/materials/{material_id}")
+def update_material(
+    material_id: int, payload: MaterialUpdateIn, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.update_material(
+            db, material_id, payload.model_dump(exclude_unset=True)
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/materials/{material_id}")
+def delete_material(material_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.delete_material(db, material_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------- 笔记
+
+
+@router.get("/projects/{project_id}/note")
+def get_note(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.get_note(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/projects/{project_id}/note")
+def save_note(project_id: int, payload: NoteSaveIn, db: DbSession) -> dict[str, Any]:
+    fields = payload.model_dump(exclude_unset=True)
+    content = fields.get("content") if "content" in fields else None
+    summary = fields.get("summary")
+    source = fields.get("source")
+    try:
+        return research.save_note(
+            db,
+            project_id,
+            content=content,
+            source=source if source is not None else "manual",
+            summary=summary if summary is not None else "",
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/projects/{project_id}/note")
+def delete_note(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.delete_note(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/note/revisions")
+def list_note_revisions(
+    project_id: int, db: DbSession, with_content: bool = False
+) -> dict[str, Any]:
+    try:
+        items = research.list_note_revisions(
+            db, project_id, with_content=with_content
+        )
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/projects/{project_id}/note/revisions/{version}")
+def get_note_revision(
+    project_id: int, version: int, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.get_note_revision(db, project_id, version)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------- 要盯的事
+
+
+@router.get("/projects/{project_id}/watch-items")
+def list_watch_items(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        items = research.list_watch_items(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/projects/{project_id}/watch-items", status_code=201)
+def create_watch_item(
+    project_id: int, payload: WatchItemIn, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.create_watch_item(
+            db,
+            project_id,
+            content=payload.content,
+            due_date=payload.due_date,
+            converted_to_checkpoint=payload.converted_to_checkpoint,
+            checkpoint_id=payload.checkpoint_id,
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/watch-items/{item_id}")
+def get_watch_item(item_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.get_watch_item(db, item_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/watch-items/{item_id}")
+def update_watch_item(
+    item_id: int, payload: WatchItemUpdateIn, db: DbSession
+) -> dict[str, Any]:
+    try:
+        return research.update_watch_item(
+            db, item_id, payload.model_dump(exclude_unset=True)
+        )
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/watch-items/{item_id}")
+def delete_watch_item(item_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        return research.delete_watch_item(db, item_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc

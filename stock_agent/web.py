@@ -34,6 +34,7 @@ from stock_agent import (
     kernel,
     plans,
     reit_valuation_api,
+    research_api,
     security_registration_api,
     style,
     today_feed,
@@ -431,6 +432,7 @@ app.include_router(auth_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(security_registration_api.router)
 app.include_router(reit_valuation_api.router)
+app.include_router(research_api.router)
 
 
 def _iso(value) -> str | None:

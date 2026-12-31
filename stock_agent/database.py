@@ -1819,6 +1819,178 @@ class ReitValuationRun(UserOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ResearchProject(UserOwned, Base):
+    """研究项目：每只候选股按账号一个研究项目（研究工作台批 1）。
+
+    - 同一账号对同一只标的只能有一个项目：唯一约束 (user_id, security_id) +
+      进入接口幂等，重复点进同一只票返回已有项目而不是新建；
+    - 状态四档：collecting 收集中 / to_research 待研究 / concluded 已出结论 /
+      recheck 待复核；
+    - 步骤、资料、笔记、要盯的事都按 project_id 挂在项目下，删除项目时一起删；
+    - 新表由 ensure_schema 的 create_all 自动建，不改任何已有表。
+    """
+
+    __tablename__ = "research_projects"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "security_id", name="uq_research_project_user_security"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), index=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="to_research", index=True
+    )
+    last_researched_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # 下次复核日：YYYY-MM-DD（北京时间自然日），留空表示还没定复核日
+    next_review_date: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, index=True
+    )
+    # 「还没查到」的清单标注；后续导入 508001 资料包时沿用这一段
+    missing_note: Mapped[str] = mapped_column(Text, default="")
+    # 项目从哪来：manual 页面进入 / deep_research 点深入研究 / import 资料包导入
+    created_from: Mapped[str] = mapped_column(String(24), default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    security: Mapped[Security] = relationship("Security")
+
+
+class ResearchStep(UserOwned, Base):
+    """研究项目的步骤清单：要回答的问题、看哪份材料、去哪查、怎么算过关。
+
+    顺序按 position 升序；done 由用户逐条勾「已搞定」。新表由 create_all 自动建。
+    """
+
+    __tablename__ = "research_steps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("research_projects.id"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    question: Mapped[str] = mapped_column(Text, default="")
+    material_hint: Mapped[str] = mapped_column(Text, default="")
+    source_hint: Mapped[str] = mapped_column(Text, default="")
+    pass_criteria: Mapped[str] = mapped_column(Text, default="")
+    done: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    done_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ResearchMaterial(UserOwned, Base):
+    """研究项目的资料库：公告 / 财报 / 新闻 / 行业同业 / 自己上传。
+
+    - 公告类资料引用全局公告表 documents（document_id），不重复下载；
+    - 每份资料带来源、抓取时间、原文链接、文件指纹（sha256）与证据档位：
+      fact 事实 / estimate 估算 / unverified 没核到；
+    - user_provided 标「用户自己提供」；上传附件时可存 file_path / mime_type /
+      size_bytes，导入的 Markdown 正文存 content；
+    - 新表由 create_all 自动建，不动旧表。
+    """
+
+    __tablename__ = "research_materials"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("research_projects.id"), index=True
+    )
+    # announcement 公告 / financial_report 财报 / news 新闻 / industry_peer 行业同业 /
+    # upload 自己上传
+    category: Mapped[str] = mapped_column(
+        String(24), default="announcement", index=True
+    )
+    title: Mapped[str] = mapped_column(String(500), default="")
+    source: Mapped[str] = mapped_column(String(128), default="")
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    url: Mapped[str] = mapped_column(Text, default="")
+    document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("documents.id"), nullable=True, index=True
+    )
+    file_path: Mapped[str] = mapped_column(Text, default="")
+    mime_type: Mapped[str] = mapped_column(String(64), default="")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), default="", index=True)
+    # fact 事实 / estimate 估算 / unverified 没核到
+    evidence_level: Mapped[str] = mapped_column(
+        String(16), default="fact", index=True
+    )
+    user_provided: Mapped[bool] = mapped_column(Boolean, default=False)
+    content: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ResearchNote(UserOwned, Base):
+    """研究项目的笔记：自由文本，一个项目一份，只有账号主人自己看。
+
+    改动历史以快照列表存在 history_json（便签有长度上限，在接口层拒绝超限），
+    不另建历史表，保持研究工作台只有 5 张新表。新表由 create_all 自动建。
+    """
+
+    __tablename__ = "research_notes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "project_id", name="uq_research_note_user_project"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("research_projects.id"), index=True
+    )
+    content: Mapped[str] = mapped_column(Text, default="")
+    # JSON 数组：每次内容变化留一份快照（版本号、内容、来源、说明、时间）
+    history_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ResearchWatchItem(UserOwned, Base):
+    """研究项目「要盯的事」：一条内容 + 到期日；转判断点字段先留位（批 5 做）。
+
+    新表由 create_all 自动建，不动旧表。
+    """
+
+    __tablename__ = "research_watch_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("research_projects.id"), index=True
+    )
+    content: Mapped[str] = mapped_column(Text, default="")
+    # 到期日：YYYY-MM-DD，可为空
+    due_date: Mapped[str | None] = mapped_column(
+        String(10), nullable=True, index=True
+    )
+    # 是否已转成判断点（批 5 才做转换；本批只存字段）
+    converted_to_checkpoint: Mapped[bool] = mapped_column(Boolean, default=False)
+    checkpoint_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, index=True
+    )
+    converted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class OfficialIndexCache(Base):
     """官方指数对照的跨重启缓存（全局公共参考数据，不是个人表）。
 
