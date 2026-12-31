@@ -114,6 +114,7 @@ interface ActionGroupCardProps {
   group: ActionGroup
   busy: string
   onOpen: (securityId: number) => void
+  onStudy: (securityId: number) => void
 }
 
 /** 卡片正文：先给一句人话理由，再列事实行和折叠起来的研报依据。 */
@@ -157,7 +158,7 @@ function TaskDetail({ task }: { task: TaskRow }) {
   )
 }
 
-function ActionGroupCard({ group, busy, onOpen }: ActionGroupCardProps) {
+function ActionGroupCard({ group, busy, onOpen, onStudy }: ActionGroupCardProps) {
   if (group.tasks.length === 1) {
     const task = group.tasks[0]
     return (
@@ -194,6 +195,13 @@ function ActionGroupCard({ group, busy, onOpen }: ActionGroupCardProps) {
           <button
             type="button"
             className="todo-act primary"
+            onClick={() => onStudy(task.security_id)}
+          >
+            深入研究
+          </button>
+          <button
+            type="button"
+            className="todo-act ghost"
             onClick={() => onOpen(task.security_id)}
           >
             看个股
@@ -214,6 +222,13 @@ function ActionGroupCard({ group, busy, onOpen }: ActionGroupCardProps) {
           <button
             type="button"
             className="todo-act primary"
+            onClick={() => onStudy(group.security_id)}
+          >
+            深入研究
+          </button>
+          <button
+            type="button"
+            className="todo-act ghost"
             onClick={() => onOpen(group.security_id)}
           >
             看个股
@@ -470,6 +485,7 @@ interface BlockerCardProps {
   onReject: (blocker: BlockerItem) => void
   onConfig: () => void
   onOpen: (securityId: number) => void
+  onStudy: (securityId: number) => void
 }
 
 function BlockerCard({
@@ -481,6 +497,7 @@ function BlockerCard({
   onReject,
   onConfig,
   onOpen,
+  onStudy,
 }: BlockerCardProps) {
   const working = busy === 'bl:' + blocker.id
   const label = securityLabel(blocker)
@@ -523,13 +540,22 @@ function BlockerCard({
           不用了
         </button>
         {blocker.security_id ? (
-          <button
-            type="button"
-            className="todo-act ghost"
-            onClick={() => onOpen(blocker.security_id as number)}
-          >
-            看个股
-          </button>
+          <>
+            <button
+              type="button"
+              className="todo-act primary"
+              onClick={() => onStudy(blocker.security_id as number)}
+            >
+              深入研究
+            </button>
+            <button
+              type="button"
+              className="todo-act ghost"
+              onClick={() => onOpen(blocker.security_id as number)}
+            >
+              看个股
+            </button>
+          </>
         ) : null}
       </div>
     </div>
@@ -544,6 +570,7 @@ interface TodayFeedCardProps {
   onAck: (item: TodayFeedItem) => void
   onReject: (item: TodayFeedItem) => void
   onOpen: (securityId: number) => void
+  onStudy: (securityId: number) => void
 }
 
 function TodayFeedCard({
@@ -554,6 +581,7 @@ function TodayFeedCard({
   onAck,
   onReject,
   onOpen,
+  onStudy,
 }: TodayFeedCardProps) {
   const working = busy === 'fi:' + item.id
   const sourceUrl = typeof item.payload?.source_url === 'string' ? item.payload.source_url : ''
@@ -583,13 +611,22 @@ function TodayFeedCard({
           </button>
         ) : null}
         {item.security_id ? (
-          <button
-            type="button"
-            className="todo-act ghost"
-            onClick={() => onOpen(item.security_id as number)}
-          >
-            看个股
-          </button>
+          <>
+            <button
+              type="button"
+              className="todo-act primary"
+              onClick={() => onStudy(item.security_id as number)}
+            >
+              深入研究
+            </button>
+            <button
+              type="button"
+              className="todo-act ghost"
+              onClick={() => onOpen(item.security_id as number)}
+            >
+              看个股
+            </button>
+          </>
         ) : null}
         <button
           type="button"
@@ -964,6 +1001,9 @@ export default function TodoPage() {
   }
 
   const openSecurity = (securityId: number) => navigate('/security/' + securityId)
+  /** 深入研究：进这只票的研究项目页；这一下点击就是批准，进去直接发起资料收集。 */
+  const openStudy = (securityId: number) =>
+    navigate('/study/' + securityId + '?collect=1&from=deep_research')
 
   const toggleNoticeGroup = (securityId: number) => {
     setExpandedAlerts((prev) =>
@@ -1116,6 +1156,7 @@ export default function TodoPage() {
                 onAck={ackTodayItem}
                 onReject={rejectTodayItem}
                 onOpen={openSecurity}
+                onStudy={openStudy}
               />
             ))}
           </div>
@@ -1136,6 +1177,7 @@ export default function TodoPage() {
                   onReject={rejectBlocker}
                   onConfig={() => navigate('/settings?focus=connection-llm')}
                   onOpen={openSecurity}
+                  onStudy={openStudy}
                 />
               ))}
             </div>
@@ -1149,6 +1191,7 @@ export default function TodoPage() {
                   group={group}
                   busy={busy}
                   onOpen={openSecurity}
+                  onStudy={openStudy}
                 />
               ))}
               {noticeGroups.length ? (
@@ -1242,13 +1285,22 @@ export default function TodoPage() {
                           </button>
                         ) : null}
                         {plan.security_id ? (
-                          <button
-                            type="button"
-                            className="today-link"
-                            onClick={() => openSecurity(plan.security_id as number)}
-                          >
-                            看个股
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              className="today-link"
+                              onClick={() => openStudy(plan.security_id as number)}
+                            >
+                              深入研究
+                            </button>
+                            <button
+                              type="button"
+                              className="today-link"
+                              onClick={() => openSecurity(plan.security_id as number)}
+                            >
+                              看个股
+                            </button>
+                          </>
                         ) : null}
                       </div>
                     ) : null}
