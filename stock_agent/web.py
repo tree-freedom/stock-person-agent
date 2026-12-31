@@ -35,6 +35,7 @@ from stock_agent import (
     plans,
     reit_valuation_api,
     research_api,
+    research_collect,
     security_registration_api,
     style,
     today_feed,
@@ -389,6 +390,12 @@ async def lifespan(_: FastAPI):
     stale_jobs = mark_interrupted_jobs()
     if stale_jobs:
         logger.info("已把 %s 条残留的运行中作业记录收尾", stale_jobs)
+    try:
+        interrupted_collect = research_collect.mark_collect_interrupted()
+        if interrupted_collect:
+            logger.info("已把 %s 条残留的资料收集进度标记为中断", interrupted_collect)
+    except Exception:  # noqa: BLE001 - 清理失败不能挡住服务启动
+        logger.warning("清理残留资料收集进度失败", exc_info=True)
     try:
         interrupted_tasks = kernel.recover_interrupted()
         if interrupted_tasks:

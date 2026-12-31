@@ -1991,6 +1991,38 @@ class ResearchWatchItem(UserOwned, Base):
     )
 
 
+class ResearchCollectStatus(UserOwned, Base):
+    """研究项目资料收集任务的当前进度（研究工作台批 2）。
+
+    每个账号的每个项目一行（user_id+project_id 唯一），新一轮直接覆盖；
+    暂停用 cancel_requested 标记，后台任务在每个检查点读到就退出。
+    新表由 create_all 自动建，不改第 1 批的 5 张表，也不需要手写迁移。
+    """
+
+    __tablename__ = "research_collect_status"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "project_id", name="uq_research_collect_status_user_project"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("research_projects.id"), index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    step: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    stage: Mapped[str] = mapped_column(String(64), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    new_count: Mapped[int] = mapped_column(Integer, default=0)
+    skipped_count: Mapped[int] = mapped_column(Integer, default=0)
+    missing_count: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class OfficialIndexCache(Base):
     """官方指数对照的跨重启缓存（全局公共参考数据，不是个人表）。
 

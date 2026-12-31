@@ -1058,6 +1058,7 @@ def test_deleting_project_cascades_to_all_children(research_env):
         "materials": 2,
         "notes": 1,
         "watch_items": 2,
+        "collect_status": 0,
     }
     assert deleted.json()["deleted_id"] == project_id
 
