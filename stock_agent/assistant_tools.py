@@ -46,6 +46,7 @@ from stock_agent import (
 from stock_agent.connections import llm_configured
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     AgentBlocker,
     Alert,
     AlertAck,
@@ -511,7 +512,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "按用户明确要求把一条估值信号标为已处理或恢复未处理"
                 "（需要「处理估值信号」权限 manage_signals；没权限返回 permission_required）。"
                 "alert_id 来自 list_signals 的 id；只接受估值信号，"
-                "公告或判断点提醒不能在这里处理。"
+                "公告、判断点或研究复核提醒不能在这里处理。"
             ),
             "parameters": {
                 "type": "object",
@@ -1662,8 +1663,12 @@ def _mark_alert_handled(db: Session, args: dict[str, Any]) -> dict[str, Any]:
     if alert is None:
         return {"error": "没找到这条估值信号（先用 list_signals 核对 id）"}
     fingerprint = alert.fingerprint or ""
-    if alert.document_id is not None or fingerprint.startswith(CHECKPOINT_ALERT_PREFIX):
-        return {"error": "只能处理估值信号；公告或判断点提醒请去对应页面处理"}
+    if (
+        alert.document_id is not None
+        or fingerprint.startswith(CHECKPOINT_ALERT_PREFIX)
+        or fingerprint.startswith(RESEARCH_ALERT_PREFIX)
+    ):
+        return {"error": "只能处理估值信号；公告、判断点或研究复核提醒请去对应页面处理"}
     handled = _flag(args.get("handled"), True)
     title = alert.title or ""
     ack = db.get(AlertAck, alert_id)

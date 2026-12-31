@@ -9,6 +9,7 @@ import type {
   PendingSignal,
   PlanItem,
   PositionItem,
+  ResearchProject,
   TodayFeedItem,
   TriggerEventItem,
   TriggerItem,
@@ -162,7 +163,7 @@ function ActionGroupCard({ group, busy, onOpen, onStudy }: ActionGroupCardProps)
   if (group.tasks.length === 1) {
     const task = group.tasks[0]
     return (
-      <div className="todo-card">
+      <div className="todo-card todo-single-card">
         <div className="todo-body">
           <div className="todo-head">
             <strong>{task.name}</strong>
@@ -412,6 +413,7 @@ const FEED_TONE: Record<string, Tone> = {
   notice: 'warn',
   valuation: 'neutral',
   checkpoint: 'neutral',
+  research: 'warn',
   trigger: 'warn',
   opportunity: 'ok',
 }
@@ -432,6 +434,13 @@ const CHECKPOINT_REASONS: FeedbackReasonOption[] = [
   { label: '已有结论', value: 'concluded' },
   { label: '先放放', value: 'later' },
   { label: '不想再提醒这类', value: 'no_more' },
+]
+
+const RESEARCH_REASONS: FeedbackReasonOption[] = [
+  { label: '已经处理过了', value: 'done' },
+  { label: '这条不用管', value: 'ignore' },
+  { label: '已有结论', value: 'concluded' },
+  { label: '先放放', value: 'later' },
 ]
 
 const TRIGGER_REASONS: FeedbackReasonOption[] = [
@@ -461,6 +470,7 @@ const FEED_REASONS: Record<string, FeedbackReasonOption[]> = {
   blocker: BLOCKER_REASONS,
   valuation: VALUATION_REASONS,
   checkpoint: CHECKPOINT_REASONS,
+  research: RESEARCH_REASONS,
   trigger: TRIGGER_REASONS,
   notice: [],
 }
@@ -662,6 +672,7 @@ export default function TodoPage() {
   const navigate = useNavigate()
   const [signals, setSignals] = useState<PendingSignal[]>([])
   const [checkpoints, setCheckpoints] = useState<AlertItem[]>([])
+  const [researchAlerts, setResearchAlerts] = useState<AlertItem[]>([])
   const [alerts, setAlerts] = useState<AlertItem[]>([])
   const [events, setEvents] = useState<TriggerEventItem[]>([])
   const [triggers, setTriggers] = useState<TriggerItem[]>([])
@@ -671,6 +682,7 @@ export default function TodoPage() {
   const [blockers, setBlockers] = useState<BlockerItem[]>([])
   const [todayItems, setTodayItems] = useState<TodayFeedItem[]>([])
   const [todayDate, setTodayDate] = useState('')
+  const [researchProjects, setResearchProjects] = useState<ResearchProject[]>([])
   const [arkReady, setArkReady] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
@@ -694,6 +706,7 @@ export default function TodoPage() {
       ])
       setSignals(pending.items)
       setCheckpoints(dash.alerts.filter((row) => row.kind === 'checkpoint' && !row.handled))
+      setResearchAlerts(dash.alerts.filter((row) => row.kind === 'research' && !row.handled))
       setAlerts(
         dash.alerts.filter(
           (row) =>
@@ -710,6 +723,7 @@ export default function TodoPage() {
       setBlockers(dash.blockers ?? [])
       setTodayItems(dash.today_items ?? [])
       setTodayDate(dash.today_date ?? '')
+      setResearchProjects(dash.research_projects ?? [])
       setArkReady(Boolean(dash.status?.ark_configured))
     } catch (error) {
       message.error(error instanceof Error ? error.message : '加载失败')
@@ -782,6 +796,25 @@ export default function TodoPage() {
         action: 'handled',
       })
       setCheckpoints((prev) => prev.filter((row) => row.id !== item.id))
+      rememberFeedback(result.id, item.security_name || item.title, 'handled')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '标记失败')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  /** 研究复核提醒看过了：标为已处理，从今天消失。 */
+  const ackResearch = async (item: AlertItem) => {
+    const key = 'r:' + item.id
+    setBusy(key)
+    try {
+      const result = await api.todoFeedback({
+        target_type: 'alert',
+        target_id: item.id,
+        action: 'handled',
+      })
+      setResearchAlerts((prev) => prev.filter((row) => row.id !== item.id))
       rememberFeedback(result.id, item.security_name || item.title, 'handled')
     } catch (error) {
       message.error(error instanceof Error ? error.message : '标记失败')
@@ -877,6 +910,17 @@ export default function TodoPage() {
       title: alertHeadline(item.title),
       reasons: CHECKPOINT_REASONS,
       remove: () => setCheckpoints((prev) => prev.filter((row) => row.id !== item.id)),
+    })
+  }
+
+  const rejectResearch = (item: AlertItem) => {
+    setRejectTarget({
+      type: 'alert',
+      id: item.id,
+      label: item.security_name || item.title,
+      title: alertHeadline(item.title),
+      reasons: RESEARCH_REASONS,
+      remove: () => setResearchAlerts((prev) => prev.filter((row) => row.id !== item.id)),
     })
   }
 
@@ -1050,6 +1094,18 @@ export default function TodoPage() {
       ack: () => ackCheckpoint(item),
       reject: () => rejectCheckpoint(item),
     })),
+    ...researchAlerts.map((item) => ({
+      key: 'r:' + item.id,
+      id: item.id,
+      security_id: item.security_id,
+      name: item.security_name,
+      symbol: item.security_symbol,
+      fact: alertHeadline(item.title),
+      lines: factLines(item.body).slice(0, 4),
+      ackLabel: '知道了',
+      ack: () => ackResearch(item),
+      reject: () => rejectResearch(item),
+    })),
     ...signals.map((item) => {
       const why = normalizePct(item.why || '')
       const lines = factLines(item.body).slice(0, 4).map(normalizePct)
@@ -1072,6 +1128,7 @@ export default function TodoPage() {
   const actionGroups = groupActionTasks(actionTasks)
   const noticeGroups = groupNotices(alerts)
   const taskCount = actionTasks.length + alerts.length + blockers.length
+  const researchCount = researchAlerts.length
   const alertPages = Math.max(1, Math.ceil(noticeGroups.length / ALERT_PAGE))
   const alertCurrent = Math.min(alertPage, alertPages)
   const pagedGroups = noticeGroups.slice((alertCurrent - 1) * ALERT_PAGE, alertCurrent * ALERT_PAGE)
@@ -1095,7 +1152,7 @@ export default function TodoPage() {
         : '去加一只'
 
   const breakdown = taskCount
-    ? '阻碍 ' + blockers.length + ' · 触发 ' + events.length + ' · 判断点 ' + checkpoints.length + ' · 估值 ' + signals.length + ' · 重要公告 ' + alerts.length
+    ? '阻碍 ' + blockers.length + ' · 触发 ' + events.length + ' · 判断点 ' + checkpoints.length + ' · 研究复核 ' + researchCount + ' · 估值 ' + signals.length + ' · 重要公告 ' + alerts.length
     : '都处理完了'
 
   return (
@@ -1309,6 +1366,38 @@ export default function TodoPage() {
               </ul>
             ) : (
               <div className="today-plan-empty">还没有计划</div>
+            )}
+            <div className="today-research-head">
+              <span className="today-block-label">研究项目 <b>{researchProjects.length}</b></span>
+            </div>
+            {researchProjects.length ? (
+              <ul className="today-plan-list today-research-list">
+                {researchProjects.slice(0, 5).map((project) => (
+                  <li key={project.id} className="today-plan-item">
+                    <button
+                      type="button"
+                      className="today-research-item"
+                      onClick={() => navigate('/study/' + project.security_id)}
+                    >
+                      <span className="today-plan-title">
+                        <strong>
+                          {project.security?.name || '研究项目'}{' '}
+                          {project.security?.code || ''}
+                        </strong>
+                        <span className="today-plan-symbol">
+                          {project.status_label}
+                          {' · 复核 '}
+                          {project.next_review_date || '未定'}
+                          {' · 资料 '}
+                          {project.counts?.materials ?? 0}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="today-plan-empty">还没有研究项目</div>
             )}
           </div>
         </aside>

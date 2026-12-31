@@ -22,6 +22,7 @@ from stock_agent.config import Settings
 from stock_agent.database import (
     ACCOUNT_REAL,
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     Alert,
     AlertAck,
     JobRun,
@@ -149,8 +150,9 @@ def _in_cooldown(db: Session, security_id: int, days: int) -> bool:
         .where(
             Alert.security_id == security_id,
             Alert.document_id.is_(None),
-            # 判断点提醒也挂在 alerts 里（document_id 为空），不能算成估值信号
+            # 判断点提醒、研究复核提醒也挂在 alerts 里（document_id 为空），不能算成估值信号
             ~Alert.fingerprint.like(f"{CHECKPOINT_ALERT_PREFIX}%"),
+            ~Alert.fingerprint.like(f"{RESEARCH_ALERT_PREFIX}%"),
             Alert.created_at >= since,
         )
         .limit(1)
@@ -287,7 +289,9 @@ def pending_signals(db: Session, limit: int = 20) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(Alert)
         .where(Alert.document_id.is_(None))
+        # 判断点提醒、研究复核提醒不算估值信号，今天页各有各的卡片
         .where(~Alert.fingerprint.like(f"{CHECKPOINT_ALERT_PREFIX}%"))
+        .where(~Alert.fingerprint.like(f"{RESEARCH_ALERT_PREFIX}%"))
         .order_by(Alert.created_at.desc(), Alert.id.desc())
         .limit(limit)
     ).all()
@@ -323,6 +327,7 @@ def pending_signal(db: Session) -> dict[str, Any] | None:
         select(Alert)
         .where(Alert.document_id.is_(None))
         .where(~Alert.fingerprint.like(f"{CHECKPOINT_ALERT_PREFIX}%"))
+        .where(~Alert.fingerprint.like(f"{RESEARCH_ALERT_PREFIX}%"))
         .order_by(Alert.created_at.desc(), Alert.id.desc())
         .limit(20)
     ).all()

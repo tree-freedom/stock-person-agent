@@ -225,6 +225,10 @@ class AlertAck(UserOwned, Base):
 
 # 判断点提醒也存在 alerts 表里：document_id 为空，靠指纹前缀跟估值信号区分。
 CHECKPOINT_ALERT_PREFIX = "checkpoint:"
+# 研究复核提醒（批 5）：到期的要盯的事 / 到了下次复核日，同样存 alerts 表。
+RESEARCH_ALERT_PREFIX = "research:"
+RESEARCH_WATCH_ALERT_PREFIX = "research:watch:"
+RESEARCH_REVIEW_ALERT_PREFIX = "research:review:"
 
 
 class PriceTrigger(UserOwned, Base):

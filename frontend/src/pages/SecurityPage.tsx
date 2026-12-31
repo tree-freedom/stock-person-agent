@@ -1443,6 +1443,9 @@ export default function SecurityPage() {
           latestQuoteAt={quote?.as_of ?? brief?.as_of ?? null}
         />
       ) : null}
+      {!report && thesis && thesis.checkpoints.some((row) => row.status !== 'superseded') ? (
+        <ThesisPanel thesis={thesis} onChanged={() => void loadThesis()} />
+      ) : null}
       {!report ? (
         <Card title="公告" className="security-docs" extra={<span className="card-extra-meta">{docMeta}</span>}>
           {data.documents.length ? (

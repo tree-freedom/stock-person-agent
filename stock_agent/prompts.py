@@ -49,6 +49,7 @@ def research_system_prompt(
     schema: str,
     with_profile: bool = False,
     with_rules: bool = False,
+    with_research_project: bool = False,
 ) -> str:
     focus = SECTOR_FOCUS.get(sector_template, SECTOR_FOCUS["general"])
     profile_rules = f"""
@@ -57,8 +58,16 @@ def research_system_prompt(
     rules_block = f"""
 {MY_RULES_PROMPT}
 """ if with_rules else ""
+    project_block = """
+研究工作台背景（research_project）：
+- 这是用户在当前账号的研究项目里为这只票积累的资料摘要（materials）和笔记摘录（note_excerpt）；
+- materials 带 evidence_level：事实 / 估算 / 没核到；
+  只有「事实」且能对上原始披露材料的内容可当事实依据；
+- 笔记是用户自己的记录，不是公司披露，不得当作事实证据写进 evidence；
+- 与原始披露材料冲突时，以原始披露材料为准。
+""" if with_research_project else ""
     return f"""{BASE_RULES}
-{profile_rules}{rules_block}
+{profile_rules}{rules_block}{project_block}
 本公司使用 `{sector_template}` 行业模板，重点指标：{focus}。
 结合最近财报、公告和行情形成完整研究报告。估值数据不足时必须保持克制。
 
@@ -407,6 +416,7 @@ def plan_update_system_prompt(schema: str) -> str:
 - memory：用户的个人记忆文档（他长期的原则、偏好、不碰的行业、持仓与自选背景）；
 - facts：系统里的当前事实：持仓、自选与关注理由、未结判断点、未处理的公告/信号/到价事件、
   找股候选（含一句话/命中理由）、最近的实盘交易、数据新鲜度、今天日期；
+  research_projects：用户正在做的研究项目（状态、下次复核日、资料/步骤/要盯的事数量）；
 - current_plans：当前生效的计划（带 id）；
 - open_blockers：当前未处理的阻碍（带 id；只有 source=agent 的才是你上次给出的）。
 
@@ -414,7 +424,8 @@ def plan_update_system_prompt(schema: str) -> str:
 1. plans：输出用户现在真正在跟踪的计划完整列表（最多 8 条 active；不再成立的旧计划不要省略，
    用原 id 返回并把 status 设为 done 或 dropped）。
    - 每条计划必须对应 facts 里出现过的一只股票（market + code 必须来自 facts），聚焦、可验证、
-     落到下一步（例如：等某个条件、看某份财报、复核某条判断点、跟踪某个催化剂）。
+     落到下一步（例如：等某个条件、看某份财报、复核某条判断点、跟踪某个催化剂、
+     推进或到复核日的研究项目）。
    - 计划要体现 memory 里用户自己的思路与边界（例如不碰的行业不列计划；他在等的条件、
      持有理由要沿用），并在 reason 里用一句话说明依据（引用记忆或事实，不能编造）。
    - detail 写清现在要看什么、满足什么条件算推进或结束。

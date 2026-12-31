@@ -738,6 +738,7 @@ export default function StudyProjectPage() {
                   <StudyWatchPanel
                     key={project.id}
                     projectId={project.id}
+                    securityId={project.security_id}
                     onChanged={refreshProject}
                   />
                 </Card>

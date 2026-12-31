@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from stock_agent import framework_events, user_context
+from stock_agent import framework_events, research, user_context
 from stock_agent.agent import ArkResearchClient
 from stock_agent.app_settings import resolve_llm
 from stock_agent.claims import build_claims, prior_claims
@@ -360,17 +360,35 @@ def run_deep_research(
             f"{len(my_rules.get('preferences') or [])} 条偏好原话、"
             f"{len(my_rules.get('training_rules') or [])} 条训练规则"
         )
+    # 研究工作台：把当前账号这只票的项目资料和笔记摘要一起交给模型；
+    # 读不到（没项目 / 别的账号的项目）就不带，不空占位置。
+    project_context: dict[str, Any] | None = None
+    try:
+        project_context = research.report_context(session, security.id)
+    except Exception as exc:  # noqa: BLE001 - 项目背景取不到不拖垮研究
+        logger.warning("%s 研究项目背景取不到：%s", security.symbol, exc)
+    if project_context:
+        tracker.note(
+            "带上研究项目背景："
+            f"{len(project_context.get('materials') or [])} 份资料、"
+            f"笔记 {project_context.get('note_chars', 0)} 字"
+        )
     tracker.advance("analyze", f"{len(context) // 1000} 千字材料交给 {model}")
+    request_extra: dict[str, Any] = {
+        "prior_claims": prior,
+        "trader_profile": trader_profile,
+        "recent_events": recent_events,
+        "my_rules": my_rules,
+    }
+    if project_context:
+        request_extra["research_project"] = project_context
     report = client.deep_research(
         candidate,
         context,
         market,
         previous[1] if previous else None,
         fundamentals,
-        prior_claims=prior,
-        trader_profile=trader_profile,
-        recent_events=recent_events,
-        my_rules=my_rules,
+        **request_extra,
     )
     normalize_report_identity(report, candidate, event_sink)
     if security.name == security.code and report.company and report.company != security.code:
@@ -420,6 +438,13 @@ def run_deep_research(
             )
     tracker.advance("save", "存档并同步价格触发器")
     analysis = save_report(session, security.id, report, model)
+    try:
+        # 结论回写研究项目：上次研究时间、已出结论、下次复核日跟上研报有效期
+        research.mark_project_researched(
+            session, security.id, next_review_date=report.valid_until
+        )
+    except Exception as exc:  # noqa: BLE001 - 项目回写失败不拖垮研报
+        logger.warning("%s 研究项目回写失败：%s", security.symbol, exc)
     try:
         from stock_agent.thesis import build_checkpoints
 

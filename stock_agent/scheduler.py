@@ -19,6 +19,7 @@ from stock_agent.hk_fundamentals import (
 from stock_agent.industry_data import sync_a_industries_job, sync_hk_industries
 from stock_agent.memory_maintenance import run_scheduled_refresh
 from stock_agent.plans import run_scheduled_plans
+from stock_agent.research_reminders import run_research_reminders
 from stock_agent.services import monitor_all, send_weekly_digest
 from stock_agent.signals import scan_valuation_signals
 from stock_agent.thesis import review_checkpoints
@@ -160,6 +161,17 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         CronTrigger(hour=18, minute=40, timezone=tz),
         args=[settings],
         id="thesis_review",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=3 * 3600,
+    )
+    # 研究复核提醒：排在判断点复核之后，到期要盯的事 / 到了复核日 / 失效条件进今天页。
+    scheduler.add_job(
+        run_research_reminders,
+        CronTrigger(hour=18, minute=45, timezone=tz),
+        args=[settings],
+        id="research_reminders",
         replace_existing=True,
         coalesce=True,
         max_instances=1,

@@ -7,6 +7,7 @@ import type {
   FrameworkInsight,
   PreferenceNote,
   PreferenceProfile,
+  ResearchProject,
   SentinelEchoSummary,
   TrainingRuleItem,
   TrainingRulesView,
@@ -82,6 +83,7 @@ export default function ReviewPage() {
   const [profile, setProfile] = useState<PreferenceProfile | null>(null)
   const [insight, setInsight] = useState<FrameworkInsight | null>(null)
   const [rules, setRules] = useState<TrainingRulesView | null>(null)
+  const [researchProjects, setResearchProjects] = useState<ResearchProject[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [drafting, setDrafting] = useState(false)
@@ -91,16 +93,18 @@ export default function ReviewPage() {
 
   const load = useCallback(async () => {
     try {
-      const [echoData, profileData, insightData, ruleData] = await Promise.all([
+      const [echoData, profileData, insightData, ruleData, projectData] = await Promise.all([
         api.sentinelEcho(),
         api.preferencesProfile(),
         api.frameworkInsight(),
         api.trainingRules('real'),
+        api.researchProjects(),
       ])
       setEcho(echoData)
       setProfile(profileData)
       setInsight(insightData)
       setRules(ruleData)
+      setResearchProjects(projectData.items ?? [])
     } catch (error) {
       message.error(error instanceof Error ? error.message : '加载失败')
     } finally {
@@ -271,6 +275,36 @@ export default function ReviewPage() {
           </>
         ) : (
           <div className="review-quote">{note ? '最近说的都确认过了' : '还没说过什么'}</div>
+        )}
+      </section>
+
+      <section className="review-row review-projects">
+        <div className="review-kick">
+          <span>{`研究项目 · ${researchProjects.length} 个`}</span>
+        </div>
+        {researchProjects.length ? (
+          <div className="review-project-list">
+            {researchProjects.map((project) => (
+              <button
+                type="button"
+                key={project.id}
+                className="review-project"
+                onClick={() => navigate('/study/' + project.security_id)}
+              >
+                <span className="review-project-name">
+                  {project.security?.name || '研究项目'}
+                  <small>{project.security?.code || ''}</small>
+                </span>
+                <span className="review-project-meta">
+                  {project.status_label} · 资料 {project.counts?.materials ?? 0} · 要盯{' '}
+                  {project.counts?.watch_items ?? 0} · 下次复核{' '}
+                  {project.next_review_date || '未定'}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="review-quote">还没有研究项目，去「研究」里建一个</div>
         )}
       </section>
 

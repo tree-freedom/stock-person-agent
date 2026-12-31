@@ -700,6 +700,8 @@ class ArkResearchClient:
         recent_events: list[dict[str, Any]] | None = None,
         # 我的框架规则：只作「我的标准」背景，不是这家公司的证据
         my_rules: dict[str, Any] | None = None,
+        # 研究工作台项目背景：当前账号为该标的收集的资料摘要与笔记摘录
+        research_project: dict[str, Any] | None = None,
     ) -> ResearchReport:
         report_schema = ResearchReport.model_json_schema()
         # role_review 由独立的多角色流水线产生，不让主研报模型猜这个字段。
@@ -719,6 +721,8 @@ class ArkResearchClient:
             user_payload["recent_framework_events"] = recent_events
         if my_rules:
             user_payload["my_rules"] = my_rules
+        if research_project:
+            user_payload["research_project"] = research_project
         parts: list[str] = []
         if prior_claims:
             # 沉淀必须真的被用上：把既有判断交给模型逐条复核，
@@ -730,6 +734,15 @@ class ArkResearchClient:
                 "证据不足的标成待验证并写清还缺什么。沿用或推翻任何一条，都必须用"
                 "本次材料重新给证据，禁止照抄历史结论，也禁止因为它已存在就不给证据。"
                 "本次报告要写清我的判断这次变了什么，没变也要说明为什么没变。\n\n"
+            )
+        if research_project:
+            parts.append(
+                "research_project 是用户在当前账号的研究工作台里为这只票积累的背景："
+                "materials 是他收集的资料/公告/财报摘要"
+                "（带 evidence_level 档位：事实/估算/没核到），"
+                "note_excerpt 是他自己写的研究笔记。它们只用来说明他已经掌握什么、关注什么，"
+                "不是本次原始披露材料：笔记和「没核到」不能当作事实证据，引用资料时要写清标题；"
+                "与原始披露材料冲突时以原始披露材料为准。\n\n"
             )
         if previous:
             parts.append(
@@ -755,6 +768,7 @@ class ArkResearchClient:
                 schema,
                 with_profile=bool(trader_profile),
                 with_rules=bool(my_rules),
+                with_research_project=bool(research_project),
             ),
             user,
             ResearchReport,
