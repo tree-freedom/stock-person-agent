@@ -5003,7 +5003,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .admin-form .ant-input, .admin-form .ant-input-affix-wrapper { font-size: 16px; }
 }
 
-/* ---------- 个股页：估值测算（收费公路 REIT，批 3） ---------- */
+/* ---------- 个股页：估值测算（公募 REIT，批 3） ---------- */
 .reit-valuation { margin-bottom: 12px; }
 .app-content .reit-valuation .ant-card {
   border-color: var(--hairline-soft); border-radius: var(--radius-m);
@@ -5054,6 +5054,8 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
 .reit-cash-head { font-size: var(--fs-2); color: var(--muted); }
 .reit-cash-row .ant-input { font-variant-numeric: tabular-nums; min-width: 0; }
 .reit-add-row.ant-btn { align-self: flex-start; font-size: var(--fs-2); color: var(--accent-ink); }
+.reit-terminal-field { margin-top: 2px; }
+.reit-terminal-field .ant-input { max-width: 260px; font-variant-numeric: tabular-nums; }
 .reit-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
 .reit-source {
   display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; min-width: 0;
@@ -5131,6 +5133,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .reit-cash-head, .reit-cash-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--touch-min); }
   .reit-scenario-head .ant-input { max-width: none; flex: 1 1 120px; }
   .reit-buy-row .ant-input { max-width: none; }
+  .reit-terminal-field .ant-input { max-width: none; }
   .reit-result-row { padding: 10px 12px; }
 }
 

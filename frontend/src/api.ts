@@ -590,7 +590,7 @@ export const api = {
       handlers,
       '重新生成失败',
     ),
-  // 收费公路 REIT「按假设算账」：假设方案增删改查、不保存的试算、508001 示例
+  // 公募 REIT「按假设算账」：假设方案增删改查、不保存的试算、508001 示例
   reitValuationLoadExample: (name = '') =>
     request<ReitValuationProfile>('/api/reit-valuations/example/load', {
       method: 'POST',

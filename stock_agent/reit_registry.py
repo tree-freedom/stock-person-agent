@@ -1,6 +1,6 @@
 """REIT 标的标记与手工登记。
 
-只做一件事：把用户手工填的收费公路 REIT 代码补成「508001.SH」这样的符号，
+只做一件事：把用户手工填的公募 REIT 代码补成「508001.SH」这样的符号，
 并在标的池 / 已建档标的里把行业标成 REIT。其余股票功能（筛选、同业对比、
 PE 分位）通过这里的 reit_codes() / drop_reit_frame() 把 REIT 排除掉，
 不污染原有股票口径。
@@ -52,7 +52,7 @@ def is_reit_like(industry: str | None) -> bool:
 
 
 def registered_reit_security(db: Session, security: Security | None) -> bool:
-    """已登记为收费公路 REIT：已建档标的与标的池两张表都标着 REIT。
+    """已登记为公募 REIT：已建档标的与标的池两张表都标着 REIT。
 
     手工登记 register_reit_security 同时写这两张表；只写了一张的半登记不算登记。
     """
@@ -93,10 +93,10 @@ def normalize_reit_code(raw: str) -> tuple[str, str, str]:
 def register_reit_security(
     session: Session, *, code: str, name: str, market: str = "A"
 ) -> Security:
-    """手工登记一只收费公路 REIT：补符号、写标的池与已建档标的、行业标 REIT。"""
+    """手工登记一只公募 REIT：补符号、写标的池与已建档标的、行业标 REIT。"""
     clean_market = (market or "A").strip().upper()
     if clean_market != "A":
-        raise ReitValuationError("目前只支持 A 股收费公路 REIT（市场填 A）")
+        raise ReitValuationError("目前只支持沪深公募 REIT（市场填 A）")
     parsed_market, clean_code, symbol = normalize_reit_code(code)
     clean_name = (name or "").strip()
     if not clean_name:

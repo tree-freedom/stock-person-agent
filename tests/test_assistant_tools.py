@@ -894,11 +894,16 @@ def test_request_permission_cards_for_new_permissions(session, name) -> None:
     assert session.scalars(select(AppSetting)).all() == []
 
 
-# ---------------------------------------------------------------- 收费公路 REIT 估值测算
+# ---------------------------------------------------------------- 公募 REIT 估值测算
 
 
 _YEARS = [2027, 2028, 2029, 2030, 2031]
-_NEUTRAL = {"name": "中性", "years": list(_YEARS), "cashflows": [1.08, 0.73, 0.73, 0.58, 0.58]}
+_NEUTRAL = {
+    "name": "中性",
+    "years": list(_YEARS),
+    "cashflows": [1.08, 0.73, 0.73, 0.58, 0.58],
+    "terminal_value": 0.0,
+}
 
 
 def _add_reit_security(session, code: str = "508001") -> Security:
@@ -988,6 +993,60 @@ def test_reit_valuation_read_and_trial_need_no_permission(session) -> None:
         "max_price": 2.89,
     }
     assert row["inputs"]["scenarios"][0]["cashflows"] == _NEUTRAL["cashflows"]
+
+
+def test_reit_valuation_tool_accepts_optional_maturity_and_terminal_value(session) -> None:
+    security = _add_reit_security(session)
+    schema = next(
+        spec["function"]
+        for spec in assistant_tools.TOOL_SPECS
+        if spec["function"]["name"] == "calculate_reit_valuation"
+    )
+    scenario_schema = schema["parameters"]["properties"]["scenarios"]["items"]
+    assert "terminal_value" in scenario_schema["properties"]
+    assert "maturity_year" not in schema.get("required", [])
+
+    scenario = {
+        "name": "退出",
+        "years": [2027, 2028],
+        "cashflows": [1.0, 1.0],
+        "terminal_value": 2.0,
+    }
+    calc = assistant_tools.call(
+        session,
+        "calculate_reit_valuation",
+        {
+            "security_id": security.id,
+            "scenarios": [scenario],
+            "discount_range": [10.0, 10.0],
+        },
+    )
+    assert calc["ready"] is True
+    assert calc["inputs"]["maturity_year"] is None
+    assert calc["inputs"]["scenarios"] == [scenario]
+    # 1/1.1 + 3/1.21 = 3.3884 → 3.39
+    assert calc["scenarios"][0]["present_value_range"] == {
+        "low": 3.39,
+        "high": 3.39,
+    }
+
+    assistant_permissions.grant(session, "manage_reit_valuation")
+    saved = assistant_tools.call(
+        session,
+        "save_reit_valuation_profile",
+        {
+            "name": "无到期年方案",
+            "security_id": security.id,
+            "scenarios": [scenario],
+            "discount_rate_low": 10.0,
+            "discount_rate_high": 10.0,
+        },
+    )
+    assert saved["ok"] is True
+    assert saved["profile"]["maturity_year"] is None
+    assert saved["profile"]["scenarios"] == [scenario]
+
+    assistant_permissions.revoke(session, "manage_reit_valuation")
 
 
 def test_reit_valuation_save_update_delete_require_permission(session) -> None:
@@ -1082,7 +1141,7 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
             market="A",
             code="508999",
             symbol="508999.SH",
-            name="待登记的收费公路REIT",
+            name="待登记的公募REIT",
             industry="REIT",
             is_active=True,
         )
@@ -1105,7 +1164,9 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
         {"code": "600887", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
     )
     assert stock.get("supported") is False
-    assert "收费公路 REIT" in stock["error"]
+    assert "公募 REIT" in stock["error"]
+    assert "收费公路" not in stock["error"]
+    assert "公募 REIT" in stock["hint"]
     assert "股票、ETF" in stock["hint"]
 
     etf = assistant_tools.call(
@@ -1114,7 +1175,8 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
         {"code": "561580", "maturity_year": 2031, "scenarios": [_NEUTRAL]},
     )
     assert etf.get("supported") is False
-    assert "收费公路 REIT" in etf["error"]
+    assert "公募 REIT" in etf["error"]
+    assert "收费公路" not in etf["error"]
 
     unregistered = assistant_tools.call(
         session,

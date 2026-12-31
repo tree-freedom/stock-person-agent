@@ -1,4 +1,4 @@
-"""收费公路 REIT 估值接口（批 2）回归：存取、账号隔离、非法输入、缺项、历史留痕。
+"""公募 REIT 估值接口（批 2）回归：存取、账号隔离、非法输入、缺项、历史留痕。
 
 覆盖：
 - 启动建表：reit_valuation_profiles / reit_valuation_runs 自动建好并按账号隔离；
@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from stock_agent import (
@@ -59,6 +59,7 @@ def _neutral_scenario(name: str = "中性") -> dict[str, object]:
         "name": name,
         "years": list(YEARS),
         "cashflows": list(NEUTRAL_CASHFLOWS),
+        "terminal_value": 0.0,
     }
 
 
@@ -67,7 +68,7 @@ def _sources() -> dict[str, object]:
         "maturity_year": {"kind": "manual", "note": "手填"},
         "scenarios": {
             "kind": "announcement",
-            "title": "关于收费公路 REIT 的年度报告",
+            "title": "关于公募 REIT 的年度报告",
             "url": "https://example.com/announcement",
         },
         "default_buy_price": {"kind": "quote", "as_of": "2026-12-30 15:00"},
@@ -195,6 +196,52 @@ def test_new_tables_are_created_with_user_scope(tmp_path):
         "reit_valuation_profiles",
         "reit_valuation_runs",
     } <= set(personal_table_names())
+    engine.dispose()
+
+
+def test_ensure_schema_adds_optional_maturity_column_keeping_old_rows(tmp_path):
+    """老库 maturity_year 必填：补一列可空的新列，旧行数据原样保留。"""
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'legacy.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE reit_valuation_profiles ("
+                "id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, "
+                "security_id INTEGER NOT NULL, name VARCHAR(128) NOT NULL, "
+                "maturity_year INTEGER NOT NULL, scenarios_json TEXT NOT NULL, "
+                "discount_rate_low FLOAT NOT NULL, discount_rate_high FLOAT NOT NULL, "
+                "default_buy_price FLOAT, sources_json TEXT NOT NULL, "
+                "version INTEGER NOT NULL, created_at DATETIME NOT NULL, "
+                "updated_at DATETIME NOT NULL)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO reit_valuation_profiles "
+                "(id, user_id, security_id, name, maturity_year, scenarios_json, "
+                "discount_rate_low, discount_rate_high, default_buy_price, sources_json, "
+                "version, created_at, updated_at) VALUES "
+                "(1, 1, 1, '老方案', 2031, '[]', 7.0, 9.0, 3.65, '{}', 1, "
+                "'2026-12-30 12:00:00', '2026-12-30 12:00:00')"
+            )
+        )
+    ensure_schema(engine)
+    columns = {item["name"] for item in inspect(engine).get_columns("reit_valuation_profiles")}
+    assert "maturity_year_optional" in columns
+    with engine.connect() as connection:
+        row = connection.execute(
+            text(
+                "SELECT maturity_year, maturity_year_optional "
+                "FROM reit_valuation_profiles WHERE id = 1"
+            )
+        ).one()
+    assert row[0] == 2031
+    assert row[1] is None
+    # 重复启动不报错、不重复补列
+    ensure_schema(engine)
     engine.dispose()
 
 
@@ -388,15 +435,20 @@ def test_example_508001_template_marked_and_load_saves_into_profile(accounts_env
         assert "0.99" in rows[0].scenarios_json
 
 
-def test_example_load_cannot_register_reit_for_non_owner(accounts_env):
-    """508001 未登记时非主人载入示例被拒且不产生登记；主人可登记，之后非主人可正常载入。"""
-    for username, password in (("member", MEMBER_PASSWORD), ("qa", TESTER_PASSWORD)):
+def test_example_load_never_auto_registers_reit(accounts_env):
+    """508001 未登记时载入示例一律被拒且不产生登记；登记好之后才能只建方案。"""
+    for username, password in (
+        ("owner", OWNER_PASSWORD),
+        ("member", MEMBER_PASSWORD),
+        ("qa", TESTER_PASSWORD),
+    ):
         client = _client()
         _login(client, username, password)
         response = client.post("/api/reit-valuations/example/load", json={})
-        assert response.status_code == 403, response.text
+        assert response.status_code == 422, response.text
         detail = response.json()["detail"]
-        assert "还没登记" in detail and "主人" in detail and "手工登记" in detail
+        assert "508001" in detail and "还没登记" in detail
+        assert "收费公路" not in detail and "公募 REIT" in detail
     with accounts_env.factory() as db:
         assert db.scalar(select(Security).where(Security.code == "508001")) is None
         assert (
@@ -405,25 +457,19 @@ def test_example_load_cannot_register_reit_for_non_owner(accounts_env):
             )
             is None
         )
-    for user_id in (2, 3):
+    for user_id in (1, 2, 3):
         with accounts_env.factory() as db:
             database.bind_user_scope(db, user_id)
             assert db.scalars(select(ReitValuationProfile)).all() == []
 
+    # 主人手工登记 508001 之后，载入示例只创建当前账号自己的方案
     owner = _client()
     _login(owner, "owner", OWNER_PASSWORD)
+    _register_reit(owner, code="508001", name="浙商沪杭甬REIT")
     owner_loaded = owner.post("/api/reit-valuations/example/load", json={})
     assert owner_loaded.status_code == 201, owner_loaded.text
     assert owner_loaded.json()["security"]["industry"] == "REIT"
-    with accounts_env.factory() as db:
-        security = db.scalar(select(Security).where(Security.code == "508001"))
-        assert security is not None and security.industry == "REIT"
-        universe = db.scalar(
-            select(SecurityUniverse).where(SecurityUniverse.code == "508001")
-        )
-        assert universe is not None and universe.industry == "REIT"
 
-    # 主人登记 508001 之后，非主人可以照常载入示例到自己的方案
     member = _client()
     _login(member, "member", MEMBER_PASSWORD)
     loaded = member.post("/api/reit-valuations/example/load", json={})
@@ -591,8 +637,14 @@ def test_profile_crud_stores_yearly_cashflows_and_bumps_version(accounts_env):
     assert created["version"] == 1
     assert created["security"]["symbol"] == "508001.SH"
     assert created["scenarios"] == [_neutral_scenario()]
-    # 逐年现金流整串存，不是只存分流比例
-    assert set(created["scenarios"][0]) == {"name", "years", "cashflows"}
+    # 逐年现金流整串存，不是只存分流比例；期末额外回收默认 0
+    assert set(created["scenarios"][0]) == {
+        "name",
+        "years",
+        "cashflows",
+        "terminal_value",
+    }
+    assert created["scenarios"][0]["terminal_value"] == 0.0
     assert created["discount_range"] == [7.0, 9.0]
     assert created["default_buy_price"] == 3.65
     assert created["sources"]["scenarios"]["url"] == "https://example.com/announcement"
@@ -686,7 +738,7 @@ def test_calculate_reports_missing_fields_instead_of_inventing_numbers(accounts_
     assert empty.status_code == 200, empty.text
     payload = empty.json()
     assert payload["ready"] is False
-    assert payload["missing"] == ["标的", "到期年", "现金流情景"]
+    assert payload["missing"] == ["标的", "现金流情景"]
     assert "还缺" in payload["message"]
     assert "scenarios" not in payload
     assert payload["result_name"] == "按假设算的现值区间"
@@ -697,7 +749,7 @@ def test_calculate_reports_missing_fields_instead_of_inventing_numbers(accounts_
         "/api/reit-valuations/calculate", json={"security_id": security["id"]}
     )
     assert partial.status_code == 200
-    assert partial.json()["missing"] == ["到期年", "现金流情景"]
+    assert partial.json()["missing"] == ["现金流情景"]
 
     no_cashflows = client.post(
         "/api/reit-valuations/calculate",
@@ -744,7 +796,7 @@ def test_calculate_checks_registration_before_missing_fields(accounts_env):
     # 没给标的时仍旧照实报缺项，不受影响
     empty = client.post("/api/reit-valuations/calculate", json={})
     assert empty.status_code == 200
-    assert empty.json()["missing"] == ["标的", "到期年", "现金流情景"]
+    assert empty.json()["missing"] == ["标的", "现金流情景"]
 
 
 def test_calculate_without_buy_price_does_not_invent_one(accounts_env):
@@ -787,7 +839,7 @@ def test_trial_calculation_matches_kernel_and_leaves_history_snapshot(accounts_e
     assert payload["ready"] is True
     assert payload["result_name"] == "按假设算的现值区间"
     assert "不构成投资建议" in payload["disclaimer"]
-    assert payload["algorithm_version"] == "reit-valuation-v1"
+    assert payload["algorithm_version"] == "reit-valuation-v2"
     assert payload["source"] == "assistant"
     scenario = payload["scenarios"][0]
     assert scenario["name"] == "中性"
@@ -806,7 +858,7 @@ def test_trial_calculation_matches_kernel_and_leaves_history_snapshot(accounts_e
     item = runs["items"][0]
     assert item["id"] == payload["run_id"]
     assert item["source"] == "assistant"
-    assert item["algorithm_version"] == "reit-valuation-v1"
+    assert item["algorithm_version"] == "reit-valuation-v2"
     assert item["symbol"] == "508001.SH"
     assert item["inputs"]["maturity_year"] == 2031
     assert item["inputs"]["scenarios"] == [_neutral_scenario()]
@@ -877,6 +929,125 @@ def test_delete_profile_nulls_run_profile_id_and_keeps_history(accounts_env):
     detail = client.get(f"/api/reit-valuations/runs/{run_id}")
     assert detail.status_code == 200
     assert detail.json()["profile_id"] is None
+
+
+def test_maturity_year_is_optional_and_terminal_value_flows_through(accounts_env):
+    """到期年留空可保存可试算；期末额外回收与原现金流一起折现。"""
+    client = _client()
+    _login(client, "member", MEMBER_PASSWORD)
+    security = _register_reit_as_owner()
+
+    body = {
+        "name": "产业园假设",
+        "security_id": security["id"],
+        "scenarios": [
+            {
+                "name": "退出",
+                "years": [2027, 2028],
+                "cashflows": [1.0, 1.0],
+                "terminal_value": 2.0,
+            }
+        ],
+        "discount_rate_low": 10.0,
+        "discount_rate_high": 10.0,
+    }
+    created = client.post("/api/reit-valuations/profiles", json=body)
+    assert created.status_code == 201, created.text
+    profile = created.json()
+    assert profile["maturity_year"] is None
+    assert profile["scenarios"] == [
+        {
+            "name": "退出",
+            "years": [2027, 2028],
+            "cashflows": [1.0, 1.0],
+            "terminal_value": 2.0,
+        }
+    ]
+
+    # 刷新（重新 GET）后到期年仍为空，老列存 0、新可选列为空
+    fetched = client.get(f"/api/reit-valuations/profiles/{profile['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["maturity_year"] is None
+    with accounts_env.factory() as db:
+        database.bind_user_scope(db, 2)
+        row = db.get(ReitValuationProfile, profile["id"])
+        assert row is not None
+        assert row.maturity_year == 0
+        assert row.maturity_year_optional is None
+
+    calc = client.post(
+        "/api/reit-valuations/calculate", json={"profile_id": profile["id"]}
+    )
+    assert calc.status_code == 200, calc.text
+    payload = calc.json()
+    assert payload["ready"] is True
+    assert payload["inputs"]["maturity_year"] is None
+    scenario = payload["scenarios"][0]
+    assert scenario["terminal_value"] == 2.0
+    # 1/1.1 + 3/1.21 = 3.3884 → 3.39
+    assert scenario["present_value_range"] == {"low": 3.39, "high": 3.39}
+
+    # 到期年填了仍然校验：情景最后一年不能晚于到期年
+    too_late = client.post(
+        "/api/reit-valuations/profiles",
+        json={**body, "maturity_year": 2027},
+    )
+    assert too_late.status_code == 422
+    assert "晚于到期年" in too_late.json()["detail"]
+
+    # 负的期末额外回收明确拒绝
+    bad_terminal = client.post(
+        "/api/reit-valuations/profiles",
+        json={
+            **body,
+            "scenarios": [
+                {
+                    "name": "退出",
+                    "years": [2027, 2028],
+                    "cashflows": [1.0, 1.0],
+                    "terminal_value": -1.0,
+                }
+            ],
+        },
+    )
+    assert bad_terminal.status_code == 422
+    assert "最后一年额外回收" in bad_terminal.json()["detail"]
+
+
+def test_stock_and_etf_are_rejected_with_public_reit_message(accounts_env):
+    client = _client()
+    _login(client, "member", MEMBER_PASSWORD)
+    with accounts_env.factory() as db:
+        db.add_all(
+            [
+                Security(
+                    market="A",
+                    code="600887",
+                    symbol="600887.SH",
+                    name="伊利股份",
+                    industry="食品饮料",
+                    sector_template="consumer",
+                ),
+                Security(
+                    market="A",
+                    code="561580",
+                    symbol="561580.SH",
+                    name="某 ETF",
+                    industry="ETF",
+                    sector_template="general",
+                ),
+            ]
+        )
+        db.commit()
+        stock_id = db.scalar(select(Security.id).where(Security.code == "600887"))
+        etf_id = db.scalar(select(Security.id).where(Security.code == "561580"))
+    for label, security_id in (("股票", stock_id), ("ETF", etf_id)):
+        for path in ("/api/reit-valuations/profiles", "/api/reit-valuations/calculate"):
+            response = client.post(path, json=_profile_body(security_id))
+            assert response.status_code == 422, (label, path, response.text)
+            detail = response.json()["detail"]
+            assert "只支持公募 REIT" in detail, (label, path, detail)
+            assert "收费公路" not in detail
 
 
 # ---------------------------------------------------------------- 非法输入
@@ -963,14 +1134,16 @@ def test_invalid_inputs_are_rejected_with_clear_errors(accounts_env):
         json=_profile_body(stock_id),
     )
     assert not_reit.status_code == 422
-    assert "REIT" in not_reit.json()["detail"]
+    assert "只支持公募 REIT" in not_reit.json()["detail"]
+    assert "收费公路" not in not_reit.json()["detail"]
 
     calc_not_reit = client.post(
         "/api/reit-valuations/calculate",
         json=_profile_body(stock_id),
     )
     assert calc_not_reit.status_code == 422
-    assert "REIT" in calc_not_reit.json()["detail"]
+    assert "只支持公募 REIT" in calc_not_reit.json()["detail"]
+    assert "收费公路" not in calc_not_reit.json()["detail"]
 
     # 未登记为 REIT 的代码不能直接算
     unregistered = client.post(

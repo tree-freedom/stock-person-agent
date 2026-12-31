@@ -1,4 +1,4 @@
-"""收费公路 REIT「按假设算账」接口（批 2）：假设方案、试算、历史与手工登记。
+"""公募 REIT「按假设算账」接口（批 2）：假设方案、试算、历史与手工登记。
 
 定位：给用户填假设、按假设计算的估值计算器。所有结果统一叫「按假设算的现值区间」，
 并注明不构成投资建议；不预测涨跌、不写目标价、不给买卖建议。
@@ -6,7 +6,8 @@
 约束：
 - 假设方案（reit_valuation_profiles）与每次计算快照（reit_valuation_runs）继承
   UserOwned，按账号严格隔离；跨账号按 id 访问一律 404；
-- 只做已经手工登记为 REIT 的收费公路标的，普通股票拒绝；
+- 只做已登记的公募 REIT（沪深公募 REIT 通用），普通股票、ETF 拒绝；
+- 到期年可选：留空时只按情景年份校验，不要求「最后一年不晚于到期年」；
 - 取不到数据不猜、不补：没有方案时 /calculate 返回还缺哪几项，不编现金流、
   到期年或买入价；不保存的试算也留一份计算快照，方便半年后回查「当时为什么算出 2.89」；
 - 508001 示例的五档现金流只是「调研假设、非事实、可改」，存进用户自己的方案里，
@@ -50,7 +51,7 @@ router = APIRouter(prefix="/api/reit-valuations", tags=["reit-valuations"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 
-ALGORITHM_VERSION = "reit-valuation-v1"
+ALGORITHM_VERSION = "reit-valuation-v2"
 RESULT_NAME = "按假设算的现值区间"
 DISCLAIMER = "按假设算的现值区间，不构成投资建议"
 SUPPORTED_SOURCE_KINDS = ("manual", "announcement", "quote")
@@ -81,15 +82,15 @@ EXAMPLE_508001: dict[str, Any] = {
     "default_buy_price": 3.65,
     "scenarios": [
         {"name": "基准", "years": [2027, 2028, 2029, 2030, 2031],
-         "cashflows": [1.17, 0.82, 0.82, 0.656, 0.656]},
+         "cashflows": [1.17, 0.82, 0.82, 0.656, 0.656], "terminal_value": 0.0},
         {"name": "乐观", "years": [2027, 2028, 2029, 2030, 2031],
-         "cashflows": [1.117, 0.767, 0.767, 0.614, 0.614]},
+         "cashflows": [1.117, 0.767, 0.767, 0.614, 0.614], "terminal_value": 0.0},
         {"name": "中性", "years": [2027, 2028, 2029, 2030, 2031],
-         "cashflows": [1.08, 0.73, 0.73, 0.58, 0.58]},
+         "cashflows": [1.08, 0.73, 0.73, 0.58, 0.58], "terminal_value": 0.0},
         {"name": "悲观", "years": [2027, 2028, 2029, 2030, 2031],
-         "cashflows": [1.024, 0.674, 0.674, 0.539, 0.539]},
+         "cashflows": [1.024, 0.674, 0.674, 0.539, 0.539], "terminal_value": 0.0},
         {"name": "极端", "years": [2027, 2028, 2029, 2030, 2031],
-         "cashflows": [0.806, 0.456, 0.456, 0.365, 0.365]},
+         "cashflows": [0.806, 0.456, 0.456, 0.365, 0.365], "terminal_value": 0.0},
     ],
     "sources": {
         "maturity_year": {"kind": "manual", "note": "手填示例，不是公告事实"},
@@ -104,6 +105,7 @@ class ScenarioIn(BaseModel):
     name: str = ""
     years: list[int] | None = None
     cashflows: list[float] | None = None
+    terminal_value: float | None = None
 
 
 class ReitProfileIn(BaseModel):
@@ -169,13 +171,13 @@ def _resolve_security(
             raise HTTPException(404, "标的不存在")
         if not registered_reit_security(db, security):
             if is_reit(security.industry):
-                raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
-            raise ReitValuationError("只支持已登记为 REIT 的收费公路标的，请先手工登记")
+                raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+            raise ReitValuationError("只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能")
         return security
     if code is not None and str(code).strip():
         clean_market = (market or "A").strip().upper()
         if clean_market != "A":
-            raise ReitValuationError("目前只支持 A 股收费公路 REIT")
+            raise ReitValuationError("目前只支持沪深公募 REIT")
         _, clean_code, symbol = normalize_reit_code(str(code))
         security = db.scalar(select(Security).where(Security.symbol == symbol))
         if security is None:
@@ -185,11 +187,11 @@ def _resolve_security(
                 )
             )
         if security is None:
-            raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
+            raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
         if not registered_reit_security(db, security):
             if is_reit(security.industry):
-                raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
-            raise ReitValuationError("只支持已登记为 REIT 的收费公路标的，请先手工登记")
+                raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+            raise ReitValuationError("只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能")
         return security
     if allow_missing:
         return None
@@ -213,14 +215,11 @@ def _raw_scenarios(scenarios: Any) -> list[dict[str, Any]] | None:
 def _missing_required(
     *,
     has_security: bool,
-    maturity_year: Any,
     scenarios: list[dict[str, Any]] | None,
 ) -> list[str]:
     missing: list[str] = []
     if not has_security:
         missing.append("标的")
-    if maturity_year is None:
-        missing.append("到期年")
     if not scenarios:
         missing.append("现金流情景")
     else:
@@ -297,7 +296,9 @@ def _validate_buy_price(value: Any) -> float | None:
     return number
 
 
-def _validate_year(maturity_year: Any) -> int:
+def _validate_year(maturity_year: Any) -> int | None:
+    if maturity_year is None:
+        return None
     if isinstance(maturity_year, bool) or not isinstance(maturity_year, int):
         raise ReitValuationError("到期年必须是整数")
     if not (MIN_YEAR <= maturity_year <= MAX_YEAR):
@@ -306,7 +307,7 @@ def _validate_year(maturity_year: Any) -> int:
 
 
 def _build_scenarios(
-    raw_scenarios: list[dict[str, Any]], maturity_year: int
+    raw_scenarios: list[dict[str, Any]], maturity_year: int | None
 ) -> list[CashflowScenario]:
     if not raw_scenarios:
         raise ReitValuationError("还缺：现金流情景")
@@ -321,10 +322,13 @@ def _build_scenarios(
             raise ReitValuationError(f"情景名称不能重名：{clean_name}")
         names.add(clean_name)
         scenario = CashflowScenario(
-            clean_name, item.get("years"), item.get("cashflows")
+            clean_name,
+            item.get("years"),
+            item.get("cashflows"),
+            item.get("terminal_value") if item.get("terminal_value") is not None else 0.0,
         )
         last_year = scenario.years[-1]
-        if last_year > maturity_year:
+        if maturity_year is not None and last_year > maturity_year:
             raise ReitValuationError(
                 f"情景「{clean_name}」的现金流年份 {last_year} 晚于到期年 {maturity_year}"
             )
@@ -338,9 +342,28 @@ def _scenario_dicts(models: list[CashflowScenario]) -> list[dict[str, Any]]:
             "name": scenario.name,
             "years": list(scenario.years),
             "cashflows": [float(value) for value in scenario.cashflows],
+            "terminal_value": float(scenario.terminal_value),
         }
         for scenario in models
     ]
+
+
+def _row_maturity_year(row: ReitValuationProfile) -> int | None:
+    """读方案到期年：新列优先；老库行只有旧列，旧值原样读回。"""
+    optional = getattr(row, "maturity_year_optional", None)
+    if optional is not None:
+        return int(optional)
+    legacy = row.maturity_year
+    if legacy is None or int(legacy) <= 0:
+        return None
+    return int(legacy)
+
+
+def _profile_maturity_values(maturity_year: int | None) -> tuple[int, int | None]:
+    """同时写旧列（必填，留空存 0）与新可选列，不改老库已有数据。"""
+    if maturity_year is None:
+        return 0, None
+    return int(maturity_year), int(maturity_year)
 
 
 def _profile_state_from_row(row: ReitValuationProfile) -> dict[str, Any]:
@@ -355,7 +378,7 @@ def _profile_state_from_row(row: ReitValuationProfile) -> dict[str, Any]:
     return {
         "name": row.name or "",
         "security_id": row.security_id,
-        "maturity_year": row.maturity_year,
+        "maturity_year": _row_maturity_year(row),
         "scenarios": scenarios if isinstance(scenarios, list) else [],
         "discount_rate_low": row.discount_rate_low,
         "discount_rate_high": row.discount_rate_high,
@@ -429,7 +452,6 @@ def _validate_profile_state(
     )
     missing = _missing_required(
         has_security=has_security,
-        maturity_year=state.get("maturity_year"),
         scenarios=state.get("scenarios"),
     )
     if missing:
@@ -475,7 +497,7 @@ def _profile_json(row: ReitValuationProfile, security: Security | None) -> dict[
         "id": int(row.id),
         "name": row.name or "",
         "security": _security_brief(security) if security is not None else None,
-        "maturity_year": row.maturity_year,
+        "maturity_year": _row_maturity_year(row),
         "scenarios": scenarios,
         "discount_rate_low": row.discount_rate_low,
         "discount_rate_high": row.discount_rate_high,
@@ -543,7 +565,7 @@ def get_example() -> dict[str, Any]:
 def _registered_reit_security(
     db: Session, *, market: str, code: str, symbol: str
 ) -> Security | None:
-    """当前库里已登记为收费公路 REIT 的标的（与 _resolve_security 同口径：两张表都是 REIT）。"""
+    """当前库里已登记为公募 REIT 的标的（与 _resolve_security 同口径：两张表都是 REIT）。"""
     security = db.scalar(select(Security).where(Security.symbol == symbol))
     if security is None:
         security = db.scalar(
@@ -556,10 +578,9 @@ def _registered_reit_security(
 
 @router.post("/example/load", status_code=201)
 def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
-    """一键载入 508001 示例：把示例数字存进当前账号的方案里。
+    """一键载入 508001 示例：只把示例数字存进当前账号的方案里，不顺手登记标的。
 
-    508001 还没登记为 REIT 时只有主人能顺带登记；非主人被拒绝并提示先由主人登记，
-    不能通过「载入示例」绕过「手工登记 REIT 仅主人可调用」。
+    508001 由标的池同步进来（或主人手工登记）；没登记时明确拒绝，不绕过登记口径。
     """
     template = example_payload()
     info = template["security"]
@@ -570,23 +591,12 @@ def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
         symbol=info["symbol"],
     )
     if security is None:
-        if not auth.owner_or_background():
-            db.rollback()
-            raise HTTPException(
-                403,
-                f"{info['code']} 还没登记为收费公路 REIT，"
-                "需由主人先在个股页手工登记，登记完成后再载入示例",
-            )
-        try:
-            security = register_reit_security(
-                db,
-                code=info["code"],
-                name=info["name"],
-                market=info["market"],
-            )
-        except ReitValuationError as exc:
-            db.rollback()
-            raise HTTPException(422, str(exc)) from exc
+        db.rollback()
+        raise HTTPException(
+            422,
+            f"{info['code']} 还没登记为公募 REIT，"
+            "请先同步标的池或手工登记，登记完成后再载入示例",
+        )
     try:
         state = {
             "name": (payload.name or template["name"]).strip(),
@@ -606,10 +616,12 @@ def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
             buy_price,
             sources,
         ) = _validate_profile_state(db, state)
+        legacy_year, optional_year = _profile_maturity_values(state["maturity_year"])
         row = ReitValuationProfile(
             security_id=security.id,
             name=state["name"],
-            maturity_year=state["maturity_year"],
+            maturity_year=legacy_year,
+            maturity_year_optional=optional_year,
             scenarios_json=json.dumps(_scenario_dicts(models), ensure_ascii=False),
             discount_rate_low=low,
             discount_rate_high=high,
@@ -670,10 +682,12 @@ def create_profile(payload: ReitProfileIn, db: DbSession) -> dict[str, Any]:
         security, models, low, high, buy_price, sources = _validate_profile_state(
             db, state
         )
+        legacy_year, optional_year = _profile_maturity_values(state["maturity_year"])
         row = ReitValuationProfile(
             security_id=security.id,
             name=state["name"],
-            maturity_year=state["maturity_year"],
+            maturity_year=legacy_year,
+            maturity_year_optional=optional_year,
             scenarios_json=json.dumps(_scenario_dicts(models), ensure_ascii=False),
             discount_rate_low=low,
             discount_rate_high=high,
@@ -709,7 +723,9 @@ def update_profile(
         )
         row.security_id = security.id
         row.name = state["name"]
-        row.maturity_year = state["maturity_year"]
+        legacy_year, optional_year = _profile_maturity_values(state["maturity_year"])
+        row.maturity_year = legacy_year
+        row.maturity_year_optional = optional_year
         row.scenarios_json = json.dumps(_scenario_dicts(models), ensure_ascii=False)
         row.discount_rate_low = low
         row.discount_rate_high = high
@@ -779,13 +795,12 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
             security = db.get(Security, profile.security_id)
             if security is not None and not registered_reit_security(db, security):
                 if is_reit(security.industry):
-                    raise ReitValuationError("这个标的还没登记为 REIT，请先手工登记")
+                    raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
                 raise ReitValuationError(
-                    "只支持已登记为 REIT 的收费公路标的，请先手工登记"
+                    "只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能"
                 )
         missing = _missing_required(
             has_security=security is not None,
-            maturity_year=state.get("maturity_year"),
             scenarios=state.get("scenarios"),
         )
         if missing:
@@ -830,6 +845,7 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
                 "name": scenario.name,
                 "years": list(scenario.years),
                 "cashflows": [float(value) for value in scenario.cashflows],
+                "terminal_value": float(scenario.terminal_value),
                 "present_value_range": {
                     "low": summary.present_value_range.low,
                     "high": summary.present_value_range.high,

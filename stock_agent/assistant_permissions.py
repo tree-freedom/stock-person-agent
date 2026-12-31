@@ -69,7 +69,7 @@ PERMISSIONS: dict[str, dict[str, str]] = {
     "manage_reit_valuation": {
         "label": "管理估值假设",
         "description": (
-            "允许助理按你的要求保存、修改或删除收费公路 REIT 的估值假设方案"
+            "允许助理按你的要求保存、修改或删除公募 REIT 的估值假设方案"
             "（只改假设方案，不改变「按假设算的现值区间、不构成投资建议」的口径）。"
         ),
     },

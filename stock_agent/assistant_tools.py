@@ -582,9 +582,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "list_reit_valuation_profiles",
             "description": (
-                "查当前账号保存的收费公路 REIT 估值假设方案（只读，不需要授权）。"
-                "可按 market + code 或 security_id 过滤。返回方案 id、名称、标的、到期年、"
-                "折现率区间、默认买入价、各档情景的逐年现金流、版本号与更新时间。"
+                "查当前账号保存的公募 REIT 估值假设方案（只读，不需要授权）。"
+                "可按 market + code 或 security_id 过滤。返回方案 id、名称、标的、到期年（可选）、"
+                "折现率区间、默认买入价、各档情景的逐年现金流与最后一年额外回收、版本号与更新时间。"
                 "用户问某只 REIT 存过哪些假设、或要用已保存方案试算 / 修改前，"
                 "先调用它拿 profile_id；"
                 "保存、修改或删除方案才需要「管理估值假设」权限，查询不需要。"
@@ -604,8 +604,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "list_reit_valuation_runs",
             "description": (
-                "查当前账号最近的收费公路 REIT 估值计算历史快照（只读，不需要授权）。"
-                "每次计算的输入假设（到期年、现金流情景、折现率区间、买入价、目标年化）和结果"
+                "查当前账号最近的公募 REIT 估值计算历史快照（只读，不需要授权）。"
+                "每次计算的输入假设（到期年（可选）、现金流情景与最后一年额外回收、折现率区间、买入价、目标年化）和结果"
                 "（按假设算的现值区间、实际年化、门槛价）、来源（page / assistant）、时间、"
                 "关联方案 profile_id 都在记录里。用户问「当时为什么算出 2.89」「上次算的结果」时"
                 "用它，数字只来自记录，不能编。可按 market + code 过滤，limit 默认 3。"
@@ -626,17 +626,21 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "calculate_reit_valuation",
             "description": (
-                "按假设算收费公路 REIT 的「按假设算的现值区间」（试算，不保存方案，但仍会留一份"
+                "按假设算公募 REIT 的「按假设算的现值区间」（试算，不保存方案，但仍会留一份"
                 "来源标为 assistant 的计算历史快照；不需要授权）。与页面同一套计算内核。"
                 "两种用法：① 用当前账号已保存的方案——"
                 "先 list_reit_valuation_profiles 拿 profile_id，"
                 "只传 profile_id（可再覆盖 default_buy_price 等字段）；"
-                "② 用用户口头给的假设——传 market + code（或 security_id）、maturity_year、"
-                "scenarios（每档 {name, years, cashflows}）、discount_rate_low / discount_rate_high"
-                "（或 discount_range）、default_buy_price、target_returns（目标年化）。"
-                "用户没给的字段不能自己编（现金流、到期年、买入价都不行），"
+                "② 用用户口头给的假设——传 market + code（或 security_id）、"
+                "maturity_year（可选，不填只按情景年份算）、"
+                "scenarios（每档 {name, years, cashflows, terminal_value}；"
+                "terminal_value 是最后一年额外回收/残值/退出价，可选，默认 0）、"
+                "discount_rate_low / discount_rate_high（或 discount_range）、"
+                "default_buy_price、target_returns（目标年化）。"
+                "用户没给的字段不能自己编（现金流、买入价、额外的残值都不行），"
                 "缺项时工具返回 ready=false 与 missing，照实告诉用户还缺哪几项并请用户补，不出数。"
-                "只支持有到期日、到期清零的收费公路 REIT；股票、ETF 等非 REIT 标的没有这个功能；"
+                "所有沪深公募 REIT 通用：到期年可选、可填期末残值；"
+                "股票、ETF 等非 REIT 标的没有这个功能；"
                 "未登记的 REIT 要让用户去个股页手工登记，助手不能替用户登记。"
                 "回复时结果统一叫「按假设算的现值区间」并带上「按你填的假设算出来的数，不构成投资建议」，"
                 "不能说成估值结论、目标价或买卖建议。"
@@ -658,20 +662,35 @@ TOOL_SPECS: list[dict[str, Any]] = [
                                 "name": {"type": "string"},
                                 "years": {"type": "array", "items": {"type": "integer"}},
                                 "cashflows": {"type": "array", "items": {"type": "number"}},
+                                "terminal_value": {
+                                    "type": "number",
+                                    "description": "最后一年额外回收（残值/退出价），默认 0",
+                                },
                             },
                             "required": ["name", "years", "cashflows"],
                         },
                     },
-                    "discount_rate_low": {"type": "number"},
-                    "discount_rate_high": {"type": "number"},
+                    "discount_rate_low": {
+                        "type": "number",
+                        "description": "百分数，如 7 表示 7%",
+                    },
+                    "discount_rate_high": {
+                        "type": "number",
+                        "description": "百分数，如 9 表示 9%",
+                    },
                     "discount_range": {
                         "type": "array",
                         "items": {"type": "number"},
                         "minItems": 2,
                         "maxItems": 2,
+                        "description": "两个百分数 [低, 高]，如 [7, 9]",
                     },
                     "default_buy_price": {"type": "number"},
-                    "target_returns": {"type": "array", "items": {"type": "number"}},
+                    "target_returns": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "description": "目标年化（百分数，如 8 表示 8%）",
+                    },
                 },
             },
         },
@@ -681,15 +700,16 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "save_reit_valuation_profile",
             "description": (
-                "按用户明确要求保存（新建）或修改收费公路 REIT 的估值假设方案。"
+                "按用户明确要求保存（新建）或修改公募 REIT 的估值假设方案。"
                 "需要用户已允许「管理估值假设」权限 manage_reit_valuation；没有权限时返回 "
                 "permission_required = manage_reit_valuation，先调用 request_permission，用户点"
                 "「允许，长期有效」后再重试。传 profile_id 表示修改已有方案（版本号加一，"
                 "profile_id 先用 list_reit_valuation_profiles 拿）；不传表示新建。"
-                "字段与页面一致：security_id 或 market + code、name、maturity_year、scenarios"
-                "（每档 {name, years, cashflows}）、discount_rate_low / discount_rate_high"
+                "字段与页面一致：security_id 或 market + code、name、maturity_year（可选）、"
+                "scenarios（每档 {name, years, cashflows, terminal_value}；terminal_value 是"
+                "最后一年额外回收/残值/退出价，可选）、discount_rate_low / discount_rate_high"
                 "（或 discount_range）、default_buy_price、sources。缺项或非法会报错，不要编数；"
-                "只支持已登记收费公路 REIT，未登记请用户去个股页手工登记，助手不能替用户登记。"
+                "只支持已登记公募 REIT，未登记请用户去个股页手工登记，助手不能替用户登记。"
                 "保存成功后如要给现值区间，必须再调用 calculate_reit_valuation 算，不能编结果。"
             ),
             "parameters": {
@@ -709,17 +729,28 @@ TOOL_SPECS: list[dict[str, Any]] = [
                                 "name": {"type": "string"},
                                 "years": {"type": "array", "items": {"type": "integer"}},
                                 "cashflows": {"type": "array", "items": {"type": "number"}},
+                                "terminal_value": {
+                                    "type": "number",
+                                    "description": "最后一年额外回收（残值/退出价），默认 0",
+                                },
                             },
                             "required": ["name", "years", "cashflows"],
                         },
                     },
-                    "discount_rate_low": {"type": "number"},
-                    "discount_rate_high": {"type": "number"},
+                    "discount_rate_low": {
+                        "type": "number",
+                        "description": "百分数，如 7 表示 7%",
+                    },
+                    "discount_rate_high": {
+                        "type": "number",
+                        "description": "百分数，如 9 表示 9%",
+                    },
                     "discount_range": {
                         "type": "array",
                         "items": {"type": "number"},
                         "minItems": 2,
                         "maxItems": 2,
+                        "description": "两个百分数 [低, 高]，如 [7, 9]",
                     },
                     "default_buy_price": {"type": "number"},
                     "sources": {"type": "object"},
@@ -732,7 +763,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "function": {
             "name": "delete_reit_valuation_profile",
             "description": (
-                "按用户明确要求删除一个已保存的收费公路 REIT 估值假设方案。"
+                "按用户明确要求删除一个已保存的公募 REIT 估值假设方案。"
                 "需要「管理估值假设」权限 manage_reit_valuation；没有权限返回 permission_required，"
                 "先调用 request_permission。profile_id 先用 list_reit_valuation_profiles 核对；"
                 "一次只删一个，不确定是哪条先问用户。删除后历史计算快照保留，但不再关联该方案；"
@@ -1724,10 +1755,10 @@ def _propose_memory_correction(db: Session, args: dict[str, Any]) -> dict[str, A
 
 
 REIT_VALUATION_UNSUPPORTED = (
-    "只支持有到期日、到期清零的收费公路 REIT；股票、ETF 等非 REIT 标的没有这个功能。"
+    "只支持公募 REIT；股票、ETF 等非 REIT 标的没有这个功能。"
 )
 REIT_VALUATION_REGISTER_HINT = (
-    "请用户到该标的的个股页手工登记为收费公路 REIT，助手不能替用户登记。"
+    "请用户到该标的的个股页手工登记为公募 REIT，助手不能替用户登记。"
 )
 _VALUATION_KEYS = (
     "name",
@@ -1787,7 +1818,7 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
     elif code:
         if market and market != "A":
             return {
-                "error": "目前只支持 A 股收费公路 REIT",
+                "error": "目前只支持沪深公募 REIT",
                 "supported": False,
                 "hint": REIT_VALUATION_UNSUPPORTED,
                 "result_name": reit_valuation_api.RESULT_NAME,
@@ -1804,7 +1835,7 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
             return None
         return {
             "error": (
-                f"{security.name}（{security.code}）不是收费公路 REIT，"
+                f"{security.name}（{security.code}）不是公募 REIT，"
                 f"{REIT_VALUATION_UNSUPPORTED}"
             ),
             "supported": False,
@@ -1823,7 +1854,7 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
             return None
         return {
             "error": (
-                f"{entry.name}（{code}）不是收费公路 REIT，"
+                f"{entry.name}（{code}）不是公募 REIT，"
                 f"{REIT_VALUATION_UNSUPPORTED}"
             ),
             "supported": False,
@@ -1833,8 +1864,8 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
         }
     return {
         "error": (
-            f"{code} 不是已登记的收费公路 REIT；{REIT_VALUATION_UNSUPPORTED}"
-            "如果它确实是收费公路 REIT，请用户到个股页手工登记。"
+            f"{code} 不是已登记的公募 REIT；{REIT_VALUATION_UNSUPPORTED}"
+            "如果它确实是公募 REIT，请用户到个股页手工登记。"
         ),
         "supported": False,
         "hint": REIT_VALUATION_UNSUPPORTED,
@@ -1974,8 +2005,8 @@ def _calculate_reit_valuation(db: Session, args: dict[str, Any]) -> dict[str, An
         )
     else:
         result["message"] = (
-            "还缺必填项：照实列出 missing 里的项目并请用户补，不要自己编现金流、到期年或买入价；"
-            "缺项不出数。"
+            "还缺必填项：照实列出 missing 里的项目并请用户补，不要自己编现金流、买入价或残值；"
+            "到期年可选、不填不报缺项；缺项不出数。"
         )
     return result
 

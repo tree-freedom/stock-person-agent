@@ -1719,7 +1719,7 @@ class UserSetting(UserOwned, Base):
 
 
 class ReitValuationProfile(UserOwned, Base):
-    """收费公路 REIT「按假设算账」的假设方案：每个账号自己的输入。
+    """公募 REIT「按假设算账」的假设方案：每个账号自己的输入。
 
     口径：
     - 逐年年份 + 逐年现金流必须整串存，不存「分流比例」——调研里的 0.82 / 0.767 /
@@ -1734,7 +1734,11 @@ class ReitValuationProfile(UserOwned, Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     security_id: Mapped[int] = mapped_column(ForeignKey("securities.id"), index=True)
     name: Mapped[str] = mapped_column(String(128), default="")
+    # 旧列保持必填（留空时写 0）；真正的可选到期年存在 maturity_year_optional
     maturity_year: Mapped[int] = mapped_column(Integer)
+    maturity_year_optional: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None
+    )
     scenarios_json: Mapped[str] = mapped_column(Text, default="[]")
     discount_rate_low: Mapped[float] = mapped_column(Float, default=7.0)
     discount_rate_high: Mapped[float] = mapped_column(Float, default=9.0)
@@ -1750,7 +1754,7 @@ class ReitValuationProfile(UserOwned, Base):
 
 
 class ReitValuationRun(UserOwned, Base):
-    """收费公路 REIT「按假设算账」的每次计算快照。
+    """公募 REIT「按假设算账」的每次计算快照。
 
     半年后要能回答「当时为什么算出 2.89」：输入假设、算出的结果、算法版本、
     来自助手还是页面、时间都整份留在这里，不随假设方案后续修改而变。
@@ -1923,6 +1927,20 @@ def ensure_schema(bind: Engine | None = None) -> None:
                         "NOT NULL DEFAULT ''"
                     )
                 )
+    # 公募 REIT 估值方案：到期年改为可选，老库旧列 maturity_year 保持必填，
+    # 另补一列可空的 maturity_year_optional 存真正的可选值；旧表已有数据不动。
+    profile_columns = {
+        column["name"]
+        for column in inspect(target).get_columns("reit_valuation_profiles")
+    }
+    if "maturity_year_optional" not in profile_columns:
+        with target.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE reit_valuation_profiles "
+                    "ADD COLUMN maturity_year_optional INTEGER"
+                )
+            )
 
 
 def init_db() -> None:
