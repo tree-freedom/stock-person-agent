@@ -2049,7 +2049,7 @@ export interface ActivityOverview {
   truncated: boolean
 }
 
-/** 收费公路 REIT「按假设算账」：每条来源记类型与备注（公告要标题和链接、行情要行情时间）。 */
+/** 公募 REIT「按假设算账」：每条来源记类型与备注（公告要标题和链接、行情要行情时间）。 */
 export interface ReitSource {
   kind?: 'manual' | 'announcement' | 'quote'
   note?: string
@@ -2059,11 +2059,12 @@ export interface ReitSource {
   [key: string]: unknown
 }
 
-/** 一档情景：名字 + 逐年一串年份与现金流（元/份），不套公式。 */
+/** 一档情景：名字 + 逐年一串年份与现金流（元/份）+ 可选最后一年额外回收，不套公式。 */
 export interface ReitValuationScenarioInput {
   name: string
   years: number[]
   cashflows: number[]
+  terminal_value?: number | null
 }
 
 /** 试算 / 保存方案的请求体（只带要用的字段）。 */
@@ -2107,6 +2108,7 @@ export interface ReitScenarioResult {
   name: string
   years: number[]
   cashflows: number[]
+  terminal_value?: number
   present_value_range: { low: number; high: number }
   irr_percent: number | null
   target_prices: ReitTargetPrice[]

@@ -1,8 +1,8 @@
-"""收费公路 REIT 按假设算账内核（reit_valuation）的回归测试。
+"""公募 REIT 按假设算账内核（reit_valuation）的回归测试。
 
-口径（与模块文档一致）：买入后持有到期、中途不卖、每年年末折现、到期清零无残值、
-不算手续费和税。利率参数用百分数（7.0 表示 7%，0.51 表示 0.51%）；
-金额中间不取整，最后保留两位、四舍五入。
+口径（与模块文档一致）：买入后持有、中途不卖、每年年末折现，最后一年可额外填入
+残值/退出价（默认 0），不算手续费和税。利率参数用百分数（7.0 表示 7%，
+0.51 表示 0.51%）；金额中间不取整，最后保留两位、四舍五入。
 """
 
 from __future__ import annotations
@@ -58,6 +58,55 @@ def test_scenario_keeps_explicit_yearly_series() -> None:
     scenario = CashflowScenario("中性", list(YEARS), list(SCENARIO_CASHFLOWS["中性"]))
     assert scenario.years == YEARS
     assert scenario.cashflows == SCENARIO_CASHFLOWS["中性"]
+    assert scenario.terminal_value == 0.0
+
+
+def test_terminal_value_is_added_to_last_year_and_discounted() -> None:
+    # 1 元、1 元年末各一笔 + 最后一年额外回收 2 元，按 10% 折现：
+    # 1/1.1 + 3/1.21 = 0.9090909 + 2.4793388 = 3.3884 → 3.39
+    assert present_value(
+        (2027, 2028), (1.0, 1.0), 10.0, terminal_value=2.0
+    ) == 3.39
+    # 等价于把 2 元加到最后一年的现金流上
+    assert present_value((2027, 2028), (1.0, 3.0), 10.0) == 3.39
+    assert present_value((2027, 2028), (1.0, 1.0), 10.0) == 1.74
+
+
+def test_summarize_scenario_with_terminal_value_matches_merged_cashflow() -> None:
+    with_terminal = CashflowScenario("退出", (2027, 2028), (1.0, 1.0), 2.0)
+    merged = CashflowScenario("退出", (2027, 2028), (1.0, 3.0))
+    for target_returns in ((10.0,), (8.0, 10.0)):
+        a = summarize_scenario(
+            with_terminal,
+            buy_price=2.0,
+            target_returns=target_returns,
+            discount_range=(7.0, 9.0),
+        )
+        b = summarize_scenario(
+            merged,
+            buy_price=2.0,
+            target_returns=target_returns,
+            discount_range=(7.0, 9.0),
+        )
+        assert a.present_value_range == b.present_value_range
+        assert a.irr_percent == b.irr_percent
+        assert a.target_prices == b.target_prices
+        assert a.present_value_range.low == price_range(
+            (2027, 2028), (1.0, 3.0), 7.0, 9.0
+        ).low
+        assert a.target_prices[0].max_price == max_price_for_target_return(
+            (2027, 2028), (1.0, 3.0), target_returns[0]
+        )
+        assert a.irr_percent == solve_irr((2027, 2028), (1.0, 3.0), 2.0)
+
+
+def test_negative_or_non_finite_terminal_value_is_rejected() -> None:
+    with pytest.raises(ReitValuationError, match="最后一年额外回收"):
+        present_value(YEARS, SCENARIO_CASHFLOWS["中性"], 8.0, terminal_value=-0.1)
+    with pytest.raises(ReitValuationError, match="最后一年额外回收"):
+        CashflowScenario("中性", YEARS, SCENARIO_CASHFLOWS["中性"], math.nan)
+    with pytest.raises(ReitValuationError, match="最后一年额外回收"):
+        CashflowScenario("中性", YEARS, SCENARIO_CASHFLOWS["中性"], math.inf)
 
 
 @pytest.mark.parametrize(

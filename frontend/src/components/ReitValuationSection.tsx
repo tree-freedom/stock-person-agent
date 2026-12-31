@@ -12,7 +12,7 @@ import type {
   Security,
 } from '../types'
 
-/** 收费公路 REIT 的个股页才显示「估值测算」；普通股票、ETF 不显示。 */
+/** 公募 REIT 的个股页才显示「估值测算」；普通股票、ETF 不显示。 */
 export function isReitIndustry(industry: string | null | undefined): boolean {
   return (industry ?? '').trim().toUpperCase() === 'REIT'
 }
@@ -46,6 +46,7 @@ interface ScenarioDraft {
   key: string
   name: string
   rows: RowDraft[]
+  terminalValue: string
 }
 
 const SOURCE_FIELDS: Array<{ key: SourceKey; label: string }> = [
@@ -86,7 +87,7 @@ function blankSources(): SourceDrafts {
 }
 
 function blankScenario(name = '基准'): ScenarioDraft {
-  return { key: nextDraftKey(), name, rows: [{ year: '', cashflow: '' }] }
+  return { key: nextDraftKey(), name, rows: [{ year: '', cashflow: '' }], terminalValue: '' }
 }
 
 /** 行情时间给人看的写法：14 位数字 → YYYY-MM-DD HH:mm，8 位 → YYYY-MM-DD。 */
@@ -163,10 +164,12 @@ function scenariosFromProfile(items: ReitValuationScenarioInput[]): ScenarioDraf
         cashflow: cashflows[index] != null ? String(cashflows[index]) : '',
       })
     }
+    const terminal = item.terminal_value
     return {
       key: nextDraftKey(),
       name: item.name ?? '',
       rows: rows.length ? rows : [{ year: '', cashflow: '' }],
+      terminalValue: terminal != null && terminal !== 0 ? String(terminal) : '',
     }
   })
 }
@@ -219,7 +222,6 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
 
   const missingLocal = useMemo(() => {
     const list: string[] = []
-    if (!maturityYearText.trim()) list.push('到期年')
     if (!scenarios.length) {
       list.push('现金流情景')
     } else {
@@ -235,7 +237,7 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
       if (!hasCashflows) list.push('现金流')
     }
     return list
-  }, [maturityYearText, scenarios])
+  }, [scenarios])
 
   const validTargets = (): number[] => {
     const values: number[] = []
@@ -294,6 +296,14 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
       const label = draft.name.trim() || '第 ' + (index + 1) + ' 档情景'
       const years: number[] = []
       const cashflows: number[] = []
+      let terminalValue: number | null = null
+      const terminalText = draft.terminalValue.trim()
+      if (terminalText) {
+        const value = Number(terminalText)
+        if (!Number.isFinite(value)) errors.push('情景「' + label + '」最后一年额外回收要填数字')
+        else if (value < 0) errors.push('情景「' + label + '」最后一年额外回收不能小于 0')
+        else terminalValue = value
+      }
       draft.rows.forEach((row, rowIndex) => {
         const yearCell = row.year.trim()
         const cashCell = row.cashflow.trim()
@@ -310,7 +320,12 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
         cashflows.push(cashValue)
       })
       if (years.length || cashflows.length) {
-        scenarioPayload.push({ name: draft.name.trim(), years, cashflows })
+        scenarioPayload.push({
+          name: draft.name.trim(),
+          years,
+          cashflows,
+          terminal_value: terminalValue ?? 0,
+        })
       }
     })
 
@@ -387,6 +402,7 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
       name: item.name,
       years: item.years ?? [],
       cashflows: item.cashflows ?? [],
+      terminal_value: item.terminal_value ?? 0,
     })),
     discount_rate_low: profile.discount_rate_low,
     discount_rate_high: profile.discount_rate_high,
@@ -488,6 +504,13 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
     }))
   }
 
+  const updateScenarioTerminal = (key: string, value: string) => {
+    edited()
+    setScenarios((items) => items.map((item) => (
+      item.key === key ? { ...item, terminalValue: value } : item
+    )))
+  }
+
   const addRow = (key: string) => {
     edited()
     setScenarios((items) => items.map((item) => (
@@ -557,7 +580,7 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
 
   return (
     <section className="reit-valuation" aria-label="估值测算">
-      <Card title="估值测算" className="reit-card" extra={<span className="card-extra-meta">收费公路 REIT · 按假设算账</span>}>
+      <Card title="估值测算" className="reit-card" extra={<span className="card-extra-meta">公募 REIT · 按假设算账</span>}>
         <p className="reit-disclaimer">按你填的假设算出来的数，不构成投资建议</p>
         {reitType ? (
           <p className="reit-type-hint">REIT 类型：{reitType}（仅文字提示，不参与计算）</p>
@@ -598,12 +621,12 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
 
             <div className="reit-field-grid">
               <label className="reit-field">
-                <span>到期年</span>
+                <span>到期年（可选）</span>
                 <Input
                   value={maturityYearText}
                   onChange={(event) => { edited(); setMaturityYearText(event.target.value) }}
                   inputMode="numeric"
-                  placeholder="如 2031"
+                  placeholder="留空按情景年份算，如 2031"
                   aria-label="到期年"
                 />
               </label>
@@ -680,7 +703,7 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
             <div className="reit-block">
               <div className="reit-block-head">
                 <strong>逐年现金流（元/份）</strong>
-                <span className="reit-block-meta">到期清零、不算残值；续期请自己加一档情景</span>
+                <span className="reit-block-meta">每档可填最后一年额外回收（残值／退出价）；续期请自己加一档情景</span>
                 <Button type="text" size="small" icon={<PlusOutlined />} onClick={addScenario}>加一档情景</Button>
               </div>
               {scenarios.map((scenario, scenarioIndex) => {
@@ -737,6 +760,16 @@ export default function ReitValuationSection({ security, reitType = '', latestPr
                       ))}
                     </div>
                     <Button type="text" size="small" icon={<PlusOutlined />} className="reit-add-row" onClick={() => addRow(scenario.key)}>加一年</Button>
+                    <label className="reit-field reit-terminal-field">
+                      <span>最后一年额外回收（可选）</span>
+                      <Input
+                        value={scenario.terminalValue}
+                        onChange={(event) => updateScenarioTerminal(scenario.key, event.target.value)}
+                        inputMode="decimal"
+                        placeholder="期末残值或退出价，留空算 0"
+                        aria-label={scenarioLabel + ' 最后一年额外回收'}
+                      />
+                    </label>
                   </div>
                 )
               })}

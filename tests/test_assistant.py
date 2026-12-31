@@ -543,7 +543,9 @@ def test_system_prompt_has_guardrails() -> None:
     assert "管理估值假设" in prompt
     assert "按假设算的现值区间" in prompt
     assert "按你填的假设算出来的数，不构成投资建议" in prompt
-    assert "收费公路 REIT" in prompt
+    assert "公募 REIT" in prompt
+    assert "到期年可选" in prompt
+    assert "收费公路" not in prompt
     assert "read_document" in prompt
     assert "parsed=false" in prompt
     assert "允许，长期有效" in prompt
