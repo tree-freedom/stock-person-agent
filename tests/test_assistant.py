@@ -1271,6 +1271,7 @@ def test_assistant_tool_loop_fetches_realtime_data(desk: Desk, monkeypatch) -> N
         "read_document",
         "propose_price_trigger",
         "request_permission",
+        "propose_security_registration",
         "add_watchlist",
         "remove_watchlist",
         "update_watchlist_note",

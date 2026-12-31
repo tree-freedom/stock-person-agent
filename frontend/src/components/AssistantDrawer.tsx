@@ -10,6 +10,7 @@ import type {
   AssistantSource,
   MemoryCorrectionProposal,
   PermissionRequest,
+  SecurityRegistrationProposal,
   TriggerProposal,
 } from '../types'
 import AssistantHistoryPanel from './AssistantHistoryPanel'
@@ -216,6 +217,87 @@ function TriggerProposalCard({ proposal }: { proposal: TriggerProposal }) {
               onClick={() => setIgnored(true)}
             >
               忽略
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 助理的补登记确认卡：只写了一条待批准记录，点「确认补登记」才写标的表。 */
+function SecurityRegistrationCard({
+  proposal,
+}: {
+  proposal: SecurityRegistrationProposal
+}) {
+  const { message } = App.useApp()
+  const [saving, setSaving] = useState(false)
+  const [done, setDone] = useState<{ securityId: number | null } | null>(null)
+  const [ignored, setIgnored] = useState(false)
+  const confirm = async () => {
+    setSaving(true)
+    try {
+      const result = await api.securityRegistrationApprove(proposal.request_id)
+      setDone({ securityId: result.security?.id ?? result.record.security_id })
+      message.success('已补登记为公募 REIT')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '补登记失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const decline = async () => {
+    setSaving(true)
+    try {
+      await api.securityRegistrationReject(proposal.request_id)
+      setIgnored(true)
+      message.info('已记录为暂不登记')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '操作失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+  if (ignored) return null
+  const industry = proposal.proposed_industry || 'REIT'
+  return (
+    <div className="assistant-proposal assistant-registration-proposal">
+      <div className="assistant-proposal-head">
+        <span className="assistant-proposal-title">
+          补登记确认 · {proposal.name}
+        </span>
+        <span className="assistant-proposal-side">{proposal.symbol}</span>
+      </div>
+      <div className="assistant-proposal-rule">
+        代码 {proposal.code} · 市场 {proposal.market || 'A'} · 推测板块 {industry}
+      </div>
+      <div className="assistant-proposal-rule">
+        原因：{proposal.reason || '用户要求补登记为公募 REIT'}
+      </div>
+      <div className="assistant-proposal-actions">
+        {done ? (
+          <span className="assistant-proposal-done">
+            已补登记为 REIT{done.securityId ? ` #${done.securityId}` : ''}
+            ，可在设置 → 标的补登记记录里查看或撤销
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="assistant-proposal-confirm"
+              disabled={saving}
+              onClick={() => void confirm()}
+            >
+              {saving ? '处理中…' : '确认补登记'}
+            </button>
+            <button
+              type="button"
+              className="assistant-proposal-ignore"
+              disabled={saving}
+              onClick={() => void decline()}
+            >
+              暂不登记
             </button>
           </>
         )}
@@ -1095,6 +1177,11 @@ export default function AssistantDrawer() {
                           {item.proposals!.map((proposal, proposalIndex) =>
                             proposal.action === 'create_trigger' ? (
                               <TriggerProposalCard
+                                key={`${item.id}-${proposalIndex}`}
+                                proposal={proposal}
+                              />
+                            ) : proposal.action === 'register_security' ? (
+                              <SecurityRegistrationCard
                                 key={`${item.id}-${proposalIndex}`}
                                 proposal={proposal}
                               />

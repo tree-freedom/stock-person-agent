@@ -1185,7 +1185,7 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
     )
     assert unregistered.get("needs_registration") is True
     assert "还没登记" in unregistered["error"]
-    assert "个股页" in unregistered["hint"]
+    assert "补登记确认卡" in unregistered["hint"]
 
     # 深市 181 段同样按库里的 REIT 标记识别，不靠 508 / 180 前缀猜
     shenzhen = assistant_tools.call(
@@ -1204,11 +1204,15 @@ def test_reit_valuation_rejects_non_reit_and_unregistered(session) -> None:
     assert not_in_pool.get("supported") is False
     assert not_in_pool.get("needs_registration") is None
 
-    # 助理工具里没有「登记 REIT」的工具：手工登记只在页面做
-    assert all(
-        "register" not in spec["function"]["name"] for spec in assistant_tools.TOOL_SPECS
+    # 助理只有补登记提议工具，没有任何直接登记 / 批准工具
+    names = {spec["function"]["name"] for spec in assistant_tools.TOOL_SPECS}
+    assert "propose_security_registration" in names
+    assert "propose_security_registration" in assistant_tools._HANDLERS
+    assert not any(
+        word in name.lower()
+        for name in names | set(assistant_tools._HANDLERS)
+        for word in ("approve", "register_reit", "register_security", "revoke_registration")
     )
-    assert all("register" not in name for name in assistant_tools._HANDLERS)
 
 
 def test_reit_valuation_tools_are_account_scoped() -> None:

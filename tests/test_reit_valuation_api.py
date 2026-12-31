@@ -152,8 +152,15 @@ def _login(client: TestClient, username: str, password: str) -> None:
 def _register_reit(
     client: TestClient, code: str = "508001", name: str = "浙商沪杭甬REIT"
 ) -> dict:
+    """统一走「提议 → 主人批准」：先建待批准记录，再批准写两张标的表。"""
+    proposed = client.post(
+        "/api/securities/registration-requests",
+        json={"code": code, "name": name, "reason": "测试补登记"},
+    )
+    assert proposed.status_code == 201, proposed.text
+    request_id = proposed.json()["id"]
     response = client.post(
-        "/api/reit-valuations/securities", json={"code": code, "name": name}
+        f"/api/securities/registration-requests/{request_id}/approve"
     )
     assert response.status_code == 200, response.text
     return response.json()["security"]
@@ -278,10 +285,13 @@ def test_manual_register_reit_builds_symbol_and_marks_industry(accounts_env):
         "industry": "REIT",
     }
 
-    # 带前缀 / 后缀也能认，结果幂等
-    again = _register_reit(client, code="sh508001", name="浙商沪杭甬REIT")
-    assert again["id"] == security["id"]
-    assert again["symbol"] == "508001.SH"
+    # 带前缀 / 后缀也能认：再提议同一代码（已登记）被拒绝，不会重复写
+    again = client.post(
+        "/api/securities/registration-requests",
+        json={"code": "sh508001", "name": "浙商沪杭甬REIT"},
+    )
+    assert again.status_code == 422, again.text
+    assert "不能" in again.json()["detail"]
 
     with accounts_env.factory() as db:
         sec = db.get(Security, security["id"])
@@ -292,13 +302,15 @@ def test_manual_register_reit_builds_symbol_and_marks_industry(accounts_env):
     # 非法代码 / 空名称明确报错
     assert (
         client.post(
-            "/api/reit-valuations/securities", json={"code": "12345", "name": "短代码"}
+            "/api/securities/registration-requests",
+            json={"code": "12345", "name": "短代码"},
         ).status_code
         == 422
     )
     assert (
         client.post(
-            "/api/reit-valuations/securities", json={"code": "508001", "name": "  "}
+            "/api/securities/registration-requests",
+            json={"code": "508001", "name": "  "},
         ).status_code
         == 422
     )
@@ -317,7 +329,7 @@ def test_manual_register_reit_builds_symbol_and_marks_industry(accounts_env):
         )
         db.commit()
     conflict = client.post(
-        "/api/reit-valuations/securities",
+        "/api/securities/registration-requests",
         json={"code": "600000", "name": "想改成 REIT"},
     )
     assert conflict.status_code == 422
@@ -537,18 +549,29 @@ def test_open_security_cannot_register_reit_for_non_owner(accounts_env):
     assert by_code.status_code == 422
     assert "REIT" in by_code.json()["detail"]
 
-    # 主人走手工登记接口仍正常
+    # 508001 已在标的池里（行业未知）：提议补登记同样被拒绝，不能绕过池子重复登记
     owner = _client()
     _login(owner, "owner", OWNER_PASSWORD)
-    registered = _register_reit(owner, code="508001", name="浙商沪杭甬REIT")
+    blocked = owner.post(
+        "/api/securities/registration-requests",
+        json={"code": "508001", "name": "浙商沪杭甬REIT"},
+    )
+    assert blocked.status_code == 422, blocked.text
+    assert "已在标的池里或已登记" in blocked.json()["detail"]
+
+    # 主人对不在池子里的代码走「提议 → 批准」仍正常写入两张表
+    registered = _register_reit(owner, code="508999", name="测试公募REIT")
     assert registered["industry"] == "REIT"
     with accounts_env.factory() as db:
-        security = db.scalar(select(Security).where(Security.code == "508001"))
+        security = db.scalar(select(Security).where(Security.code == "508999"))
         universe_row = db.scalar(
-            select(SecurityUniverse).where(SecurityUniverse.code == "508001")
+            select(SecurityUniverse).where(SecurityUniverse.code == "508999")
         )
         assert security is not None and security.industry == "REIT"
         assert universe_row is not None and universe_row.industry == "REIT"
+        # 508001 仍是原来的非 REIT 行
+        only = db.scalar(select(Security).where(Security.code == "508001"))
+        assert only is not None and only.industry != "REIT"
 
 
 def test_watchlist_ignores_reit_industry_from_polluted_universe(accounts_env):
@@ -779,7 +802,7 @@ def test_calculate_checks_registration_before_missing_fields(accounts_env):
     )
     assert unregistered.status_code == 422, unregistered.text
     detail = unregistered.json()["detail"]
-    assert "还没登记" in detail and "手工登记" in detail
+    assert "还没登记" in detail and "补登记" in detail
     assert "还缺" not in detail
 
     full = client.post(

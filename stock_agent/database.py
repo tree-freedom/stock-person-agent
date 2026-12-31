@@ -101,6 +101,45 @@ class SecurityUniverse(Base):
     )
 
 
+class SecurityRegistrationRequest(Base):
+    """标的补登记待批准记录：助手可以提议，只有主人在页面确认后才写标的表。
+
+    没有迁移框架：新表由 create_all 自动建，不改旧表。表不按账号隔离（全局），
+    但提出人、批准 / 拒绝人、撤销人分别记账号名；提案与批准 / 拒绝 / 撤销接口只给主人。
+    """
+
+    __tablename__ = "security_registration_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    market: Mapped[str] = mapped_column(String(8), default="A", index=True)
+    code: Mapped[str] = mapped_column(String(16), index=True)
+    symbol: Mapped[str] = mapped_column(String(24), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    # 推测类型 / 板块：目前只支持 REIT
+    proposed_industry: Mapped[str] = mapped_column(String(32), default="REIT")
+    # 提出人：账号用户名与账号 id
+    requester: Mapped[str] = mapped_column(String(64), default="")
+    requester_user_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    # 会话消息：哪段对话、哪条用户消息触发的提议
+    conversation_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    message_id: Mapped[int | None] = mapped_column(Integer, index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    # pending / approved / rejected / expired / revoked
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    # 批准或拒绝人、决定时间
+    decided_by: Mapped[str] = mapped_column(String(64), default="")
+    decided_by_user_id: Mapped[int | None] = mapped_column(Integer)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 撤销人与撤销时间（批准记录被撤销时另记，不覆盖批准人）
+    revoked_by: Mapped[str] = mapped_column(String(64), default="")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    security_id: Mapped[int | None] = mapped_column(Integer, index=True)
+
+
 class Watchlist(UserOwned, Base):
     __tablename__ = "watchlist"
     __table_args__ = (

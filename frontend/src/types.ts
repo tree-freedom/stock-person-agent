@@ -1708,7 +1708,78 @@ export interface MemoryCorrectionProposal {
   content: string
 }
 
-export type AssistantProposal = TriggerProposal | MemoryCorrectionProposal
+/** AI 投资助理：一张补登记确认卡（只生成了待批准记录，点确认才写标的表）。 */
+export interface SecurityRegistrationProposal {
+  action: 'register_security'
+  request_id: number
+  code: string
+  symbol: string
+  name: string
+  market: string
+  proposed_industry: string
+  reason: string
+  expires_at?: string | null
+}
+
+export type AssistantProposal =
+  | TriggerProposal
+  | MemoryCorrectionProposal
+  | SecurityRegistrationProposal
+
+export type SecurityRegistrationStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'expired'
+  | 'revoked'
+
+/** 标的补登记记录（设置 → 标的补登记记录，只主人可见）。 */
+export interface SecurityRegistrationRecord {
+  id: number
+  market: string
+  code: string
+  symbol: string
+  name: string
+  proposed_industry: string
+  requester: string
+  requester_user_id: number | null
+  conversation_id: number | null
+  message_id: number | null
+  reason: string
+  status: SecurityRegistrationStatus
+  created_at: string | null
+  expires_at: string | null
+  decided_by: string
+  decided_at: string | null
+  revoked_by: string
+  revoked_at: string | null
+  security_id: number | null
+  can_revoke: boolean
+}
+
+export interface SecurityRegistrationApproveResult {
+  ok: boolean
+  record: SecurityRegistrationRecord
+  security: {
+    id: number
+    market: string
+    code: string
+    symbol: string
+    name: string
+    industry: string
+  } | null
+}
+
+export interface SecurityRegistrationRevokeResult {
+  ok: boolean
+  record: SecurityRegistrationRecord
+  result: {
+    revoked: boolean
+    already_revoked: boolean
+    security_kept: boolean
+    references: string[]
+  }
+}
 
 /** AI 投资助理：一张权限申请卡（用户点「允许，长期有效」后才生效）。 */
 export interface PermissionRequest {

@@ -34,6 +34,7 @@ from stock_agent import (
     kernel,
     plans,
     reit_valuation_api,
+    security_registration_api,
     style,
     today_feed,
     todo_feedback,
@@ -428,6 +429,7 @@ app.add_middleware(auth.AuthMiddleware)
 app.add_middleware(http_security.SecurityHeadersMiddleware)
 app.include_router(auth_routes.router)
 app.include_router(admin_routes.router)
+app.include_router(security_registration_api.router)
 app.include_router(reit_valuation_api.router)
 
 

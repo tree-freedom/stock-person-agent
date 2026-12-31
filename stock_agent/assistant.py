@@ -1252,6 +1252,7 @@ def _run_tool(
     args: dict[str, Any],
     settings: Settings | None = None,
     user_id: int | None = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """一条工具调用的独立会话执行；工具异常也变成 {"error": ...} 交回模型。"""
     try:
@@ -1260,7 +1261,7 @@ def _run_tool(
                 bind_user_scope(db, int(user_id))
             else:
                 bind_owner_scope(db)
-            return assistant_tools.call(db, name, args, settings=settings)
+            return assistant_tools.call(db, name, args, settings=settings, context=context)
     except Exception as exc:  # noqa: BLE001 - 工具异常不能让问答挂掉
         logger.warning("助理工具执行失败 %s：%s", name, exc)
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
@@ -1486,7 +1487,17 @@ def _answer_events(
             index = getattr(tc, "index", None)
             if index is None or index not in announced_indices:
                 yield {"type": "tool", "name": name, "label": assistant_tools.label(name)}
-            result = _run_tool(bind, name, args, settings, getattr(turn, "user_id", None))
+            result = _run_tool(
+                bind,
+                name,
+                args,
+                settings,
+                getattr(turn, "user_id", None),
+                context={
+                    "conversation_id": turn.conversation_id,
+                    "message_id": turn.user_message_id,
+                },
+            )
             proposal = result.get("proposal") if isinstance(result, dict) else None
             if isinstance(proposal, dict):
                 yield {"type": "proposal", "proposal": proposal}
