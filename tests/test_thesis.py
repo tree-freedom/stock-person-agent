@@ -716,7 +716,14 @@ def test_diff_reports_flags_target_and_priority_change():
     assert changes["valuation_view"]["changed"] is False
 
 
-def test_repair_due_dates_fixes_absurd_horizon(db):
+def test_repair_due_dates_fixes_absurd_horizon(db, monkeypatch):
+    # 固定"今天"：否则 2026 年过完后，2026 年报会被推到 2027 年，断言随日历失效
+    class FrozenDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return cls(2026, 6, 30)
+
+    monkeypatch.setattr(thesis_module, "date", FrozenDate)
     with db() as session:
         security = session.scalar(select(Security))
         broken = Checkpoint(

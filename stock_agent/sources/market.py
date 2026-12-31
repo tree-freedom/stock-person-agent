@@ -224,9 +224,12 @@ def board_suffix(code: str) -> str | None:
 
     不能只看首位：北交所 920 段首位是 9，而沪市 9 开头是 B 股。
     先判 92 再判 9，否则北交所会被当成沪 B 混进来。
+    深市公募 REIT 在 180 / 181 号段，必须单独认出来，否则建档会报不支持号段。
     """
     if code.startswith(BJ_PREFIXES):
         return "BJ"
+    if code.startswith(("180", "181")):
+        return "SZ"
     if code.startswith(("5", "6", "9")):
         return "SH"
     if code.startswith(("0", "3")):
@@ -331,6 +334,121 @@ def fetch_a_share_listing() -> pd.DataFrame:
 # 同样只能用绝对下限挡"源返回了残缺表"：ETF 正常 1700+ 只，B 股正常 70+ 只。
 MIN_ETF_ROWS = 1200
 MIN_B_ROWS = 60
+# 公募 REIT 正常 104 只（2026-12-31：沪 71、深 33），少于 80 只判本次源失败。
+MIN_REIT_ROWS = 80
+
+
+def _reit_exchange(code: str) -> str | None:
+    """公募 REIT 号段：508 开头在沪市，180 / 181 开头在深市；其余不算 REIT。"""
+    if code.startswith("508"):
+        return "sh"
+    if code.startswith(("180", "181")):
+        return "sz"
+    return None
+
+
+def _reit_rows_from_pairs(pairs: list[tuple[str, str]]) -> pd.DataFrame:
+    """把 (带前缀代码, 名称) 去重整理成代码表列（与 _exchange_rows 对齐）。"""
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw_code, raw_name in pairs:
+        code = str(raw_code or "").strip().lower()
+        exchange = code[:2]
+        if exchange in ("sh", "sz"):
+            digits = code[2:].split(".")[0]
+        else:
+            digits = code.split(".")[0]
+            exchange = _reit_exchange(digits) or ""
+        if exchange not in ("sh", "sz") or not digits.isdigit():
+            continue
+        digits = digits.zfill(6)
+        if _reit_exchange(digits) != exchange:
+            continue
+        name = _text(raw_name)
+        if not name:
+            continue
+        symbol = f"{exchange}{digits}"
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+        rows.append({"代码": symbol, "名称": name})
+    return pd.DataFrame(rows, columns=["代码", "名称"])
+
+
+def _reit_em_frame() -> pd.DataFrame:
+    """天天基金全量基金表筛基金类型精确为 Reits 的代码（主源）。"""
+    with akshare_gate():
+        frame = _ak().fund_name_em()
+    if frame is None or frame.empty:
+        raise ValueError("天天基金全量基金表为空")
+    if not {"基金代码", "基金简称", "基金类型"} <= set(frame.columns):
+        raise ValueError(f"天天基金全量基金表缺少代码/简称/类型列：{list(frame.columns)}")
+    kinds = frame["基金类型"].astype(str).str.strip()
+    selected = frame.loc[kinds == "Reits", ["基金代码", "基金简称"]]
+    result = _reit_rows_from_pairs(
+        list(zip(selected["基金代码"].tolist(), selected["基金简称"].tolist(), strict=False))
+    )
+    if len(result) < MIN_REIT_ROWS:
+        raise ValueError(f"天天基金 REIT 只有 {len(result)} 行（正常 ≥{MIN_REIT_ROWS}）")
+    return result
+
+
+def _reit_sina_frame() -> pd.DataFrame:
+    """新浪封闭式基金表（备源 / 交叉校验，正常 100 只左右，自带 sh/sz 前缀）。"""
+    with akshare_gate():
+        frame = _ak().fund_etf_category_sina(symbol="封闭式基金")
+    if frame is None or frame.empty:
+        raise ValueError("新浪封闭式基金表为空")
+    if not {"代码", "名称"} <= set(frame.columns):
+        raise ValueError(f"新浪封闭式基金表缺少代码/名称列：{list(frame.columns)}")
+    result = _reit_rows_from_pairs(
+        list(zip(frame["代码"].tolist(), frame["名称"].tolist(), strict=False))
+    )
+    if len(result) < MIN_REIT_ROWS:
+        raise ValueError(f"新浪封闭式基金表 REIT 只有 {len(result)} 行（正常 ≥{MIN_REIT_ROWS}）")
+    return result
+
+
+def fetch_reit_listing() -> pd.DataFrame:
+    """公募 REIT 代码表。天天基金全量基金表当主源（基金类型精确为 Reits），
+    新浪封闭式基金表做交叉校验 / 备源；两家行数都按绝对下限挡住残缺表。
+
+    返回列与 _exchange_rows 对齐：代码（带 sh/sz 前缀）+ 名称。
+    """
+    primary: pd.DataFrame | None = None
+    primary_error: Exception | None = None
+    try:
+        primary = _reit_em_frame()
+    except Exception as exc:  # noqa: BLE001 - 主源不可用时退备源
+        primary_error = exc
+        logger.warning("天天基金 REIT 代码表不可用：%s", exc)
+    if primary is not None:
+        try:
+            backup = _reit_sina_frame()
+        except Exception as exc:  # noqa: BLE001 - 备源失败不影响主源
+            logger.warning("新浪封闭式基金表不可用（不影响主源）：%s", exc)
+        else:
+            em_codes = {code[2:] for code in primary["代码"]}
+            sina_codes = {code[2:] for code in backup["代码"]}
+            only_em = sorted(em_codes - sina_codes)
+            only_sina = sorted(sina_codes - em_codes)
+            logger.info(
+                "REIT 代码表交叉校验：天天基金 %d 只，新浪封闭式基金 %d 只，"
+                "仅主源 %d 只、仅备源 %d 只",
+                len(em_codes),
+                len(sina_codes),
+                len(only_em),
+                len(only_sina),
+            )
+            if only_em:
+                logger.debug("REIT 交叉校验仅主源有：%s", ",".join(only_em))
+        return primary
+    try:
+        backup = _reit_sina_frame()
+    except Exception as backup_error:  # noqa: BLE001 - 两家都失败才报错
+        raise backup_error from primary_error
+    logger.warning("天天基金 REIT 代码表失败，改用新浪封闭式基金备源（%d 只）", len(backup))
+    return backup
 
 
 def fetch_etf_listing() -> pd.DataFrame:

@@ -142,7 +142,8 @@ from stock_agent.progress import (
     read_status,
 )
 from stock_agent.ranking import latest_replay as ranking_latest
-from stock_agent.reit_registry import drop_reit_frame, is_reit_like
+from stock_agent.reit_registry import REIT_INDUSTRY, drop_reit_frame, is_reit, is_reit_like
+from stock_agent.reit_types import reit_type
 from stock_agent.repository import (
     add_to_watchlist,
     latest_report,
@@ -448,6 +449,7 @@ def _security_json(security: Security) -> dict:
         "symbol": security.symbol,
         "name": security.name,
         "industry": security.industry,
+        "reit_type": reit_type(security.code) if is_reit(security.industry) else "",
         "sector_template": security.sector_template,
     }
 
@@ -930,15 +932,15 @@ def open_security(payload: SecurityOpen, db: DbSession):
         raise HTTPException(404, "标的池里没有这只票")
     security = upsert_security(db, to_candidate(row))
     supplied_industry = payload.industry.strip()
-    # REIT 类行业值只能由主人走手工登记接口写入；打开标的时忽略它。
-    # 忽略而不是报错：已登记 REIT 从搜索框打开时也会带 industry="REIT"，
-    # 忽略后未登记的仍是原行业，已登记的保持 REIT 不变。
+    # 标的池里属于 REIT 组的行，打开时可以写入标准 REIT 行业（来自标的池同步）；
+    # 其他 REIT 类变体仍忽略，避免普通标的被手工登记成 REIT。
+    allowed_reit = is_reit(supplied_industry) and is_reit(row.industry)
     if (
         supplied_industry
-        and not is_reit_like(supplied_industry)
+        and (allowed_reit or not is_reit_like(supplied_industry))
         and security.industry in ("", "未知")
     ):
-        security.industry = supplied_industry
+        security.industry = REIT_INDUSTRY if allowed_reit else supplied_industry
         db.commit()
     return {
         "id": security.id,

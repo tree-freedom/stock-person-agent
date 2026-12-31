@@ -5013,6 +5013,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
 .reit-valuation .ant-card-head { border-bottom-color: var(--hairline-soft); }
 .reit-valuation .ant-card-body { padding: 14px 24px 18px; }
 .reit-disclaimer { margin: 0 0 12px; font-size: var(--fs-3); line-height: 1.5; color: var(--ink-2); }
+.reit-type-hint { margin: -6px 0 12px; font-size: var(--fs-3); line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
 .reit-grid { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 24px; align-items: start; }
 .reit-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .reit-toolbar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }

@@ -83,3 +83,48 @@ def test_open_unknown_code_is_404(client) -> None:
     api, _ = client
     response = api.post("/api/securities/open", json={"market": "A", "code": "999999"})
     assert response.status_code == 404
+
+
+def test_open_shenzhen_reit_180_and_181_keeps_reit_industry(client) -> None:
+    """深市 180 / 181 开头的 REIT 能建档，行业保留 REIT，并带类型文字提示。"""
+    api, factory = client
+    with factory() as session:
+        session.add(
+            SecurityUniverse(
+                market="A",
+                code="180201",
+                symbol="180201.SZ",
+                name="平安广州广河REIT",
+                industry="REIT",
+                pinyin="payzgghreit",
+                is_active=True,
+            )
+        )
+        session.add(
+            SecurityUniverse(
+                market="A",
+                code="181002",
+                symbol="181002.SZ",
+                name="华泰华住安住REIT",
+                industry="REIT",
+                pinyin="hthzazreit",
+                is_active=True,
+            )
+        )
+        session.commit()
+
+    for code, expected_type in (("180201", "收费公路"), ("181002", "商业")):
+        response = api.post(
+            "/api/securities/open",
+            json={"market": "A", "code": code, "industry": "REIT"},
+        )
+        assert response.status_code == 200, response.text
+        security_id = response.json()["id"]
+        with factory() as session:
+            security = session.get(Security, security_id)
+            assert security is not None
+            assert security.symbol == f"{code}.SZ"
+            assert security.industry == "REIT"
+        detail = api.get(f"/api/securities/{security_id}")
+        assert detail.status_code == 200
+        assert detail.json()["security"]["reit_type"] == expected_type

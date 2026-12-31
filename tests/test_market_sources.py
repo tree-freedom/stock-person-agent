@@ -602,6 +602,86 @@ def test_etf_listing_accepts_full_table(monkeypatch: pytest.MonkeyPatch) -> None
     assert len(market.fetch_etf_listing()) == 1300
 
 
+def _reit_pairs(count: int = 90) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for index in range(70):
+        pairs.append((f"508{index:03d}", f"沪REIT{index}"))
+    for index in range(count - 70):
+        pairs.append((f"180{index:03d}", f"深REIT{index}"))
+    return pairs
+
+
+def _reit_em_frame() -> pd.DataFrame:
+    rows = [
+        {"基金代码": code, "基金简称": name, "基金类型": "Reits"}
+        for code, name in _reit_pairs(90)
+    ]
+    rows.append({"基金代码": "600000", "基金简称": "浦发银行", "基金类型": "股票型"})
+    return pd.DataFrame(rows)
+
+
+def _reit_sina_frame(count: int = 90) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "代码": [
+                ("sh" if code.startswith("508") else "sz") + code
+                for code, _ in _reit_pairs(count)
+            ],
+            "名称": [name for _, name in _reit_pairs(count)],
+        }
+    )
+
+
+def test_reit_listing_uses_eastmoney_primary_and_exact_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAk:
+        def fund_name_em(self) -> pd.DataFrame:
+            return _reit_em_frame()
+
+        def fund_etf_category_sina(self, symbol: str = "") -> pd.DataFrame:
+            assert symbol == "封闭式基金"
+            return _reit_sina_frame(80)
+
+    monkeypatch.setattr(market, "_ak", lambda: FakeAk())
+    frame = market.fetch_reit_listing()
+    assert len(frame) == 90
+    assert set(frame.columns) == {"代码", "名称"}
+    symbols = set(frame["代码"])
+    assert {"sh508000", "sz180000"} <= symbols
+    assert not any(code.endswith("600000") for code in symbols)
+
+
+def test_reit_listing_falls_back_to_sina_when_eastmoney_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAk:
+        def fund_name_em(self) -> pd.DataFrame:
+            raise RuntimeError("天天基金限流")
+
+        def fund_etf_category_sina(self, symbol: str = "") -> pd.DataFrame:
+            return _reit_sina_frame(85)
+
+    monkeypatch.setattr(market, "_ak", lambda: FakeAk())
+    frame = market.fetch_reit_listing()
+    assert len(frame) == 85
+    assert "sh508001" in set(frame["代码"])
+    assert "sz180001" in set(frame["代码"])
+
+
+def test_reit_listing_rejects_truncated_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeAk:
+        def fund_name_em(self) -> pd.DataFrame:
+            return _reit_em_frame().head(10)
+
+        def fund_etf_category_sina(self, symbol: str = "") -> pd.DataFrame:
+            return _reit_sina_frame(10)
+
+    monkeypatch.setattr(market, "_ak", lambda: FakeAk())
+    with pytest.raises(ValueError):
+        market.fetch_reit_listing()
+
+
 def test_b_share_listing_rejects_empty_table(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeAk:
         def stock_zh_b_spot_sina(self) -> pd.DataFrame:

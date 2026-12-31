@@ -18,26 +18,31 @@ from stock_agent.database import (
     Watchlist,
 )
 from stock_agent.models import ResearchReport, SecurityCandidate
-from stock_agent.reit_registry import is_reit, is_reit_like
+from stock_agent.reit_registry import REIT_INDUSTRY, is_reit, is_reit_like
 
 logger = logging.getLogger(__name__)
 
 
 def upsert_security(session: Session, candidate: SecurityCandidate) -> Security:
     security = session.scalar(select(Security).where(Security.symbol == candidate.symbol))
-    # REIT 只能由主人走手工登记接口写入；其他来源（标的池 / 候选 / 打开标的）
-    # 带来的 REIT 类行业值一律忽略，不能借此把标的登记成 REIT。
+    # 标准 REIT 行业（来自标的池同步的 REIT 组或主人手工登记）允许写入；
+    # 其他 REIT 类变体（如 REITs / 中文别名）继续忽略，不能借此把普通标的改成 REIT。
     candidate_reit_like = is_reit_like(candidate.industry)
+    candidate_reit = is_reit(candidate.industry)
     if security is None:
         data = candidate.model_dump()
-        if candidate_reit_like:
+        if candidate_reit:
+            data["industry"] = REIT_INDUSTRY
+        elif candidate_reit_like:
             data["industry"] = "未知"
         security = Security(**data)
         session.add(security)
-    elif not is_reit(security.industry) or is_reit(candidate.industry):
+    elif not is_reit(security.industry) or candidate_reit:
         security.name = candidate.name
+        if candidate_reit:
+            security.industry = REIT_INDUSTRY
         # 标的池里的行业大多是「未知」：不能拿占位值把库里已有的行业冲掉
-        if not candidate_reit_like:
+        elif not candidate_reit_like:
             if candidate.industry and candidate.industry != "未知":
                 security.industry = candidate.industry
             elif not security.industry:
