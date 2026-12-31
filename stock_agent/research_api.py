@@ -11,16 +11,18 @@
 
 from __future__ import annotations
 
+import mimetypes
 from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from stock_agent import research, research_collect
+from stock_agent import research, research_collect, research_files
 from stock_agent.config import get_settings
-from stock_agent.database import get_db, session_user_id
+from stock_agent.database import AuthUser, Security, get_db, session_user_id
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 
@@ -122,7 +124,38 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(404, str(exc))
     if isinstance(exc, research.ResearchInvalid):
         return HTTPException(422, str(exc))
+    if isinstance(exc, research_files.ResearchFileError):
+        return HTTPException(422, str(exc))
     return HTTPException(400, str(exc))
+
+
+def _session_username(db: Session) -> str | None:
+    """当前作用域会话对应的账号用户名（附件目录按账号名隔离）。"""
+    user_id = session_user_id(db)
+    if user_id is None:
+        return None
+    user = db.get(AuthUser, int(user_id))
+    if user is None:
+        return None
+    return user.username
+
+
+def _validated_material_file_path(
+    db: Session, project_id: int, file_path: str | None
+) -> str:
+    """写资料时校验客户端 file_path：必须是当前账号、当前项目目录下的相对路径。"""
+    raw = (file_path or "").strip()
+    if not raw:
+        return ""
+    project = research.get_project_row(db, int(project_id))
+    security = db.get(Security, int(project.security_id))
+    username = _session_username(db)
+    if security is None or not username:
+        raise research_files.ResearchFileError("无法确定附件归属目录")
+    root = research_files.research_root(get_settings())
+    return research_files.normalize_client_file_path(
+        root, raw, username=username, project_code=security.code
+    )
 
 
 # ---------------------------------------------------------------- 项目
@@ -320,7 +353,13 @@ def create_material(
     project_id: int, payload: MaterialIn, db: DbSession
 ) -> dict[str, Any]:
     try:
-        return research.create_material(db, project_id, **payload.model_dump())
+        fields = payload.model_dump()
+        fields["file_path"] = _validated_material_file_path(
+            db, project_id, fields.get("file_path")
+        )
+        return research.create_material(db, project_id, **fields)
+    except research_files.ResearchFileError as exc:
+        raise _http_error(exc) from exc
     except (research.ResearchNotFound, research.ResearchInvalid) as exc:
         raise _http_error(exc) from exc
 
@@ -333,14 +372,64 @@ def get_material(material_id: int, db: DbSession) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
+@router.get("/materials/{material_id}/file")
+def get_material_file(
+    material_id: int, db: DbSession, download: bool = False
+) -> FileResponse:
+    """读取导入到 data/research/<账号>/<项目>/ 的附件：默认站内看，download=1 下载。
+
+    先按账号作用域查资料行（别人的资料或跨账号 404），再只允许读取 research
+    附件目录内的文件，绝对路径与 .. 一律拒绝。
+    """
+    try:
+        material = research.get_material(db, material_id)
+    except research.ResearchNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    stored = str(material.get("file_path") or "").strip()
+    if not stored:
+        raise HTTPException(404, "这份资料没有附件文件")
+    try:
+        project = research.get_project_row(db, int(material["project_id"]))
+        security = db.get(Security, int(project.security_id))
+        username = _session_username(db)
+        if security is None or not username:
+            raise research_files.ResearchFileError("附件路径不合法")
+        root = research_files.research_root(get_settings())
+        path = research_files.resolve_in_project(
+            root, stored, username=username, project_code=security.code
+        )
+    except (research.ResearchNotFound, research_files.ResearchFileError) as exc:
+        raise HTTPException(404, str(exc)) from exc
+    guessed = mimetypes.guess_type(path.name)[0]
+    media_type = guessed or str(material.get("mime_type") or "") or "application/octet-stream"
+    if download or not research_files.inline_allowed(path):
+        return FileResponse(path, media_type=media_type, filename=path.name)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        content_disposition_type="inline",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
+    )
+
+
 @router.put("/materials/{material_id}")
 def update_material(
     material_id: int, payload: MaterialUpdateIn, db: DbSession
 ) -> dict[str, Any]:
     try:
-        return research.update_material(
-            db, material_id, payload.model_dump(exclude_unset=True)
-        )
+        material = research.get_material(db, material_id)
+        fields = payload.model_dump(exclude_unset=True)
+        if "file_path" in fields:
+            fields["file_path"] = _validated_material_file_path(
+                db, int(material["project_id"]), fields["file_path"]
+            )
+        return research.update_material(db, material_id, fields)
+    except research_files.ResearchFileError as exc:
+        raise _http_error(exc) from exc
     except (research.ResearchNotFound, research.ResearchInvalid) as exc:
         raise _http_error(exc) from exc
 

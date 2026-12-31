@@ -434,7 +434,7 @@ def test_materials_crud_categories_evidence_and_document_reference(research_env)
             "sha256": "a" * 64,
             "evidence_level": "fact",
             "user_provided": False,
-            "file_path": "data/research/1/1/600519-2025.pdf",
+            "file_path": "owner/600519/600519-2025.pdf",
             "mime_type": "application/pdf",
             "size_bytes": 2048,
         },
