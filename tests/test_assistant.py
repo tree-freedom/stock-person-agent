@@ -15,7 +15,7 @@ from openai import APIConnectionError, APIError
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
-from stock_agent import assistant, assistant_tools, web
+from stock_agent import assistant, assistant_permissions, assistant_tools, research, web
 from stock_agent.agent import ArkResearchClient
 from stock_agent.config import Settings
 from stock_agent.database import (
@@ -1291,6 +1291,10 @@ def test_assistant_tool_loop_fetches_realtime_data(desk: Desk, monkeypatch) -> N
         "calculate_reit_valuation",
         "save_reit_valuation_profile",
         "delete_reit_valuation_profile",
+        "read_research_project",
+        "read_research_material",
+        "add_research_note",
+        "add_research_watch_item",
     ]
     assert first["messages"][0]["role"] == "system"
     second = seen["tool_turns"][1]["messages"]
@@ -2514,3 +2518,197 @@ def test_assistant_proposes_memory_correction_card_without_writing(
     with desk.factory() as session:
         revisions = session.scalars(select(MemoryRevision)).all()
         assert any(row.source == "correction" for row in revisions)
+
+# ---------------------------------------------------------------- 研究工作台（批 4）
+
+
+def _seed_assistant_research(desk: Desk) -> dict:
+    with desk.factory() as session:
+        project, _created = research.enter_project(session, security_id=desk.meidi_id)
+        pid = project["id"]
+        material = research.create_material(
+            session,
+            pid,
+            category="financial_report",
+            title="美的集团 2025 年年度报告",
+            source="东方财富",
+            url="https://static.example.test/000333-2025.pdf",
+            evidence_level="fact",
+            content="【事实】2025 年营业收入 400 亿元，渠道库存同比下降。",
+        )
+        research.save_note(
+            session, pid, content="关注渠道库存与出海毛利率。", summary="初稿"
+        )
+        research.create_watch_item(
+            session, pid, content="看年报里的渠道库存", due_date="2027-01-15"
+        )
+        return {"project_id": pid, "material_id": material["id"]}
+
+
+def test_research_context_and_tool_sources_name_material_and_note(
+    desk: Desk, monkeypatch
+) -> None:
+    """工作台数据带上这只票的研究项目；读资料后来源列表写清资料标题与笔记片段。"""
+    seeded = _seed_assistant_research(desk)
+    seen = _install_tool_client(
+        monkeypatch,
+        [
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "read_research_project",
+                    json.dumps({"security_id": desk.meidi_id}),
+                    "call_1",
+                ),
+            ),
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "read_research_material",
+                    json.dumps({"material_id": seeded["material_id"]}),
+                    "call_2",
+                ),
+            ),
+            SimpleNamespace(
+                content="年报写着渠道库存同比下降（资料：美的集团 2025 年年度报告）。",
+                tool_calls=None,
+            ),
+        ],
+    )
+    response = desk.client.post(
+        "/api/assistant/chat",
+        json={"message": "帮我读一下美的集团研究项目里的资料和笔记", "security_id": desk.meidi_id},
+    )
+    assert response.status_code == 200
+    events = _events(response)
+    assert [event["type"] for event in events] == [
+        "start",
+        "tool",
+        "tool",
+        "delta",
+        "done",
+    ]
+    assert [event["label"] for event in events if event["type"] == "tool"] == [
+        "读研究项目",
+        "读研究资料",
+    ]
+    start, done = events[0], events[-1]
+    first_messages = seen["tool_turns"][0]["messages"]
+    user_message = next(m for m in first_messages if m.get("role") == "user")
+    payload = _payload_of([user_message])
+    pack = payload["research_projects"][0]
+    assert pack["security_id"] == desk.meidi_id
+    assert pack["materials"][0]["material_id"] == seeded["material_id"]
+    assert pack["note"]["excerpt"] == "关注渠道库存与出海毛利率。"
+    assert pack["watch_items"][0]["content"] == "看年报里的渠道库存"
+
+    start_items = {item["label"]: item for item in start["source_items"]}
+    assert "研究项目：美的集团" in start_items
+    assert start_items["研究项目：美的集团"]["target"] == f"/study/{desk.meidi_id}"
+    note_label = "笔记：美的集团 · 关注渠道库存与出海毛利率。"
+    assert note_label in start_items
+    assert start_items[note_label]["target"] == f"/study/{desk.meidi_id}"
+
+    done_items = {item["label"]: item for item in done["source_items"]}
+    material_label = "资料：美的集团 2025 年年度报告"
+    assert material_label in done_items
+    assert done_items[material_label]["target"] == f"/study/{desk.meidi_id}"
+    assert "财报 · 事实 · 东方财富" == done_items[material_label]["hint"]
+    assert note_label in done_items
+    assert note_label in done["sources"]
+
+    # 工具返回的 source_items 不交给模型（从 tool 消息里摘掉）
+    second_messages = seen["tool_turns"][1]["messages"]
+    tool_message = next(m for m in second_messages if m.get("role") == "tool")
+    assert "source_items" not in json.loads(tool_message["content"])
+    # 读资料后，下一轮模型能看到原文
+    third_messages = seen["tool_turns"][2]["messages"]
+    last_tool = [m for m in third_messages if m.get("role") == "tool"][-1]
+    assert "渠道库存同比下降" in json.loads(last_tool["content"])["material"]["content"]
+
+    detail = desk.client.get(
+        f"/api/assistant/conversations/{start['conversation_id']}"
+    ).json()
+    saved = detail["messages"][-1]
+    assert saved["source_items"] == done["source_items"]
+    assert material_label in saved["sources"]
+
+
+def test_assistant_add_research_note_needs_permission_then_writes(
+    desk: Desk, monkeypatch
+) -> None:
+    seeded = _seed_assistant_research(desk)
+    text = "助理结论：渠道库存见底，继续盯出海毛利率。"
+    _install_tool_client(
+        monkeypatch,
+        [
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "add_research_note",
+                    json.dumps({"security_id": desk.meidi_id, "text": text}),
+                ),
+            ),
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "request_permission",
+                    json.dumps({"permission": "add_research_note", "reason": "记录研究结论"}),
+                    "call_2",
+                ),
+            ),
+            SimpleNamespace(content="我再帮你申请「记研究笔记」权限。", tool_calls=None),
+        ],
+    )
+    blocked = desk.client.post(
+        "/api/assistant/chat",
+        json={"message": f"把结论记进美的集团的研究笔记：{text}", "security_id": desk.meidi_id},
+    )
+    events = _events(blocked)
+    requests = [e["request"] for e in events if e["type"] == "permission_request"]
+    assert [item["permission"] for item in requests] == ["add_research_note"]
+    assert requests[0]["label"] == "记研究笔记"
+    assert requests[0]["reason"]
+    with desk.factory() as session:
+        note = research.get_note(session, seeded["project_id"])
+        assert note["content"] == "关注渠道库存与出海毛利率。"
+        assert note["history_count"] == 1
+        assert assistant_permissions.has_permission(session, "add_research_note") is False
+
+    with desk.factory() as session:
+        assistant_permissions.grant(session, "add_research_note")
+
+    _install_tool_client(
+        monkeypatch,
+        [
+            SimpleNamespace(
+                content="",
+                tool_calls=_tool_call(
+                    "add_research_note",
+                    json.dumps(
+                        {"security_id": desk.meidi_id, "text": text, "summary": "记下结论"}
+                    ),
+                    "call_9",
+                ),
+            ),
+            SimpleNamespace(content="已经追加到研究笔记。", tool_calls=None),
+        ],
+    )
+    allowed = desk.client.post(
+        "/api/assistant/chat",
+        json={"message": f"把结论记进美的集团的研究笔记：{text}", "security_id": desk.meidi_id},
+    )
+    allowed_events = _events(allowed)
+    assert not [e for e in allowed_events if e["type"] == "permission_request"]
+    assert [e["name"] for e in allowed_events if e["type"] == "tool"] == ["add_research_note"]
+    done = allowed_events[-1]
+    labels = [item["label"] for item in done["source_items"]]
+    assert "笔记：美的集团 · 助理结论：渠道库存见底，继续盯出…" in labels
+    with desk.factory() as session:
+        note = research.get_note(session, seeded["project_id"])
+        assert text in note["content"]
+        assert note["content"].startswith("关注渠道库存与出海毛利率。")
+        assert note["history_count"] == 2
+        newest = research.list_note_revisions(session, seeded["project_id"])[0]
+        assert newest["source"] == "assistant"
+        assert newest["summary"] == "记下结论"

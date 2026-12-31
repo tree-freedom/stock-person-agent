@@ -483,6 +483,51 @@ def delete_step(db: Session, step_id: int) -> dict[str, Any]:
     return {"ok": True, "deleted_id": step_id}
 
 
+STEPS_TABLE_HEADERS = ("#", "要回答的问题", "看哪份材料", "去哪查", "怎么判过关", "已搞定")
+
+
+def _md_cell(value: Any) -> str:
+    """Markdown 表格单元格：竖线转义、换行变 <br>，空值写「—」。"""
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return "—"
+    return text.replace("|", "\\|").replace("\n", "<br>")
+
+
+def steps_table_markdown(steps: list[dict[str, Any]]) -> str:
+    """把步骤清单生成一张 Markdown 表格（笔记里的「插入步骤表」用）；空清单返回空串。"""
+    if not steps:
+        return ""
+    ordered = sorted(
+        steps,
+        key=lambda item: (int(item.get("position") or 0), int(item.get("id") or 0)),
+    )
+    lines = [
+        "| " + " | ".join(STEPS_TABLE_HEADERS) + " |",
+        "| " + " | ".join("---" for _ in STEPS_TABLE_HEADERS) + " |",
+    ]
+    for index, step in enumerate(ordered, start=1):
+        cells = [
+            str(index),
+            _md_cell(step.get("question")),
+            _md_cell(step.get("material_hint")),
+            _md_cell(step.get("source_hint")),
+            _md_cell(step.get("pass_criteria")),
+            "是" if step.get("done") else "否",
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def steps_table(db: Session, project_id: int) -> dict[str, Any]:
+    steps = list_steps(db, project_id)
+    return {
+        "project_id": int(project_id),
+        "total": len(steps),
+        "markdown": steps_table_markdown(steps),
+    }
+
+
 # ---------------------------------------------------------------- 资料
 
 
@@ -852,6 +897,43 @@ def save_note(
     db.refresh(row)
     payload = note_json(row, pid)
     payload["changed"] = changed
+    return payload
+
+
+def append_note(
+    db: Session,
+    project_id: int,
+    *,
+    text: str,
+    source: str = "assistant",
+    summary: str = "",
+) -> dict[str, Any]:
+    """在笔记末尾追加一段（助理记笔记用）：只追加不覆盖，内容重复不重复追加，留历史快照。"""
+    project = get_project_row(db, project_id)
+    pid = int(project.id)
+    clean = _normalize_newlines(text).strip()
+    if not clean:
+        raise ResearchInvalid("笔记追加内容不能为空")
+    current = _note_row(db, pid)
+    existing = (current.content or "") if current is not None else ""
+    if clean in existing:
+        payload = note_json(current, pid)
+        payload["changed"] = False
+        payload["added"] = False
+        return payload
+    merged = clean if not existing.strip() else existing.rstrip("\n") + "\n\n" + clean
+    if len(merged) > NOTE_MAX_CHARS:
+        raise ResearchInvalid(
+            f"追加后超过笔记上限 {NOTE_MAX_CHARS} 字，本次没有写入；请先在研究项目页精简笔记"
+        )
+    payload = save_note(
+        db,
+        pid,
+        content=merged,
+        source=source,
+        summary=(summary or "助理追加")[:200],
+    )
+    payload["added"] = bool(payload.get("changed"))
     return payload
 
 

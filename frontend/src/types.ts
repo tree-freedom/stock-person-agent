@@ -2335,3 +2335,45 @@ export interface ResearchCollectStatus {
   updated_at: string | null
   elapsed_seconds: number
 }
+
+/** 研究工作台（批 4 前端）：笔记、改动历史、要盯的事与步骤表。 */
+export interface ResearchNote {
+  id: number | null
+  project_id: number
+  exists: boolean
+  content: string
+  chars: number
+  max_chars: number
+  history_count: number
+  created_at: string | null
+  updated_at: string | null
+  changed?: boolean
+}
+
+export interface ResearchNoteRevision {
+  version: number
+  source: string
+  summary: string
+  preview: string
+  chars: number
+  created_at: string
+  content?: string
+}
+
+export interface ResearchWatchItem {
+  id: number
+  project_id: number
+  content: string
+  due_date: string | null
+  converted_to_checkpoint: boolean
+  checkpoint_id: number | null
+  converted_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface ResearchStepsTable {
+  project_id: number
+  total: number
+  markdown: string
+}

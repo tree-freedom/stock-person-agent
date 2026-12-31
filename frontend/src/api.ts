@@ -1,4 +1,4 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData, SecurityRegistrationRecord, SecurityRegistrationApproveResult, SecurityRegistrationRevokeResult, ResearchCollectStatus, ResearchMaterial, ResearchProject, ResearchStep } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData, SecurityRegistrationRecord, SecurityRegistrationApproveResult, SecurityRegistrationRevokeResult, ResearchCollectStatus, ResearchMaterial, ResearchNote, ResearchNoteRevision, ResearchProject, ResearchStep, ResearchStepsTable, ResearchWatchItem } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -652,6 +652,51 @@ export const api = {
   researchCancelCollect: (projectId: number) =>
     request<{ ok: boolean; message: string }>(`/api/research/projects/${projectId}/collect/cancel`, {
       method: 'POST',
+    }),
+  // 研究工作台（批 4）：笔记自动保存与历史、插入步骤表、要盯的事增删改
+  researchNote: (projectId: number) =>
+    request<ResearchNote>(`/api/research/projects/${projectId}/note`),
+  researchSaveNote: (
+    projectId: number,
+    payload: { content?: string; summary?: string; source?: 'manual' | 'assistant' | 'import' | 'restore' },
+  ) =>
+    request<ResearchNote>(`/api/research/projects/${projectId}/note`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  researchNoteRevisions: (projectId: number) =>
+    request<{ items: ResearchNoteRevision[]; total: number }>(
+      `/api/research/projects/${projectId}/note/revisions`,
+    ),
+  researchNoteRevision: (projectId: number, version: number) =>
+    request<ResearchNoteRevision>(
+      `/api/research/projects/${projectId}/note/revisions/${version}`,
+    ),
+  researchStepsTable: (projectId: number) =>
+    request<ResearchStepsTable>(`/api/research/projects/${projectId}/steps/table`),
+  researchWatchItems: (projectId: number) =>
+    request<{ items: ResearchWatchItem[]; total: number }>(
+      `/api/research/projects/${projectId}/watch-items`,
+    ),
+  researchCreateWatchItem: (
+    projectId: number,
+    payload: { content: string; due_date?: string | null },
+  ) =>
+    request<ResearchWatchItem>(`/api/research/projects/${projectId}/watch-items`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  researchUpdateWatchItem: (
+    itemId: number,
+    payload: { content?: string; due_date?: string | null },
+  ) =>
+    request<ResearchWatchItem>(`/api/research/watch-items/${itemId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  researchDeleteWatchItem: (itemId: number) =>
+    request<{ ok: boolean; deleted_id: number }>(`/api/research/watch-items/${itemId}`, {
+      method: 'DELETE',
     }),
   reitValuationLoadExample: (name = '') =>
     request<ReitValuationProfile>('/api/reit-valuations/example/load', {

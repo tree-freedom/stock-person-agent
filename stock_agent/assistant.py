@@ -21,7 +21,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from stock_agent import assistant_tools, plans, today_feed, user_context
+from stock_agent import assistant_tools, plans, research, today_feed, user_context
 from stock_agent.agent import ArkResearchClient
 from stock_agent.app_settings import ResolvedLlm, resolve_llm
 from stock_agent.config import Settings
@@ -32,6 +32,7 @@ from stock_agent.database import (
     AssistantMessage,
     Document,
     PriceTrigger,
+    ResearchProject,
     Security,
     Watchlist,
     bind_owner_scope,
@@ -69,6 +70,11 @@ LIST_LIMIT = 30
 MAX_CONVERSATION_TITLE_CHARS = 60
 # 记忆文档进上下文的上限：再长就截断，避免把问答 token 预算撑爆
 MEMORY_CONTEXT_CHARS = 4000
+# 研究工作台进上下文的上限：笔记只带前 1200 字摘录、资料只列索引（正文用 read_research_material 读）
+RESEARCH_NOTE_CONTEXT_CHARS = 1200
+RESEARCH_MATERIAL_INDEX_LIMIT = 60
+RESEARCH_STEPS_CONTEXT_LIMIT = 40
+MAX_TURN_SOURCES = 14
 # 边生成边落库的节流：每 0.8 秒或每多 120 字存一次，客户端点停止时已生成的内容不会丢
 SAVE_INTERVAL_SECONDS = 0.8
 SAVE_INTERVAL_CHARS = 120
@@ -131,8 +137,35 @@ def _source_item(label: str, security: Security | None = None) -> dict[str, Any]
             item["hint"] = f"去今天页查看{prefix}条目"
             item["target"] = "/"
             return item
+    if label.startswith("研究项目：") or label.startswith("笔记："):
+        is_note = label.startswith("笔记：")
+        if security is not None:
+            item["hint"] = "查看该股的研究项目" if not is_note else "查看该股研究项目的笔记"
+            item["target"] = f"/study/{security.id}"
+            item["security_id"] = security.id
+        else:
+            item["hint"] = "查看研究项目" if not is_note else "查看研究笔记"
+        return item
+    if label.startswith("资料："):
+        item["hint"] = "查看该股研究项目里的这份资料"
+        if security is not None:
+            item["target"] = f"/study/{security.id}"
+            item["security_id"] = security.id
+        return item
     item["hint"] = "本次回答引用的数据来源"
     return item
+
+
+def _research_label_security(
+    label: str, securities: list[Security], fallback: Security | None
+) -> Security | None:
+    """研究项目 / 笔记标签里带了股票名：跳到标签自己那只票，而不是焦点那一只。"""
+    if not (label.startswith("研究项目：") or label.startswith("笔记：")):
+        return fallback
+    for security in securities:
+        if label == f"研究项目：{security.name}" or f"：{security.name} · " in label:
+            return security
+    return fallback
 
 
 def _source_items_for(
@@ -141,7 +174,10 @@ def _source_items_for(
     primary = next((item for item in securities if item.id == effective_security_id), None)
     if primary is None and securities:
         primary = securities[0]
-    return [_source_item(label, primary) for label in labels]
+    return [
+        _source_item(label, _research_label_security(label, securities, primary))
+        for label in labels
+    ]
 
 
 Bind = Engine | Connection
@@ -232,6 +268,86 @@ def detect_securities(session: Session, question: str) -> list[Security]:
 
 
 # ---------------------------------------------------------------- 上下文拼装
+
+
+def _research_note_snippet(text: str, limit: int = 16) -> str:
+    flat = " ".join((text or "").split())
+    if len(flat) <= limit:
+        return flat
+    return flat[:limit] + "…"
+
+
+def _research_pack(
+    session: Session, security: Security
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """把当前账号这只票的研究项目带进上下文（只读、按账号过滤）；拿不到不挡问答。"""
+    try:
+        project = session.scalar(
+            select(ResearchProject).where(ResearchProject.security_id == security.id)
+        )
+        if project is None:
+            return None, []
+        data = research.get_project(session, project.id)
+        steps = research.list_steps(session, project.id)
+        watch_items = research.list_watch_items(session, project.id)
+        materials = research.list_materials(session, project.id)
+        note = research.get_note(session, project.id)
+    except Exception as exc:  # noqa: BLE001 - 研究项目读不出来只降级，不挡问答
+        logger.warning("助理取研究项目失败 %s：%s", security.symbol, exc)
+        return None, []
+    content = note.get("content") or ""
+    truncated = len(content) > RESEARCH_NOTE_CONTEXT_CHARS
+    excerpt = content[:RESEARCH_NOTE_CONTEXT_CHARS] + ("…" if truncated else "")
+    pack: dict[str, Any] = {
+        "project_id": project.id,
+        "security_id": security.id,
+        "name": security.name,
+        "code": security.code,
+        "symbol": security.symbol,
+        "status": data.get("status"),
+        "status_label": data.get("status_label"),
+        "next_review_date": data.get("next_review_date"),
+        "counts": data.get("counts"),
+        "steps": [
+            {
+                "position": step.get("position"),
+                "question": _clip(step.get("question"), 160),
+                "done": bool(step.get("done")),
+            }
+            for step in steps[:RESEARCH_STEPS_CONTEXT_LIMIT]
+        ],
+        "watch_items": [
+            {
+                "content": _clip(item.get("content"), 160),
+                "due_date": item.get("due_date"),
+            }
+            for item in watch_items[:20]
+        ],
+        "materials": [
+            {
+                "material_id": item.get("id"),
+                "title": _clip(item.get("title"), 120),
+                "category": item.get("category_label"),
+                "evidence_level": item.get("evidence_label"),
+                "source": _clip(item.get("source"), 60),
+                "chars": item.get("content_chars", 0),
+                "url": item.get("url") or "",
+            }
+            for item in materials[:RESEARCH_MATERIAL_INDEX_LIMIT]
+        ],
+        "note": {
+            "exists": bool(note.get("exists")),
+            "chars": note.get("chars", 0),
+            "history_count": note.get("history_count", 0),
+            "updated_at": note.get("updated_at"),
+            "excerpt": excerpt,
+            "truncated": truncated,
+        },
+    }
+    labels = [f"研究项目：{security.name}"]
+    if content:
+        labels.append(f"笔记：{security.name} · {_research_note_snippet(content)}")
+    return pack, labels
 
 
 def _brief_pack(session: Session, security: Security) -> dict[str, Any]:
@@ -800,6 +916,14 @@ def build_context(
         payload["securities"] = packs
         for pack in packs:
             sources.extend(_security_sources(pack))
+    research_packs: list[dict[str, Any]] = []
+    for security in securities:
+        research_pack, research_labels = _research_pack(session, security)
+        if research_pack is not None:
+            research_packs.append(research_pack)
+            sources.extend(research_labels)
+    if research_packs:
+        payload["research_projects"] = research_packs
     try:
         context_security_id = (
             effective_security_id
@@ -1375,6 +1499,46 @@ def _fallback_answer_events(
         yield {"type": "delta", "text": piece}
 
 
+def _merge_tool_source_items(turn: ChatTurn, result: Any) -> Any:
+    """把工具结果里的 source_items 并进本轮来源：来源列表写清用了哪份资料、哪段笔记。
+
+    工具返回的 source_items 不交给模型看（从结果里摘掉），只记到这一轮回答的来源里，
+    随增量保存与 done 事件一起落库；仍受 14 项上限约束。
+    """
+    if not isinstance(result, dict):
+        return result
+    raw = result.pop("source_items", None)
+    if not isinstance(raw, list):
+        return result
+    if turn.source_items is None:
+        turn.source_items = []
+    existing = {
+        str(item.get("label") or "")
+        for item in turn.source_items
+        if isinstance(item, dict)
+    }
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        if not label or label in existing:
+            continue
+        if len(turn.source_items) >= MAX_TURN_SOURCES:
+            break
+        clean: dict[str, Any] = {
+            "label": label,
+            "hint": str(item.get("hint") or "本次回答引用的数据来源"),
+        }
+        for key in ("target", "security_id"):
+            if item.get(key) not in (None, ""):
+                clean[key] = item[key]
+        turn.source_items.append(clean)
+        if label not in turn.sources:
+            turn.sources.append(label)
+        existing.add(label)
+    return result
+
+
 def _answer_events(
     client: Any, turn: ChatTurn, bind: Bind, settings: Settings | None = None
 ) -> Iterator[dict[str, Any]]:
@@ -1498,6 +1662,7 @@ def _answer_events(
                     "message_id": turn.user_message_id,
                 },
             )
+            result = _merge_tool_source_items(turn, result)
             proposal = result.get("proposal") if isinstance(result, dict) else None
             if isinstance(proposal, dict):
                 yield {"type": "proposal", "proposal": proposal}
