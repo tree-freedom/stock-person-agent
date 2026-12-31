@@ -110,8 +110,17 @@ LEGACY_PERSONAL_TABLES = {
     "trigger_events",
     "watchlist",
 }
-# 后来新增的个人表也必须走同一套账号隔离：REIT 估值方案与计算快照（批 2）
-LATER_PERSONAL_TABLES = {"reit_valuation_profiles", "reit_valuation_runs"}
+# 后来新增的个人表也必须走同一套账号隔离：REIT 估值方案与计算快照（批 2）、
+# 研究工作台 5 张表（研究项目 / 步骤 / 资料 / 笔记 / 要盯的事，批 1）
+LATER_PERSONAL_TABLES = {
+    "reit_valuation_profiles",
+    "reit_valuation_runs",
+    "research_projects",
+    "research_steps",
+    "research_materials",
+    "research_notes",
+    "research_watch_items",
+}
 EXPECTED_PERSONAL_TABLES = (
     LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}
 )
