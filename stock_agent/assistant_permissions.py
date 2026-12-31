@@ -73,6 +73,19 @@ PERMISSIONS: dict[str, dict[str, str]] = {
             "（只改假设方案，不改变「按假设算的现值区间、不构成投资建议」的口径）。"
         ),
     },
+    "add_research_note": {
+        "label": "记研究笔记",
+        "description": (
+            "允许助理按你的要求把一段话追加进某只股票研究项目的笔记"
+            "（只追加不覆盖已有内容，留改动历史）。"
+        ),
+    },
+    "add_research_watch_item": {
+        "label": "加要盯的事",
+        "description": (
+            "允许助理按你的要求往某只股票研究项目的「要盯的事」清单加一条（可填到期日）。"
+        ),
+    },
 }
 
 

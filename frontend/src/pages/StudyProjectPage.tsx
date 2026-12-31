@@ -27,6 +27,8 @@ import {
 import { ApiError, api } from '../api'
 import { date, dateTime } from '../format'
 import AssistantMarkdown from '../components/AssistantMarkdown'
+import StudyNoteEditor from '../components/StudyNoteEditor'
+import StudyWatchPanel from '../components/StudyWatchPanel'
 import { StateTag, type Tone } from '../components/StateTag'
 import type {
   ResearchCollectStatus,
@@ -113,7 +115,7 @@ export default function StudyProjectPage() {
   const [refreshing, setRefreshing] = useState(false)
   const [starting, setStarting] = useState(false)
   const [cancelling, setCancelling] = useState(false)
-  const [tab, setTab] = useState<'steps' | 'materials'>('steps')
+  const [tab, setTab] = useState<'steps' | 'materials' | 'notes' | 'watch'>('steps')
   const [categoryFilter, setCategoryFilter] = useState('all')
   const [page, setPage] = useState(1)
   const [statusFetchedAt, setStatusFetchedAt] = useState(() => Date.now())
@@ -257,6 +259,14 @@ export default function StudyProjectPage() {
     const timer = window.setInterval(() => setClock((value) => value + 1), 1000)
     return () => window.clearInterval(timer)
   }, [status?.running])
+
+  const refreshProject = useCallback(() => {
+    if (!project?.id) return
+    void api
+      .researchProject(project.id)
+      .then(setProject)
+      .catch(() => undefined)
+  }, [project?.id])
 
   const startCollect = async () => {
     if (!project || starting) return
@@ -635,10 +645,14 @@ export default function StudyProjectPage() {
                 <Segmented
                   className="study-tabs"
                   value={tab}
-                  onChange={(value) => setTab(value as 'steps' | 'materials')}
+                  onChange={(value) =>
+                    setTab(value as 'steps' | 'materials' | 'notes' | 'watch')
+                  }
                   options={[
                     { label: '步骤 ' + doneSteps + '/' + steps.length, value: 'steps' },
                     { label: '资料库 ' + materials.length, value: 'materials' },
+                    { label: '笔记', value: 'notes' },
+                    { label: '要盯的事 ' + (project.counts?.watch_items ?? 0), value: 'watch' },
                   ]}
                 />
               </div>
@@ -666,7 +680,7 @@ export default function StudyProjectPage() {
                     />
                   )}
                 </Card>
-              ) : (
+              ) : tab === 'materials' ? (
                 <Card className="workspace-card study-content-card">
                   {materials.length ? (
                     <>
@@ -709,6 +723,23 @@ export default function StudyProjectPage() {
                       }
                     />
                   )}
+                </Card>
+              ) : tab === 'notes' ? (
+                <Card className="workspace-card study-content-card study-note-card">
+                  <StudyNoteEditor
+                    key={project.id}
+                    projectId={project.id}
+                    stepCount={steps.length}
+                    onChanged={refreshProject}
+                  />
+                </Card>
+              ) : (
+                <Card className="workspace-card study-content-card study-watch-card">
+                  <StudyWatchPanel
+                    key={project.id}
+                    projectId={project.id}
+                    onChanged={refreshProject}
+                  />
                 </Card>
               )}
             </div>

@@ -879,6 +879,8 @@ def test_cancel_research_requires_permission_and_requests_cancel(session) -> Non
         "manage_memory",
         "manage_research",
         "manage_reit_valuation",
+        "add_research_note",
+        "add_research_watch_item",
     ],
 )
 def test_request_permission_cards_for_new_permissions(session, name) -> None:

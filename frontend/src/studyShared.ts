@@ -85,3 +85,15 @@ export const COLLECT_STATUS_LABELS: Record<string, string> = {
 export function collectStatusLabel(status: string): string {
   return COLLECT_STATUS_LABELS[status] ?? status
 }
+
+/** 笔记改动历史的来源标签（与后端 research.NOTE_SOURCES 一致）。 */
+export const NOTE_SOURCE_LABELS: Record<string, string> = {
+  manual: '手动编辑',
+  assistant: '助理追加',
+  import: '导入',
+  restore: '恢复',
+}
+
+export function noteSourceLabel(source: string): string {
+  return NOTE_SOURCE_LABELS[source] ?? (source || '手动编辑')
+}

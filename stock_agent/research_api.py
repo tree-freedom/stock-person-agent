@@ -251,6 +251,15 @@ def list_steps(project_id: int, db: DbSession) -> dict[str, Any]:
     return {"items": items, "total": len(items)}
 
 
+@router.get("/projects/{project_id}/steps/table")
+def steps_table(project_id: int, db: DbSession) -> dict[str, Any]:
+    """把当前项目的步骤清单生成 Markdown 表格（笔记里的「插入步骤表」）。"""
+    try:
+        return research.steps_table(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+
+
 @router.post("/projects/{project_id}/steps", status_code=201)
 def create_step(project_id: int, payload: StepIn, db: DbSession) -> dict[str, Any]:
     try:

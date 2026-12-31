@@ -32,6 +32,8 @@ def test_registry_has_expected_permissions() -> None:
         "manage_checkpoints",
         "manage_memory",
         "manage_reit_valuation",
+        "add_research_note",
+        "add_research_watch_item",
     }
     for info in assistant_permissions.PERMISSIONS.values():
         assert info["label"]
@@ -45,6 +47,12 @@ def test_registry_has_expected_permissions() -> None:
     valuation = assistant_permissions.describe("manage_reit_valuation")
     assert valuation is not None
     assert valuation["label"] == "管理估值假设"
+    note_perm = assistant_permissions.describe("add_research_note")
+    assert note_perm is not None
+    assert note_perm["label"] == "记研究笔记"
+    watch_perm = assistant_permissions.describe("add_research_watch_item")
+    assert watch_perm is not None
+    assert watch_perm["label"] == "加要盯的事"
     assert assistant_permissions.describe("delete_everything") is None
 
 
