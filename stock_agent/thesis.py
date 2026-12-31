@@ -682,6 +682,11 @@ def _create_checkpoint_alerts(session: Session, rows: list[Checkpoint]) -> list[
     return created
 
 
+def ensure_checkpoint_alerts(session: Session, rows: list[Checkpoint]) -> list[Alert]:
+    """公开入口：给被推翻 / 到期的判断点补待办提醒（同指纹只建一次，不 commit）。"""
+    return _create_checkpoint_alerts(session, rows)
+
+
 def _notify_checkpoint_alerts(settings: Any, alerts: list[Alert]) -> int:
     """飞书推判断点提醒；没配飞书或推失败都不影响复核本身。"""
     if settings is None or not alerts:

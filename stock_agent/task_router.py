@@ -25,6 +25,7 @@ from stock_agent import kernel, signals
 from stock_agent.config import Settings
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     AgentTask,
     AgentTaskTrigger,
     Alert,
@@ -111,13 +112,14 @@ def _save_since(db: Session, moment: datetime) -> None:
 
 
 def _valuation_events(db: Session, since: datetime) -> list[RouteEvent]:
-    """未处理的估值信号（alerts 里 document_id 为空、非判断点、未 ack）。"""
+    """未处理的估值信号（alerts 里 document_id 为空、非判断点/研究复核、未 ack）。"""
     ack_exists = select(AlertAck.alert_id).where(AlertAck.alert_id == Alert.id).exists()
     rows = db.scalars(
         select(Alert)
         .where(
             Alert.document_id.is_(None),
             ~Alert.fingerprint.like(f"{CHECKPOINT_ALERT_PREFIX}%"),
+            ~Alert.fingerprint.like(f"{RESEARCH_ALERT_PREFIX}%"),
             Alert.created_at >= since,
             ~ack_exists,
         )

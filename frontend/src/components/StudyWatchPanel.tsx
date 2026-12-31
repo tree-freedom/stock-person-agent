@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Alert, Button, DatePicker, Empty, Input, Spin, message } from 'antd'
 import { PlusOutlined } from '@ant-design/icons'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -7,6 +8,7 @@ import type { ResearchWatchItem } from '../types'
 
 interface StudyWatchPanelProps {
   projectId: number
+  securityId: number
   onChanged?: () => void
 }
 
@@ -28,9 +30,11 @@ interface WatchRowProps {
     payload: { content?: string; due_date?: string | null },
   ) => Promise<boolean>
   onDelete: (item: ResearchWatchItem) => Promise<boolean>
+  onConvert: (item: ResearchWatchItem) => Promise<void>
+  onOpenCheckpoint: () => void
 }
 
-function WatchRow({ item, busy, onUpdate, onDelete }: WatchRowProps) {
+function WatchRow({ item, busy, onUpdate, onDelete, onConvert, onOpenCheckpoint }: WatchRowProps) {
   const [text, setText] = useState(item.content)
   useEffect(() => {
     setText(item.content)
@@ -80,6 +84,25 @@ function WatchRow({ item, busy, onUpdate, onDelete }: WatchRowProps) {
           disabled={busy}
           aria-label={'到期日：' + item.content}
         />
+        {item.converted_to_checkpoint ? (
+          <Button
+            type="link"
+            size="small"
+            className="study-watch-converted"
+            onClick={onOpenCheckpoint}
+          >
+            已转判断点 · 去看
+          </Button>
+        ) : (
+          <Button
+            size="small"
+            className="study-watch-convert"
+            loading={busy}
+            onClick={() => void onConvert(item)}
+          >
+            转成判断点
+          </Button>
+        )}
         <Button
           danger
           type="text"
@@ -98,7 +121,8 @@ function WatchRow({ item, busy, onUpdate, onDelete }: WatchRowProps) {
  * 项目页「要盯的事」子块：一行一条，可填到期日；增删改即时保存。
  * 这一批只记录清单，「转成判断点」和到期提醒放到后续批次。
  */
-export default function StudyWatchPanel({ projectId, onChanged }: StudyWatchPanelProps) {
+export default function StudyWatchPanel({ projectId, securityId, onChanged }: StudyWatchPanelProps) {
+  const navigate = useNavigate()
   const [items, setItems] = useState<ResearchWatchItem[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState('')
@@ -163,6 +187,23 @@ export default function StudyWatchPanel({ projectId, onChanged }: StudyWatchPane
     } catch (error) {
       message.error(error instanceof Error ? error.message : '保存失败')
       return false
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const convert = async (item: ResearchWatchItem) => {
+    if (busyId !== null) return
+    setBusyId(item.id)
+    try {
+      const result = await api.researchConvertWatchItem(item.id)
+      setItems((prev) =>
+        sortItems(prev.map((row) => (row.id === item.id ? result.watch_item : row))),
+      )
+      onChanged?.()
+      message.success(result.created ? '已转成个股页判断点' : '这条已经在判断点里了')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '转判断点失败')
     } finally {
       setBusyId(null)
     }
@@ -236,6 +277,8 @@ export default function StudyWatchPanel({ projectId, onChanged }: StudyWatchPane
               busy={busyId === item.id}
               onUpdate={update}
               onDelete={remove}
+              onConvert={convert}
+              onOpenCheckpoint={() => navigate('/security/' + securityId + '?tab=thesis')}
             />
           ))}
         </div>
@@ -250,7 +293,7 @@ export default function StudyWatchPanel({ projectId, onChanged }: StudyWatchPane
         />
       )}
       <div className="study-watch-hint">
-        一行一条，可填到期日；这里先记录清单，到期提醒与「转成判断点」放到后续批次。
+        一行一条，可填到期日；到期会在今天页提醒。点「转成判断点」进个股页判断清单，参加自动复核。
       </div>
     </div>
   )

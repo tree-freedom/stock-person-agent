@@ -4314,6 +4314,9 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .app-content .todo-group-head { padding: 8px 14px; flex-wrap: wrap; gap: 6px 10px; }
   .app-content .today-main .todo-company-title { flex-wrap: wrap; gap: 2px 8px; flex: 1 1 auto; }
   .app-content .today-main .todo-company-card .todo-event { flex-direction: column; align-items: stretch; gap: 8px; }
+  .app-content .today-main .todo-single-card { flex-direction: column; align-items: stretch; }
+  .app-content .today-main .todo-single-card .todo-body { flex: 0 0 auto; width: 100%; }
+  .app-content .today-main .todo-single-card .todo-acts { width: 100%; justify-content: flex-start; }
   .app-content .today-main .todo-acts { flex-wrap: wrap; justify-content: flex-start; gap: 4px; }
   .app-content .today-main .todo-act,
   .app-content .today-main .todo-event-acts .todo-act { min-height: var(--touch-min); padding: 0 10px; }
@@ -5459,4 +5462,60 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .study-note-history-head { flex-wrap: wrap; gap: 6px 8px; }
   .study-note-history-list { max-height: min(56vh, 420px); }
   .study-note-history-row .ant-btn { min-height: var(--touch-min); }
+}
+
+
+/* 研究工作台批 5：复核提醒、转判断点、计划/复盘里的研究项目 */
+.today-research-head {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.today-research-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+}
+.today-research-item:hover .today-plan-title strong { color: var(--accent, #7cb8ff); }
+.review-page .review-row.review-projects { grid-column: 1 / -1; }
+.review-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.review-project {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.review-project:hover { border-color: var(--accent, #7cb8ff); }
+.review-project-name { font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+.review-project-name small { color: var(--muted); font-weight: 400; }
+.review-project-meta { font-size: var(--fs-1); color: var(--muted); }
+.study-watch-convert,
+.study-watch-converted { min-height: 32px; }
+@media (max-width: 720px) {
+  .study-watch-convert,
+  .study-watch-converted { min-height: 44px; }
+  .today-research-item { display: flex; align-items: center; min-height: var(--touch-min); }
+  .review-project { min-height: var(--touch-min); }
 }

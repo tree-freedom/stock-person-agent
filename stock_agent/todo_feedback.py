@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from stock_agent.criteria import FEEDBACK_REASONS
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     AgentBlocker,
     Alert,
     AlertAck,
@@ -144,6 +145,8 @@ def _resolve_target(db: Session, target_type: str, target_id: int) -> dict[str, 
         fingerprint = row.fingerprint or ""
         if fingerprint.startswith(CHECKPOINT_ALERT_PREFIX):
             kind = "checkpoint"
+        elif fingerprint.startswith(RESEARCH_ALERT_PREFIX):
+            kind = "research"
         elif row.document_id is None:
             kind = "valuation"
         else:

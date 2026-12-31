@@ -34,6 +34,7 @@ from stock_agent import (
     kernel,
     plans,
     reit_valuation_api,
+    research,
     research_api,
     research_collect,
     security_registration_api,
@@ -90,6 +91,7 @@ from stock_agent.criteria import (
 from stock_agent.database import (
     ACCOUNT_SIM,
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     Alert,
     AlertAck,
     Analysis,
@@ -524,6 +526,8 @@ def _alert_json(db: Session, alert: Alert, ack: AlertAck | None = None) -> dict:
     fingerprint = alert.fingerprint or ""
     if fingerprint.startswith(CHECKPOINT_ALERT_PREFIX):
         kind = "checkpoint"
+    elif fingerprint.startswith(RESEARCH_ALERT_PREFIX):
+        kind = "research"
     elif alert.document_id is None:
         kind = "valuation"
     else:
@@ -647,6 +651,7 @@ def dashboard(db: DbSession):
         .where(
             or_(
                 Alert.fingerprint.like(f"{CHECKPOINT_ALERT_PREFIX}%"),
+                Alert.fingerprint.like(f"{RESEARCH_ALERT_PREFIX}%"),
                 and_(
                     Alert.document_id.is_not(None),
                     Alert.level.in_(("critical", "important")),
@@ -717,6 +722,7 @@ def dashboard(db: DbSession):
     active_plans = plans.list_plans(db)
     open_blockers = plans.list_open_blockers(db, settings)
     today_items = today_feed.list_today_items(db)
+    research_projects = research.list_projects(db)
     return {
         "status": {
             "ark_configured": llm_configured(settings),
@@ -756,6 +762,7 @@ def dashboard(db: DbSession):
         "blockers": open_blockers,
         "today_items": today_items,
         "today_date": today_feed.current_date(),
+        "research_projects": research_projects,
     }
 
 

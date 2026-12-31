@@ -462,6 +462,15 @@ def update_watch_item(
         raise _http_error(exc) from exc
 
 
+@router.post("/watch-items/{item_id}/convert")
+def convert_watch_item(item_id: int, db: DbSession) -> dict[str, Any]:
+    """把一条要盯的事一键转成个股页判断点（验证项）；重复点幂等，跨账号 404。"""
+    try:
+        return research.convert_watch_item_to_checkpoint(db, item_id)
+    except (research.ResearchNotFound, research.ResearchInvalid) as exc:
+        raise _http_error(exc) from exc
+
+
 @router.delete("/watch-items/{item_id}")
 def delete_watch_item(item_id: int, db: DbSession) -> dict[str, Any]:
     try:

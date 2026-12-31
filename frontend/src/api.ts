@@ -698,6 +698,15 @@ export const api = {
     request<{ ok: boolean; deleted_id: number }>(`/api/research/watch-items/${itemId}`, {
       method: 'DELETE',
     }),
+  researchConvertWatchItem: (itemId: number) =>
+    request<{
+      ok: boolean
+      created: boolean
+      watch_item: ResearchWatchItem
+      checkpoint: { id: number; security_id: number; text: string; status: string; due_at: string | null }
+    }>(`/api/research/watch-items/${itemId}/convert`, {
+      method: 'POST',
+    }),
   reitValuationLoadExample: (name = '') =>
     request<ReitValuationProfile>('/api/reit-valuations/example/load', {
       method: 'POST',

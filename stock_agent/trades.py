@@ -1371,7 +1371,10 @@ def _research_map(db: Session) -> dict[tuple[str, str], list[str]]:
         for row in db.scalars(select(Security)).all()
     }
     mapping: dict[tuple[str, str], list[str]] = defaultdict(list)
-    query = select(Analysis.security_id, Analysis.created_at)
+    # 只算真正的研报；转判断点时建的 research_watch 占位不算「出过研报」
+    query = select(Analysis.security_id, Analysis.created_at).where(
+        Analysis.analysis_type == "deep_research"
+    )
     for security_id, created_at in db.execute(query).all():
         key = securities.get(security_id)
         if key is None:

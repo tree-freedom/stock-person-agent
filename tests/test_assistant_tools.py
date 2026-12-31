@@ -670,7 +670,16 @@ def test_mark_alert_handled_limits_to_valuation_signals(session) -> None:
         body="判断点",
         sent=False,
     )
-    session.add_all([valuation, notice, checkpoint])
+    research_alert = Alert(
+        security_id=1,
+        document_id=None,
+        fingerprint="research:watch:1:2026-12-31",
+        level="info",
+        title="研究复核提醒",
+        body="研究复核",
+        sent=False,
+    )
+    session.add_all([valuation, notice, checkpoint, research_alert])
     session.commit()
 
     blocked = assistant_tools.call(
@@ -680,9 +689,10 @@ def test_mark_alert_handled_limits_to_valuation_signals(session) -> None:
     assert session.get(AlertAck, valuation.id) is None
 
     assistant_permissions.grant(session, "manage_signals")
-    for wrong in (notice, checkpoint):
+    for wrong in (notice, checkpoint, research_alert):
         bad = assistant_tools.call(session, "mark_alert_handled", {"alert_id": wrong.id})
         assert "只能处理估值信号" in bad["error"]
+        assert "研究复核" in bad["error"]
         assert session.get(AlertAck, wrong.id) is None
     ok = assistant_tools.call(session, "mark_alert_handled", {"alert_id": valuation.id})
     assert ok["ok"] is True

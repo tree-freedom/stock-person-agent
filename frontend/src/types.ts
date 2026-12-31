@@ -257,7 +257,7 @@ export interface AlertItem {
   document_id: number | null
   /** 公告原文链接；估值信号 / 判断点提醒或没有关联公告时为空串。 */
   source_url: string
-  kind: 'valuation' | 'notice' | 'checkpoint'
+  kind: 'valuation' | 'notice' | 'checkpoint' | 'research'
   level: AlertLevel
   title: string
   body: string
@@ -552,6 +552,7 @@ export interface DashboardData {
   blockers: BlockerItem[]
   today_items: TodayFeedItem[]
   today_date: string
+  research_projects?: ResearchProject[]
 }
 
 export interface FeishuIntegrationStatus {

@@ -22,6 +22,7 @@ from stock_agent import repository
 from stock_agent.config import Settings, get_settings
 from stock_agent.database import (
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     AgentBlocker,
     AgentPlan,
     Alert,
@@ -254,7 +255,11 @@ def collect_pool(db: Session, settings: Settings | None = None) -> dict[str, Any
     notice_count = valuation_count = checkpoint_count = 0
     for row in alerts:
         security = _security_dict(db, row.security_id)
-        if (row.fingerprint or "").startswith(CHECKPOINT_ALERT_PREFIX):
+        fingerprint = row.fingerprint or ""
+        if fingerprint.startswith(RESEARCH_ALERT_PREFIX):
+            # 研究复核提醒只在今天/待办卡出现，不进今日推荐候选池，避免同一条提醒出现两次
+            continue
+        if fingerprint.startswith(CHECKPOINT_ALERT_PREFIX):
             if checkpoint_count >= MAX_CHECKPOINTS:
                 continue
             checkpoint_count += 1

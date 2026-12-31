@@ -27,6 +27,7 @@ from stock_agent.connections import llm_configured
 from stock_agent.database import (
     ACCOUNT_REAL,
     CHECKPOINT_ALERT_PREFIX,
+    RESEARCH_ALERT_PREFIX,
     AgentBlocker,
     AgentPlan,
     Alert,
@@ -453,6 +454,8 @@ def _unhandled_alerts(db: Session, limit: int = 10) -> list[dict[str, Any]]:
         security = db.get(Security, row.security_id)
         if (row.fingerprint or "").startswith(CHECKPOINT_ALERT_PREFIX):
             kind = "checkpoint"
+        elif (row.fingerprint or "").startswith(RESEARCH_ALERT_PREFIX):
+            kind = "research"
         elif row.document_id is None:
             kind = "valuation"
         else:
@@ -540,6 +543,38 @@ def latest_candidates(db: Session, per_market: int = 4) -> list[dict[str, Any]]:
     return items
 
 
+def _research_project_facts(db: Session, limit: int = 10) -> list[dict[str, Any]]:
+    """当前账号的研究项目摘要：计划引擎据此知道哪些票正在研究、什么时候复核。"""
+    from stock_agent import research
+
+    try:
+        projects = research.list_projects(db)
+    except Exception as exc:  # noqa: BLE001 - 研究项目读不到不挡计划
+        logger.warning("计划读取研究项目失败：%s", exc)
+        return []
+    items: list[dict[str, Any]] = []
+    for row in projects[:limit]:
+        security = row.get("security") or {}
+        counts = row.get("counts") or {}
+        items.append(
+            {
+                "market": security.get("market", ""),
+                "code": security.get("code", ""),
+                "name": security.get("name", ""),
+                "status": row.get("status", ""),
+                "status_label": row.get("status_label", ""),
+                "next_review_date": row.get("next_review_date"),
+                "last_researched_at": row.get("last_researched_at"),
+                "materials": counts.get("materials", 0),
+                "steps_done": counts.get("steps_done", 0),
+                "steps_total": counts.get("steps_total", 0),
+                "watch_items": counts.get("watch_items", 0),
+                "note_chars": counts.get("note_chars", 0),
+            }
+        )
+    return items
+
+
 def collect_plan_facts(db: Session, settings: Settings | None = None) -> dict[str, Any]:
     """给计划引擎的事实快照：只读、确定性，不调模型。"""
     settings = settings or get_settings()
@@ -592,6 +627,7 @@ def collect_plan_facts(db: Session, settings: Settings | None = None) -> dict[st
         "trigger_events": _pending_trigger_events(db),
         "candidates": latest_candidates(db),
         "recent_trades": _recent_trades(db),
+        "research_projects": _research_project_facts(db),
         "data_as_of": {
             "valuation": valuation_as_of,
             "candidate_scan": scan_dates,

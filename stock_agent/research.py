@@ -15,14 +15,20 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from stock_agent.database import (
+    RESEARCH_REVIEW_ALERT_PREFIX,
+    RESEARCH_WATCH_ALERT_PREFIX,
+    Alert,
+    AlertAck,
+    Analysis,
+    Checkpoint,
     Document,
     ResearchCollectStatus,
     ResearchMaterial,
@@ -128,6 +134,26 @@ def _validate_choice(value: str | None, labels: dict[str, str], *, field: str) -
 
 def _validate_status(value: str | None) -> str:
     return _validate_choice(value, PROJECT_STATUS_LABELS, field="项目状态")
+
+
+def _drop_pending_research_alerts(db: Session, patterns: list[str]) -> int:
+    """删掉当前账号下指纹匹配这些前缀、还没处理的提醒；已处理的历史不动。"""
+    if not patterns:
+        return 0
+    acked = select(AlertAck.alert_id).where(AlertAck.alert_id == Alert.id).exists()
+    rows = list(
+        db.scalars(
+            select(Alert).where(
+                or_(*(Alert.fingerprint.like(pattern) for pattern in patterns)),
+                ~acked,
+            )
+        ).all()
+    )
+    for row in rows:
+        db.delete(row)
+    if rows:
+        db.flush()
+    return len(rows)
 
 
 def _security_brief(security: Security | None) -> dict[str, Any] | None:
@@ -320,6 +346,7 @@ def enter_project(
 
 def update_project(db: Session, project_id: int, changes: dict[str, Any]) -> dict[str, Any]:
     row = get_project_row(db, project_id)
+    old_review = row.next_review_date
     if "status" in changes:
         row.status = _validate_status(changes["status"])
     if "last_researched_at" in changes:
@@ -328,6 +355,10 @@ def update_project(db: Session, project_id: int, changes: dict[str, Any]) -> dic
         row.next_review_date = _validate_date(
             changes["next_review_date"], field="下次复核日"
         )
+        if row.next_review_date != old_review:
+            _drop_pending_research_alerts(
+                db, [f"{RESEARCH_REVIEW_ALERT_PREFIX}{row.id}:%"]
+            )
     if "missing_note" in changes:
         row.missing_note = changes["missing_note"] or ""
     row.updated_at = utcnow()
@@ -342,6 +373,17 @@ def delete_project(db: Session, project_id: int) -> dict[str, Any]:
     收集进度不删的话，SQLite 复用项目主键时新项目会继承旧的 running 状态。
     """
     row = get_project_row(db, project_id)
+    watch_ids = [
+        int(item.id)
+        for item in db.scalars(
+            select(ResearchWatchItem).where(ResearchWatchItem.project_id == row.id)
+        ).all()
+    ]
+    _drop_pending_research_alerts(
+        db,
+        [f"{RESEARCH_REVIEW_ALERT_PREFIX}{row.id}:%"]
+        + [f"{RESEARCH_WATCH_ALERT_PREFIX}{wid}:%" for wid in watch_ids],
+    )
     deleted = {
         "steps": 0,
         "materials": 0,
@@ -1051,6 +1093,8 @@ def update_watch_item(
     db: Session, item_id: int, changes: dict[str, Any]
 ) -> dict[str, Any]:
     row = _get_watch_item_row(db, item_id)
+    old_due = row.due_date
+    old_converted = bool(row.converted_to_checkpoint)
     if "content" in changes:
         text = (changes["content"] or "").strip()
         if not text:
@@ -1068,6 +1112,17 @@ def update_watch_item(
     if "checkpoint_id" in changes:
         value = changes["checkpoint_id"]
         row.checkpoint_id = int(value) if value is not None else None
+    if (
+        ("due_date" in changes and row.due_date != old_due)
+        or (
+            "converted_to_checkpoint" in changes
+            and row.converted_to_checkpoint
+            and not old_converted
+        )
+    ):
+        _drop_pending_research_alerts(
+            db, [f"{RESEARCH_WATCH_ALERT_PREFIX}{row.id}:%"]
+        )
     row.updated_at = utcnow()
     db.commit()
     db.refresh(row)
@@ -1076,6 +1131,246 @@ def update_watch_item(
 
 def delete_watch_item(db: Session, item_id: int) -> dict[str, Any]:
     row = _get_watch_item_row(db, item_id)
+    _drop_pending_research_alerts(
+        db, [f"{RESEARCH_WATCH_ALERT_PREFIX}{row.id}:%"]
+    )
     db.delete(row)
     db.commit()
     return {"ok": True, "deleted_id": item_id}
+
+
+# ---------------------------------------------------------------- 批 5：研报背景与转判断点
+
+REPORT_MATERIAL_LIMIT = 20
+REPORT_MATERIAL_EXCERPT_CHARS = 300
+REPORT_NOTE_EXCERPT_CHARS = 1500
+REPORT_CONTEXT_MAX_CHARS = 6000
+
+
+def report_context(
+    db: Session,
+    security_id: int,
+    *,
+    max_chars: int = REPORT_CONTEXT_MAX_CHARS,
+) -> dict[str, Any] | None:
+    """当前账号这只票的研究项目背景：资料摘要 + 笔记摘录（批 5 研报带上）。
+
+    只读当前会话绑定的账号：项目、资料、笔记都走 UserOwned 作用域过滤，
+    别的账号即使有同一只票的项目也读不到。没有项目返回 None。
+    """
+    project = db.scalar(
+        select(ResearchProject).where(ResearchProject.security_id == int(security_id))
+    )
+    if project is None:
+        return None
+    rows = list(
+        db.scalars(
+            select(ResearchMaterial)
+            .where(ResearchMaterial.project_id == project.id)
+            .order_by(ResearchMaterial.fetched_at.desc(), ResearchMaterial.id.desc())
+            .limit(REPORT_MATERIAL_LIMIT)
+        ).all()
+    )
+    materials: list[dict[str, Any]] = []
+    for row in rows:
+        content = " ".join((row.content or "").split())
+        excerpt = content[:REPORT_MATERIAL_EXCERPT_CHARS]
+        if len(content) > REPORT_MATERIAL_EXCERPT_CHARS:
+            excerpt += "…"
+        materials.append(
+            {
+                "title": (row.title or "")[:200],
+                "category": MATERIAL_CATEGORY_LABELS.get(row.category, row.category),
+                "source": (row.source or "")[:80],
+                "evidence_level": EVIDENCE_LEVEL_LABELS.get(
+                    row.evidence_level, row.evidence_level
+                ),
+                "user_provided": bool(row.user_provided),
+                "excerpt": excerpt,
+            }
+        )
+    note = db.scalar(select(ResearchNote).where(ResearchNote.project_id == project.id))
+    note_content = (note.content or "").strip() if note is not None else ""
+    note_excerpt = note_content[:REPORT_NOTE_EXCERPT_CHARS]
+    if len(note_content) > REPORT_NOTE_EXCERPT_CHARS:
+        note_excerpt += "…"
+    data: dict[str, Any] = {
+        "project_id": project.id,
+        "status": project.status,
+        "next_review_date": project.next_review_date or None,
+        "materials": materials,
+        "note_excerpt": note_excerpt,
+        "note_chars": len(note_content),
+    }
+    # 总长度封顶：按固定顺序循环收缩，保证最终 JSON 真正不超过 max_chars
+    def _raw_len(payload: dict[str, Any]) -> int:
+        return len(json.dumps(payload, ensure_ascii=False, default=str))
+
+    if _raw_len(data) > max_chars:
+        data["truncated"] = True
+        # 1) 先收笔记摘录，最低留 120 字
+        while _raw_len(data) > max_chars and len(data["note_excerpt"]) > 120:
+            data["note_excerpt"] = data["note_excerpt"][
+                : max(120, len(data["note_excerpt"]) // 2)
+            ]
+        # 2) 再逐级收紧每条资料的摘要
+        for limit in (150, 80, 40, 20):
+            if _raw_len(data) <= max_chars:
+                break
+            for item in data["materials"]:
+                if len(item["excerpt"]) > limit:
+                    item["excerpt"] = item["excerpt"][:limit]
+        # 3) 资料从后往前丢，默认至少留 1 条
+        while _raw_len(data) > max_chars and len(data["materials"]) > 1:
+            data["materials"].pop()
+        # 4) 极端上限时把笔记清空，仍超再丢最后一条资料，保证循环终止
+        while _raw_len(data) > max_chars and data["note_excerpt"]:
+            data["note_excerpt"] = data["note_excerpt"][
+                : len(data["note_excerpt"]) // 2
+            ]
+        while _raw_len(data) > max_chars and data["materials"]:
+            data["materials"].pop()
+    return data
+
+
+def mark_project_researched(
+    db: Session,
+    security_id: int,
+    *,
+    next_review_date: str | None = None,
+) -> dict[str, Any] | None:
+    """研报写完后回写当前账号这只票的研究项目：上次研究时间、已出结论、下次复核日。
+
+    没有项目就不新建；下次复核日取研报 valid_until（格式不对忽略）。
+    """
+    project = db.scalar(
+        select(ResearchProject).where(ResearchProject.security_id == int(security_id))
+    )
+    if project is None:
+        return None
+    old_review = project.next_review_date
+    now = utcnow()
+    project.last_researched_at = now
+    project.status = "concluded"
+    if next_review_date:
+        try:
+            valid = _validate_date(next_review_date, field="下次复核日")
+        except ResearchInvalid:
+            valid = None
+        if valid:
+            project.next_review_date = valid
+    if project.next_review_date != old_review:
+        _drop_pending_research_alerts(
+            db, [f"{RESEARCH_REVIEW_ALERT_PREFIX}{project.id}:%"]
+        )
+    project.updated_at = now
+    db.commit()
+    db.refresh(project)
+    return project_json(db, project)
+
+
+def convert_watch_item_to_checkpoint(db: Session, item_id: int) -> dict[str, Any]:
+    """把一条「要盯的事」一键转成个股页判断点（验证项），幂等。
+
+    转出来的判断点属于当前账号：进入个股页「判断」页签，参与定时复核；
+    已经转过的再点一次返回原来的判断点，不重复建。
+    """
+    row = _get_watch_item_row(db, item_id)
+    project = get_project_row(db, row.project_id)
+    # 转成判断点后由判断点复核接管，旧的要盯到期提醒作废
+    _drop_pending_research_alerts(
+        db, [f"{RESEARCH_WATCH_ALERT_PREFIX}{row.id}:%"]
+    )
+    if row.converted_to_checkpoint and row.checkpoint_id is not None:
+        existing = db.get(Checkpoint, int(row.checkpoint_id))
+        if existing is not None:
+            return {
+                "ok": True,
+                "created": False,
+                "watch_item": watch_item_json(row),
+                "checkpoint": _converted_checkpoint_json(existing),
+            }
+    due_at: datetime | None = None
+    if row.due_date:
+        try:
+            due_at = datetime.strptime(row.due_date, "%Y-%m-%d").replace(tzinfo=UTC)
+        except ValueError:
+            due_at = None
+    analysis = db.scalar(
+        select(Analysis)
+        .where(
+            Analysis.security_id == project.security_id,
+            Analysis.analysis_type == "deep_research",
+        )
+        .order_by(Analysis.version.desc(), Analysis.id.desc())
+        .limit(1)
+    )
+    if analysis is None:
+        # checkpoints.analysis_id 非空：还没有研报时建一条人工来源占位，
+        # 不影响研报计数（只数 deep_research），也不伪造行情/判断内容。
+        analysis = Analysis(
+            security_id=project.security_id,
+            analysis_type="research_watch",
+            version=1,
+            model="manual",
+            data_as_of=date.today().isoformat(),
+            payload_json="{}",
+        )
+        db.add(analysis)
+        db.flush()
+    text = (row.content or "").strip()
+    checkpoint = db.scalar(
+        select(Checkpoint).where(
+            Checkpoint.analysis_id == analysis.id,
+            Checkpoint.kind == "verification",
+            Checkpoint.text == text,
+        )
+    )
+    created = False
+    if checkpoint is None:
+        checkpoint = Checkpoint(
+            security_id=project.security_id,
+            analysis_id=analysis.id,
+            version=analysis.version or 1,
+            kind="verification",
+            source_scenario="",
+            text=text,
+            detail="来自研究项目的「要盯的事」",
+            check_type="manual",
+            check_op="",
+            check_value=None,
+            due_at=due_at,
+            status="open",
+            needs_review=False,
+            evidence_note="",
+            resolve_note="",
+        )
+        db.add(checkpoint)
+        db.flush()
+        created = True
+    now = utcnow()
+    row.converted_to_checkpoint = True
+    row.checkpoint_id = int(checkpoint.id)
+    row.converted_at = row.converted_at or now
+    row.updated_at = now
+    db.commit()
+    db.refresh(row)
+    db.refresh(checkpoint)
+    return {
+        "ok": True,
+        "created": created,
+        "watch_item": watch_item_json(row),
+        "checkpoint": _converted_checkpoint_json(checkpoint),
+    }
+
+
+def _converted_checkpoint_json(row: Checkpoint) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "security_id": row.security_id,
+        "kind": row.kind,
+        "kind_label": "验证项",
+        "text": row.text,
+        "status": row.status,
+        "due_at": _iso(row.due_at),
+    }

@@ -22,6 +22,7 @@ const JOB_LABEL: Record<string, string> = {
   today_feed: '今日推荐',
   db_backup: '数据库备份',
   research_batch: '批量研究',
+  research_reminders: '研究复核提醒',
 }
 
 const jobLabel = (name: string) =>
