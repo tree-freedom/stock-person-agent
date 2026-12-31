@@ -578,6 +578,136 @@ def test_revoke_pending_or_rejected_is_conflict(accounts_env):
     assert response.status_code == 409, response.text
 
 
+def test_repropose_and_reapprove_after_revoke_without_references(accounts_env):
+    """无引用撤销（标的行已删）：同一代码可再次提议、批准，两表重新写成 REIT。"""
+    owner = _owner_client()
+    first = _propose(owner, code="508988", name="撤销后再登记的REIT")
+    _approve(owner, first["id"])
+    revoked = owner.post(
+        f"/api/securities/registration-requests/{first['id']}/revoke"
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["result"]["security_kept"] is False
+    with accounts_env.factory() as db:
+        uni = db.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508988"))
+        assert uni is not None and uni.is_active is False and uni.industry == "未知"
+        assert db.scalar(select(Security).where(Security.code == "508988")) is None
+
+    again = _propose(owner, code="508988", name="撤销后再登记的REIT")
+    assert again["id"] != first["id"]
+    assert again["status"] == "pending"
+    reapproved = _approve(owner, again["id"])
+    assert reapproved["record"]["status"] == "approved"
+    assert reapproved["record"]["decided_by"] == "owner"
+    assert reapproved["security"]["industry"] == "REIT"
+    assert reapproved["record"]["security_id"] == reapproved["security"]["id"]
+
+    with accounts_env.factory() as db:
+        uni = db.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508988"))
+        assert uni is not None and uni.is_active is True and uni.industry == "REIT"
+        sec = db.scalar(select(Security).where(Security.code == "508988"))
+        assert sec is not None and sec.industry == "REIT"
+        assert db.get(SecurityRegistrationRequest, first["id"]).status == "revoked"
+        assert db.get(SecurityRegistrationRequest, first["id"]).security_id is None
+
+
+def test_repropose_and_reapprove_after_revoke_with_references_reuses_row(accounts_env):
+    """有引用撤销（标的行保留、停用、未知）：再次批准在原行上更新并重新启用。"""
+    owner = _owner_client()
+    first = _propose(owner, code="508987", name="有引用撤销后再登记")
+    approved = _approve(owner, first["id"])
+    security_id = approved["security"]["id"]
+    with accounts_env.factory() as db:
+        database.bind_user_scope(db, 1)
+        db.add(Watchlist(security_id=security_id, active=True))
+        db.commit()
+
+    revoked = owner.post(
+        f"/api/securities/registration-requests/{first['id']}/revoke"
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["result"]["security_kept"] is True
+    with accounts_env.factory() as db:
+        sec = db.get(Security, security_id)
+        assert sec is not None and sec.industry == "未知"
+        uni = db.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508987"))
+        assert uni is not None and uni.is_active is False and uni.industry == "未知"
+
+    again = _propose(owner, code="508987", name="有引用撤销后再登记")
+    assert again["id"] != first["id"]
+    assert again["status"] == "pending"
+    reapproved = _approve(owner, again["id"])
+    assert reapproved["record"]["status"] == "approved"
+    assert reapproved["record"]["security_id"] == security_id
+    assert reapproved["security"]["id"] == security_id
+    assert reapproved["security"]["industry"] == "REIT"
+
+    with accounts_env.factory() as db:
+        sec = db.get(Security, security_id)
+        assert sec is not None and sec.industry == "REIT"
+        assert len(db.scalars(select(Security).where(Security.code == "508987")).all()) == 1
+        uni = db.scalar(select(SecurityUniverse).where(SecurityUniverse.code == "508987"))
+        assert uni is not None and uni.is_active is True and uni.industry == "REIT"
+        database.bind_user_scope(db, 1)
+        assert db.scalar(select(Watchlist).where(Watchlist.security_id == security_id)) is not None
+
+
+def test_active_registered_or_other_industry_still_rejected(accounts_env):
+    """启用中、已登记或别的真实行业仍然拒绝重复提议。"""
+    owner = _owner_client()
+    with accounts_env.factory() as db:
+        db.add_all(
+            [
+                SecurityUniverse(
+                    market="A",
+                    code="508986",
+                    symbol="508986.SH",
+                    name="启用中的池子行",
+                    industry="未知",
+                    pinyin="",
+                    is_active=True,
+                ),
+                SecurityUniverse(
+                    market="A",
+                    code="508985",
+                    symbol="508985.SH",
+                    name="停用但别的行业",
+                    industry="银行",
+                    pinyin="YH",
+                    is_active=False,
+                ),
+                SecurityUniverse(
+                    market="A",
+                    code="508984",
+                    symbol="508984.SH",
+                    name="停用但已标REIT",
+                    industry="REIT",
+                    pinyin="",
+                    is_active=False,
+                ),
+            ]
+        )
+        db.commit()
+    for code in ("508986", "508985", "508984"):
+        response = owner.post(
+            "/api/securities/registration-requests",
+            json={"code": code, "name": "重复提议"},
+        )
+        assert response.status_code == 422, (code, response.text)
+        assert "已在标的池里或已登记" in response.json()["detail"]
+
+    registered = _propose(owner, code="508983", name="已登记REIT")
+    _approve(owner, registered["id"])
+    response = owner.post(
+        "/api/securities/registration-requests",
+        json={"code": "508983", "name": "已登记的再提议"},
+    )
+    assert response.status_code == 422, response.text
+    assert "已在标的池里或已登记" in response.json()["detail"]
+    with accounts_env.factory() as db:
+        assert len(db.scalars(select(SecurityRegistrationRequest)).all()) == 1
+
+
 def test_list_marks_can_revoke_only_for_manual_approved(accounts_env):
     owner = _owner_client()
     created = _propose(owner, code="508990", name="列表里的REIT")

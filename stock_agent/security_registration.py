@@ -3,6 +3,8 @@
 约束：
 - 提议只检查代码格式、市场（目前只支持 A 股公募 REIT）、是否已在标的池里或已登记，
   然后写一条 pending 记录并返回确认卡；绝不写 securities / security_universe；
+  撤销后留下的状态（池子行停用且行业「未知」，有引用时 securities 行也退为「未知」）
+  允许再次提议，批准时在原行上重新启用并写回 REIT；启用中、已登记或别的真实行业照旧拒绝；
 - 批准 / 拒绝 / 撤销只看记录状态，接口层统一校验主人角色；
 - 批准在同一个事务里调用 reit_registry.register_reit_security 写两张表，并把记录改成
   approved（记批准人与时间、security_id）；重复批准返回已有结果，不重复写；
@@ -138,6 +140,15 @@ def _security_by_code(
     return row
 
 
+def _is_revoked_universe(row: SecurityUniverse | None) -> bool:
+    """撤销补登记后留下的池子行：已停用，且行业已退回「未知」。"""
+    return (
+        row is not None
+        and not row.is_active
+        and (row.industry or "").strip() == "未知"
+    )
+
+
 def _is_manual_reit_universe(row: SecurityUniverse | None) -> bool:
     """人工补登记的 REIT 池子行：行业是 REIT 且拼音为空（同步行会写首字母）。"""
     return (
@@ -225,7 +236,10 @@ def _normalize_proposal(
     security = _security_by_code(
         db, market=parsed_market, code=clean_code, symbol=symbol
     )
-    if universe is not None or security is not None:
+    revoked_leftover = _is_revoked_universe(universe) and (
+        security is None or (security.industry or "").strip() == "未知"
+    )
+    if not revoked_leftover and (universe is not None or security is not None):
         raise RegistrationInvalid(
             f"代码 {clean_code} 已在标的池里或已登记，不能重复提议补登记"
         )
