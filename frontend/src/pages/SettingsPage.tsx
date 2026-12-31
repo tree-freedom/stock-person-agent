@@ -5,6 +5,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons'
 import ModelSettings from '../components/ModelSettings'
 import ModelSetupNotice from '../components/ModelSetupNotice'
 import PreferencePanel from '../components/PreferencePanel'
+import SecurityRegistrationPanel from '../components/SecurityRegistrationPanel'
 import { StateTag } from '../components/StateTag'
 import TasksPage from './TasksPage'
 import { isOwner, useAuth } from '../auth'
@@ -94,6 +95,14 @@ export default function SettingsPage() {
           </section>
         ) : null}
       </div>
+      {owner ? (
+        <section className="settings-section settings-registration-section">
+          <h2 className="settings-section-title">标的补登记记录</h2>
+          <Card className="settings-model-card">
+            <SecurityRegistrationPanel />
+          </Card>
+        </section>
+      ) : null}
     </div>
   )
 }

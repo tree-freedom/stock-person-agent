@@ -36,6 +36,7 @@ from stock_agent import (
     memory_document,
     reit_valuation_api,
     repository,
+    security_registration,
     todo_feedback,
 )
 from stock_agent.connections import llm_configured
@@ -94,6 +95,7 @@ TOOL_LABELS: dict[str, str] = {
     "list_checkpoints": "判断点清单",
     "read_document": "读取公告正文",
     "propose_price_trigger": "生成到价提醒建议",
+    "propose_security_registration": "生成补登记确认卡",
     "request_permission": "申请权限",
     "add_watchlist": "加入自选",
     "remove_watchlist": "移出自选",
@@ -299,6 +301,33 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "reason": {"type": "string"},
                 },
                 "required": ["permission", "reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_security_registration",
+            "description": (
+                "用户明确要求把某只标的补登记成公募 REIT 时调用：只检查代码格式、市场（目前只支持"
+                "沪深 A 股公募 REIT）以及是否已在标的池里或已登记，然后写一条待主人确认的补登记记录"
+                "并生成确认卡（代码、名称、推测板块、市场、原因）。不写 securities、不写 "
+                "security_universe，不需要申请任何长期权限。用户没给名称时也要直接调用，name 可以"
+                "不传或留空，系统会先用代码作临时名称，不要停下来追问名称。助手没有批准工具：调用后"
+                "必须告诉用户点卡片上的「确认补登记」才会写入，不能说已经登记或已经提交完成。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string"},
+                    "name": {"type": "string"},
+                    "market": {"type": "string", "description": "默认 A（沪深）"},
+                    "reason": {
+                        "type": "string",
+                        "description": "为什么认为它是公募 REIT，最多 120 字",
+                    },
+                },
+                "required": ["code"],
             },
         },
     },
@@ -641,7 +670,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "缺项时工具返回 ready=false 与 missing，照实告诉用户还缺哪几项并请用户补，不出数。"
                 "所有沪深公募 REIT 通用：到期年可选、可填期末残值；"
                 "股票、ETF 等非 REIT 标的没有这个功能；"
-                "未登记的 REIT 要让用户去个股页手工登记，助手不能替用户登记。"
+                "未登记的 REIT 要告诉用户可以调用 propose_security_registration 生成补登记确认卡，"
+                "等主人在卡片上点确认后才会登记；助手不能直接登记，也不能说已经登记。"
                 "回复时结果统一叫「按假设算的现值区间」并带上「按你填的假设算出来的数，不构成投资建议」，"
                 "不能说成估值结论、目标价或买卖建议。"
             ),
@@ -709,7 +739,8 @@ TOOL_SPECS: list[dict[str, Any]] = [
                 "scenarios（每档 {name, years, cashflows, terminal_value}；terminal_value 是"
                 "最后一年额外回收/残值/退出价，可选）、discount_rate_low / discount_rate_high"
                 "（或 discount_range）、default_buy_price、sources。缺项或非法会报错，不要编数；"
-                "只支持已登记公募 REIT，未登记请用户去个股页手工登记，助手不能替用户登记。"
+                "只支持已登记公募 REIT；未登记时告诉用户可以提议补登记"
+                "（生成确认卡，主人点确认后才写入），助手不能直接登记。"
                 "保存成功后如要给现值区间，必须再调用 calculate_reit_valuation 算，不能编结果。"
             ),
             "parameters": {
@@ -1758,7 +1789,8 @@ REIT_VALUATION_UNSUPPORTED = (
     "只支持公募 REIT；股票、ETF 等非 REIT 标的没有这个功能。"
 )
 REIT_VALUATION_REGISTER_HINT = (
-    "请用户到该标的的个股页手工登记为公募 REIT，助手不能替用户登记。"
+    "请用户让助理调用 propose_security_registration 生成补登记确认卡，"
+    "由主人在卡片上点「确认补登记」后再试；助手不能直接登记，也没有批准工具。"
 )
 _VALUATION_KEYS = (
     "name",
@@ -1865,7 +1897,8 @@ def _reit_target_precheck(db: Session, args: dict[str, Any]) -> dict[str, Any] |
     return {
         "error": (
             f"{code} 不是已登记的公募 REIT；{REIT_VALUATION_UNSUPPORTED}"
-            "如果它确实是公募 REIT，请用户到个股页手工登记。"
+            "如果它确实是公募 REIT，可以让助理调用 propose_security_registration "
+            "生成补登记确认卡，由主人在卡片上点「确认补登记」。"
         ),
         "supported": False,
         "hint": REIT_VALUATION_UNSUPPORTED,
@@ -2073,6 +2106,57 @@ def _delete_reit_valuation_profile(db: Session, args: dict[str, Any]) -> dict[st
     }
 
 
+def _propose_security_registration(
+    db: Session, args: dict[str, Any], context: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """只生成补登记确认卡（写一条 pending 记录），绝不写标的表、不带批准。"""
+    if not security_registration.current_is_owner(db):
+        return {
+            "error": "只有主人账号可以提议补登记标的；当前账号不能补登记，也没有生成待批准记录。",
+            "forbidden": True,
+        }
+    ctx = context or {}
+    code = args.get("code")
+    name = args.get("name")
+    if not str(name or "").strip():
+        # 用户只说「把 508999 补登记成 REIT」没给名称时也不卡住：先用代码作临时名称
+        name = str(code or "").strip()
+    try:
+        row, created = security_registration.create_request(
+            db,
+            code=code,
+            name=name,
+            reason=args.get("reason"),
+            market=args.get("market") or "A",
+            conversation_id=_int_arg(ctx.get("conversation_id")),
+            message_id=_int_arg(ctx.get("message_id")),
+        )
+    except security_registration.RegistrationError as exc:
+        return {"error": str(exc)}
+    data = security_registration.request_json(db, row)
+    proposal = {
+        "action": "register_security",
+        "request_id": data["id"],
+        "code": data["code"],
+        "symbol": data["symbol"],
+        "name": data["name"],
+        "market": data["market"],
+        "proposed_industry": data["proposed_industry"],
+        "reason": data["reason"],
+        "expires_at": data["expires_at"],
+    }
+    message = (
+        "已生成补登记确认卡，等主人在卡片上点「确认补登记」后才会写入标的表；"
+        "不要对用户说已经登记。"
+    )
+    if not created:
+        message = (
+            "这个代码已有一条待批准的补登记记录，已复用原记录生成确认卡；"
+            "等主人在卡片上点「确认补登记」后才会写入标的表，不要说已经登记。"
+        )
+    return {"ok": True, "proposal": proposal, "message": message}
+
+
 _HANDLERS = {
     "get_security_brief": _get_security_brief,
     "get_security_financials": _get_security_financials,
@@ -2080,6 +2164,7 @@ _HANDLERS = {
     "list_checkpoints": _list_checkpoints,
     "read_document": _read_document,
     "propose_price_trigger": _propose_price_trigger,
+    "propose_security_registration": _propose_security_registration,
     "get_valuation": _get_valuation,
     "request_permission": _request_permission,
     "add_watchlist": _add_watchlist,
@@ -2108,12 +2193,15 @@ def call(
     name: str,
     arguments: dict[str, Any] | None = None,
     settings: Any = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """执行一个助理工具；任何异常都变成 {"error": ...} 交回模型。"""
     args = arguments or {}
     try:
         if name == "start_research":
             return _start_research(db, args, settings)
+        if name == "propose_security_registration":
+            return _propose_security_registration(db, args, context)
         handler = _HANDLERS.get(name)
         if handler is not None:
             return handler(db, args)

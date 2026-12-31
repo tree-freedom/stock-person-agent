@@ -36,7 +36,6 @@ from stock_agent.database import (
 from stock_agent.reit_registry import (
     is_reit,
     normalize_reit_code,
-    register_reit_security,
     registered_reit_security,
 )
 from stock_agent.reit_valuation import (
@@ -171,7 +170,7 @@ def _resolve_security(
             raise HTTPException(404, "标的不存在")
         if not registered_reit_security(db, security):
             if is_reit(security.industry):
-                raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+                raise ReitValuationError("这个标的还没登记为公募 REIT，请先由主人确认补登记")
             raise ReitValuationError("只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能")
         return security
     if code is not None and str(code).strip():
@@ -187,10 +186,10 @@ def _resolve_security(
                 )
             )
         if security is None:
-            raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+            raise ReitValuationError("这个标的还没登记为公募 REIT，请先由主人确认补登记")
         if not registered_reit_security(db, security):
             if is_reit(security.industry):
-                raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+                raise ReitValuationError("这个标的还没登记为公募 REIT，请先由主人确认补登记")
             raise ReitValuationError("只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能")
         return security
     if allow_missing:
@@ -595,7 +594,7 @@ def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
         raise HTTPException(
             422,
             f"{info['code']} 还没登记为公募 REIT，"
-            "请先同步标的池或手工登记，登记完成后再载入示例",
+            "请先同步标的池或完成补登记，登记完成后再载入示例",
         )
     try:
         state = {
@@ -643,18 +642,13 @@ def load_example(payload: ExampleLoadIn, db: DbSession) -> dict[str, Any]:
 
 @router.post("/securities", dependencies=[Depends(auth.require_owner)])
 def register_security(payload: RegisterReitIn, db: DbSession) -> dict[str, Any]:
-    """手工登记 REIT：填代码和名称，系统补成 508001.SH 并把行业标成 REIT。"""
-    try:
-        security = register_reit_security(
-            db,
-            code=payload.code,
-            name=payload.name,
-            market=payload.market or "A",
-        )
-    except ReitValuationError as exc:
-        db.rollback()
-        raise HTTPException(422, str(exc)) from exc
-    return {"ok": True, "security": _security_brief(security)}
+    """旧的手工登记接口已停用：统一走「提议 → 主人批准」（补登记记录）。"""
+    _ = payload, db
+    raise HTTPException(
+        410,
+        "直接登记接口已停用：请改为提议补登记，并由主人在补登记确认卡或"
+        "设置 → 标的补登记记录里批准",
+    )
 
 
 # ---------------------------------------------------------------- 假设方案
@@ -795,7 +789,7 @@ def calculate(payload: ReitCalculateIn, db: DbSession) -> dict[str, Any]:
             security = db.get(Security, profile.security_id)
             if security is not None and not registered_reit_security(db, security):
                 if is_reit(security.industry):
-                    raise ReitValuationError("这个标的还没登记为公募 REIT，请先手工登记")
+                    raise ReitValuationError("这个标的还没登记为公募 REIT，请先由主人确认补登记")
                 raise ReitValuationError(
                     "只支持公募 REIT，股票、ETF 等非 REIT 标的没有这个功能"
                 )

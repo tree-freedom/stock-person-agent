@@ -5212,3 +5212,50 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .index-card-refresh { min-height: 36px; }
 }
 
+
+
+/* ==========================================================================
+   批 3：标的补登记记录（设置页，只主人可见）
+   ========================================================================== */
+.settings-registration-section { margin-top: 18px; min-width: 0; }
+.registration-panel { min-width: 0; }
+.registration-panel--loading {
+  display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  color: var(--muted); font-size: var(--fs-2);
+}
+.registration-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.registration-item {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  padding: 10px 12px; border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-s); background: var(--surface-2);
+}
+.registration-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 8px; min-width: 0;
+}
+.registration-name {
+  min-width: 0; color: var(--ink); font-size: var(--fs-3); font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.registration-symbol {
+  margin-left: 8px; color: var(--muted); font-family: var(--font-mono);
+  font-size: var(--fs-1); font-variant-numeric: tabular-nums;
+}
+.registration-meta,
+.registration-events {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; min-width: 0;
+  color: var(--muted); font-size: var(--fs-1); line-height: 1.5; overflow-wrap: anywhere;
+}
+.registration-line { font-size: var(--fs-2); line-height: 1.5; overflow-wrap: anywhere; }
+.registration-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.registration-hint { color: var(--muted); font-size: var(--fs-1); line-height: 1.5; overflow-wrap: anywhere; }
+.registration-empty {
+  margin: 8px 0 0; text-align: center; color: var(--muted);
+  font-size: var(--fs-2); line-height: 1.55; overflow-wrap: anywhere;
+}
+@media (max-width: 1079px) {
+  .app-content .settings-registration-section { margin-top: 16px; }
+  .app-content .registration-item { padding: 10px; }
+  .app-content .registration-actions .ant-btn { min-height: var(--touch-min); padding: 0 12px; }
+}
+

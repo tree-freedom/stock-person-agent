@@ -91,9 +91,18 @@ def normalize_reit_code(raw: str) -> tuple[str, str, str]:
 
 
 def register_reit_security(
-    session: Session, *, code: str, name: str, market: str = "A"
+    session: Session,
+    *,
+    code: str,
+    name: str,
+    market: str = "A",
+    commit: bool = True,
 ) -> Security:
-    """手工登记一只公募 REIT：补符号、写标的池与已建档标的、行业标 REIT。"""
+    """手工登记一只公募 REIT：补符号、写标的池与已建档标的、行业标 REIT。
+
+    只允许主人批准补登记（security_registration.approve_request）时调用；
+    commit=False 时只写进当前事务，由调用方把批准记录和标的写入放在同一个提交里。
+    """
     clean_market = (market or "A").strip().upper()
     if clean_market != "A":
         raise ReitValuationError("目前只支持沪深公募 REIT（市场填 A）")
@@ -177,8 +186,11 @@ def register_reit_security(
         if not security.sector_template:
             security.sector_template = "general"
 
-    session.commit()
-    session.refresh(security)
+    if commit:
+        session.commit()
+        session.refresh(security)
+    else:
+        session.flush()
     return security
 
 

@@ -1,4 +1,4 @@
-import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData } from './types'
+import type { ActivityAutonomy, ActivityFeedback, ActivityOverview, AdminUser, AssistantConversation, AssistantConversationDetail, AssistantEvent, AuthMe, BackupInfo, BlockerItem, BriefData, CheckpointItem, ClaimItem, ConnectionItem, ConnectionsData, CriterionItem, CriterionSuggestion, CriterionUpdateResult, DashboardData, DataSourceHealth, FeishuConnectSession, FeishuIntegrationStatus, FrameworkCandidate, FrameworkData, FrameworkInsight, IndustryCandidates, IndustryCatalog, KlineData, LlmProfilePayload, LlmRuntimeSettings, MemoryDocument, MemoryRefreshResult, MemoryRevision, MinuteData, ModelRoleConfig, NoticesData, OpenedSecurity, PendingSignal, PlanItem, PlansRefreshResult, PreferenceNote, PreferenceProfile, ProfileView, ResearchStatus, ScreenerCondition, ScreenerFilterResult, ScreenerMetrics, ScreenerMoversResult, ScreenerPreset, FinancialsData, PeersData, ReturnsData, SecurityDetailData, SecuritySearchItem, StatsData, SentinelCandidateItem, SentinelEchoSummary, SentinelFeedbackResult, SentinelScanStatus, SentinelSnapshot, SettingsData, SimAccount, SimOrder, ThesisData, TodayFeedItem, TodayFeedRefreshResult, TodoFeedbackResult, TradeImportPreview, TradeImportResult, TradeItem, TrainingQuote, TrainingRuleItem, TrainingRulesView, TrainingSummary, PositionItem, TriggerDirection, TriggerItem, TriggerListData, TriggerStatus, WatchingSummary, WatchlistItem, ReitValuationPayload, ReitValuationProfile, ReitValuationResult, OfficialIndexesData, SecurityRegistrationRecord, SecurityRegistrationApproveResult, SecurityRegistrationRevokeResult } from './types'
 
 // 公网挂在 /stock-agent/ 下时，API 也要带同一前缀；本地根路径时 BASE 为空串。
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -589,6 +589,26 @@ export const api = {
       null,
       handlers,
       '重新生成失败',
+    ),
+  // 标的补登记记录（只主人）：列表与批准 / 忽略 / 撤销，服务端校验主人角色
+  securityRegistrationRequests: () =>
+    request<{ items: SecurityRegistrationRecord[] }>(
+      '/api/securities/registration-requests',
+    ),
+  securityRegistrationApprove: (id: number) =>
+    request<SecurityRegistrationApproveResult>(
+      `/api/securities/registration-requests/${id}/approve`,
+      { method: 'POST' },
+    ),
+  securityRegistrationReject: (id: number) =>
+    request<{ ok: boolean; record: SecurityRegistrationRecord }>(
+      `/api/securities/registration-requests/${id}/reject`,
+      { method: 'POST' },
+    ),
+  securityRegistrationRevoke: (id: number) =>
+    request<SecurityRegistrationRevokeResult>(
+      `/api/securities/registration-requests/${id}/revoke`,
+      { method: 'POST' },
     ),
   // 公募 REIT「按假设算账」：假设方案增删改查、不保存的试算、508001 示例
   reitValuationLoadExample: (name = '') =>
