@@ -3,7 +3,8 @@
 范围（本批只做底座）：
 - 研究项目 research_projects：按账号 + 标的，一只票一个项目（唯一约束 + 进入幂等）；
 - 步骤 research_steps、资料 research_materials、笔记 research_notes、要盯的事
-  research_watch_items 都按 project_id 挂在项目下，删除项目时一起删；
+  research_watch_items 都按 project_id 挂在项目下，删除项目时一起删（批 2 的收集进度
+  research_collect_status 同样随项目删除）；
 - 全部继承 UserOwned，由作用域会话自动按账号过滤；跨账号按 id 访问一律 404；
 - 笔记留改动历史（快照存在 research_notes.history_json，不另建第 6 张表），
   有长度上限，超限直接拒绝；
@@ -23,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from stock_agent.database import (
     Document,
+    ResearchCollectStatus,
     ResearchMaterial,
     ResearchNote,
     ResearchProject,
@@ -45,6 +47,9 @@ MATERIAL_CATEGORY_LABELS: dict[str, str] = {
     "financial_report": "财报",
     "news": "新闻",
     "industry_peer": "行业同业",
+    # 批 2 自动收集会写这两类；只新增取值，原有分类与校验不变
+    "market": "行情",
+    "index": "指数",
     "upload": "自己上传",
 }
 DEFAULT_MATERIAL_CATEGORY = "announcement"
@@ -332,19 +337,24 @@ def update_project(db: Session, project_id: int, changes: dict[str, Any]) -> dic
 
 
 def delete_project(db: Session, project_id: int) -> dict[str, Any]:
-    """删除项目，并把它的步骤、资料、笔记、要盯的事一起删掉。"""
+    """删除项目，并把它的步骤、资料、笔记、要盯的事和资料收集进度一起删掉。
+
+    收集进度不删的话，SQLite 复用项目主键时新项目会继承旧的 running 状态。
+    """
     row = get_project_row(db, project_id)
     deleted = {
         "steps": 0,
         "materials": 0,
         "notes": 0,
         "watch_items": 0,
+        "collect_status": 0,
     }
     for model, key in (
         (ResearchStep, "steps"),
         (ResearchMaterial, "materials"),
         (ResearchNote, "notes"),
         (ResearchWatchItem, "watch_items"),
+        (ResearchCollectStatus, "collect_status"),
     ):
         children = list(
             db.scalars(select(model).where(model.project_id == row.id)).all()

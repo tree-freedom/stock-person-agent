@@ -4,7 +4,7 @@
 - 未登录 401（沿用全局登录中间件）；跨账号按 id 读写一律 404（不是 403），
   主人也读不到别人的项目、资料与笔记；
 - 项目按 (账号, 标的) 唯一：POST /projects 幂等，重复进入返回已有项目（created=false）；
-- 删除项目会一并删掉它的步骤、资料、笔记和要盯的事；
+- 删除项目会一并删掉它的步骤、资料、笔记、要盯的事和资料收集进度；
 - 笔记有长度上限（20000 字），超限回 422，并留改动历史（快照在笔记行内）；
 - 不调模型、不做自动收集、不做转判断点。
 """
@@ -14,12 +14,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from stock_agent import research
-from stock_agent.database import get_db
+from stock_agent import research, research_collect
+from stock_agent.config import get_settings
+from stock_agent.database import get_db, session_user_id
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 
@@ -179,6 +180,63 @@ def delete_project(project_id: int, db: DbSession) -> dict[str, Any]:
         return research.delete_project(db, project_id)
     except research.ResearchNotFound as exc:
         raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------- 自动收集
+
+
+@router.post("/projects/{project_id}/collect")
+def start_collect(
+    project_id: int, tasks: BackgroundTasks, db: DbSession
+) -> dict[str, Any]:
+    """发起资料收集后台任务；重复或并发点只起一个任务，其余 409，跨账号 404。"""
+    try:
+        project = research.get_project_row(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    uid = session_user_id(db)
+    if uid is None:
+        raise HTTPException(401, "当前会话没有绑定用户作用域")
+    # 数据库层原子占用：并发请求只有一个能改成 running，其余直接 409，不起第二个任务
+    project_token = research_collect.project_token_of(project)
+    if not research_collect.claim_collect_start(project_id, uid):
+        current = research_collect.read_collect_status(db, project_id)
+        stage = current["stage"] or "准备"
+        raise HTTPException(
+            409,
+            f"该项目的资料收集正在进行（{stage}），完成后再发起",
+        )
+    research_collect.mark_project_collecting(
+        db, project_id, project_token=project_token
+    )
+    tasks.add_task(
+        research_collect.run_research_collect_job,
+        get_settings(),
+        project_id,
+        uid,
+        project_token,
+    )
+    return {"ok": True, "message": "资料收集任务已开始"}
+
+
+@router.get("/projects/{project_id}/collect/status")
+def collect_status(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        research.get_project_row(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    return research_collect.read_collect_status(db, project_id)
+
+
+@router.post("/projects/{project_id}/collect/cancel")
+def cancel_collect(project_id: int, db: DbSession) -> dict[str, Any]:
+    try:
+        research.get_project_row(db, project_id)
+    except research.ResearchNotFound as exc:
+        raise _http_error(exc) from exc
+    if not research_collect.request_collect_cancel(db, project_id):
+        raise HTTPException(409, "当前没有进行中的资料收集")
+    return {"ok": True, "message": "已请求暂停，当前步骤结束后退出"}
 
 
 # ---------------------------------------------------------------- 步骤
