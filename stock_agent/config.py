@@ -86,14 +86,17 @@ class Settings:
         "OPPORTUNITY_STRONG_MODEL", "kimi-k3.1-pro"
     )
     # 单次小流水线模型调用超时（秒）；失败 / 超时按降级处理并留痕，不无限等待。
+    # L4 一次成稿最多 10 条实测约 79 秒（7 条约 44 秒），默认 180 秒留足余量，
+    # 避免正常完整成稿被 60 秒超时误杀；可用 OPPORTUNITY_LLM_TIMEOUT_SECONDS 覆盖。
     opportunity_llm_timeout_seconds: float = float(
-        os.getenv("OPPORTUNITY_LLM_TIMEOUT_SECONDS", "60")
+        os.getenv("OPPORTUNITY_LLM_TIMEOUT_SECONDS", "180")
     )
     # 小 JSON 任务默认低推理强度（实测默认档容易长篇思考吃满 max_tokens 返回空正文）；
     # 留空 = 不传 reasoning_effort，模型不支持该参数时客户端会自动去掉参数重试一次。
     opportunity_reasoning_effort: str = os.getenv("OPPORTUNITY_REASONING_EFFORT", "low")
     # 模型结果缓存：输入（层 / 模型 / prompt 版本 / 事实摘要 / 公告摘录）不变就复用，
-    # 与 30 天发送去重分开；成功默认 7 天、失败 / 解析失败默认 6 小时后失效。
+    # 与 30 天发送去重分开；成功默认 7 天、调用失败默认 6 小时、
+    # 解析 / 校验失败最长 30 分钟后失效（避免坏输出长时间挡住重试）。
     opportunity_cache_enabled: bool = _bool("OPPORTUNITY_CACHE_ENABLED", True)
     opportunity_cache_ttl_hours: int = int(os.getenv("OPPORTUNITY_CACHE_TTL_HOURS", "168"))
     opportunity_cache_failure_ttl_minutes: int = int(
