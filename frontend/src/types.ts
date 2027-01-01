@@ -2418,3 +2418,68 @@ export interface ResearchStepsTable {
   total: number
   markdown: string
 }
+
+/** 机会邮件（第 3 批底座）：设置页开关、通道 / 预算状态与检查留痕。 */
+export interface OpportunityMailBudget {
+  configured: boolean
+  status: string
+  message: string
+  daily_fuel_budget: number
+  used_fuel: number
+  remaining_fuel: number
+  day: string
+  unit: string
+  monthly_reference_fuel: number
+  env_name: string
+  used_tokens: number
+  calls: number
+}
+
+export interface OpportunityMailChannel {
+  configured: boolean
+  host: string
+  port: number
+  to_masked: string
+  source: string
+  env_file: string
+  env_file_exists: boolean
+  error: string
+}
+
+export interface OpportunityMailRun {
+  id: number
+  status: string
+  reason: string
+  candidate_count: number
+  sent_count: number
+  skipped_dedup: number
+  skipped_dismissed: number
+  fuel_budget: number
+  fuel_used: number
+  budget_day: string
+  ran_at: string
+  detail: Record<string, unknown>
+}
+
+export interface OpportunityMailStatus {
+  enabled: boolean
+  default_enabled: boolean
+  switch_key: string
+  mail_channel: OpportunityMailChannel
+  budget: OpportunityMailBudget
+  pipeline_ready: boolean
+  pipeline_note: string
+  max_items_per_email: number
+  dedup_days: number
+  disclaimer: string
+  last_run: OpportunityMailRun | null
+  runs: OpportunityMailRun[]
+}
+
+export interface OpportunityMailTestResult {
+  ok: boolean
+  detail: string
+  receipt: string
+  subject: string
+  to_masked: string
+}

@@ -19,6 +19,7 @@ from stock_agent.hk_fundamentals import (
 )
 from stock_agent.industry_data import sync_a_industries_job, sync_hk_industries
 from stock_agent.memory_maintenance import run_scheduled_refresh
+from stock_agent.opportunity_mail import run_scheduled_opportunity_mail
 from stock_agent.plans import run_scheduled_plans
 from stock_agent.research_reminders import run_research_reminders
 from stock_agent.services import monitor_all, send_weekly_digest
@@ -68,6 +69,19 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         coalesce=True,
         max_instances=1,
         misfire_grace_time=3 * 3600,
+    )
+    # 机会邮件：每小时固定 :25 看一次（错开 :05/:10/:20/:35/:40/:50 等任务）。
+    # 开关默认关闭；关闭 / 预算未配置或超限 / 无新命中时安静不动作；本批只收集候选并留痕，
+    # 不绕过第 4 批核查流程发未经核查的选股结论邮件。
+    scheduler.add_job(
+        run_scheduled_opportunity_mail,
+        CronTrigger(minute=25, timezone=tz),
+        args=[settings],
+        id="opportunity_mail",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=1800,
     )
     # 重算证据：等 18:10 的扫描跑完（面板那时已经在内存里），
     # 看哪些维度真的分得开我买的和全市场。只写证据，不改今天的顺序。

@@ -60,6 +60,19 @@ class Settings:
     kernel_min_wake_minutes: int = int(os.getenv("AGENT_KERNEL_MIN_WAKE_MINUTES", "10"))
     kernel_max_wake_minutes: int = int(os.getenv("AGENT_KERNEL_MAX_WAKE_MINUTES", "720"))
     app_base_url: str = os.getenv("APP_BASE_URL", "http://127.0.0.1:8766")
+    # 机会邮件复用服务器 alert-mail 的 QQ SMTP 配置（.env，600 权限）：
+    # 容器内默认读 /data/alert-mail.env；部署时把可读的 alert-mail .env 挂到这里，
+    # 或用 ALERT_MAIL_ENV_FILE 指向实际路径。只读 SMTP_* 键，不打印任何密钥。
+    alert_mail_env_file: Path = Path(
+        os.getenv("ALERT_MAIL_ENV_FILE", "/data/alert-mail.env")
+    )
+    # 机会邮件每日预算：单位是 Agent 燃料值/天，不是 token。
+    # 200 档（Medium）官方活动页每月 100,000 Agent 燃料值（Small 20,000 × 5），
+    # 按主人规则 ÷7 取整 14285（向下取整，7 天合计 99,995 不超月额度）；
+    # 0 = 未配置 / 关闭，行为固定为「只出 L1 规则筛结果，不调模型、不发机会邮件」。
+    opportunity_daily_fuel_budget: int = int(
+        os.getenv("OPPORTUNITY_DAILY_FUEL_BUDGET", "14285")
+    )
     price_poll_minutes: int = int(os.getenv("PRICE_POLL_MINUTES", "5"))
     notification_dispatch_seconds: int = int(os.getenv("NOTIFICATION_DISPATCH_SECONDS", "30"))
     # 自选股"明显低估"的线：现价低于目标价区间中值多少个百分点才算机会。

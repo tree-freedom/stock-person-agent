@@ -4,6 +4,7 @@ import { Button, Card } from 'antd'
 import { ArrowLeftOutlined } from '@ant-design/icons'
 import ModelSettings from '../components/ModelSettings'
 import ModelSetupNotice from '../components/ModelSetupNotice'
+import OpportunityMailPanel from '../components/OpportunityMailPanel'
 import PreferencePanel from '../components/PreferencePanel'
 import SecurityRegistrationPanel from '../components/SecurityRegistrationPanel'
 import { StateTag } from '../components/StateTag'
@@ -84,6 +85,14 @@ export default function SettingsPage() {
               <h2 className="settings-section-title">研究模型</h2>
               <Card className="settings-model-card">
                 <ModelSettings />
+              </Card>
+            </section>
+          ) : null}
+          {owner ? (
+            <section className="settings-section settings-opportunity-section">
+              <h2 className="settings-section-title">机会邮件</h2>
+              <Card className="settings-model-card">
+                <OpportunityMailPanel />
               </Card>
             </section>
           ) : null}
