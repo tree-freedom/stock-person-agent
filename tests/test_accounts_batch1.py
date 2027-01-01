@@ -122,6 +122,8 @@ LATER_PERSONAL_TABLES = {
     "research_notes",
     "research_watch_items",
     "research_collect_status",
+    # 每日规则筛（L1，0 模型）命中结果：与红利每日筛选共用一张表
+    "daily_screen_hits",
 }
 EXPECTED_PERSONAL_TABLES = (
     LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}

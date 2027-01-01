@@ -88,6 +88,8 @@ from stock_agent.criteria import (
 from stock_agent.criteria import (
     score_panel as criteria_score_panel,
 )
+from stock_agent.daily_screen import list_hits as daily_screen_list_hits
+from stock_agent.daily_screen import overview as daily_screen_overview
 from stock_agent.database import (
     ACCOUNT_SIM,
     CHECKPOINT_ALERT_PREFIX,
@@ -763,6 +765,7 @@ def dashboard(db: DbSession):
         "today_items": today_items,
         "today_date": today_feed.current_date(),
         "research_projects": research_projects,
+        "daily_screen": daily_screen_overview(db),
     }
 
 
@@ -1560,6 +1563,29 @@ def screen_preset_delete(preset_id: int, db: DbSession):
     db.delete(row)
     db.commit()
     return {"ok": True}
+
+
+@app.get("/api/daily-screen/overview")
+def daily_screen_overview_api(db: DbSession):
+    """每日筛选（L1 规则筛）的规则清单与各规则/市场最新命中数（今天页摘要用）。"""
+    return daily_screen_overview(db)
+
+
+@app.get("/api/daily-screen")
+def daily_screen_list(
+    db: DbSession,
+    rule: str = "dividend",
+    market: ScreenMarket = "A",
+    limit: int = 20,
+    offset: int = 0,
+):
+    """找股页「每日筛选」：某条规则在某市场的最新命中，默认前 20、可展开全部。"""
+    try:
+        return daily_screen_list_hits(
+            db, rule=rule, market=market, limit=limit, offset=offset
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/industries")

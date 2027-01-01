@@ -552,6 +552,7 @@ export interface DashboardData {
   blockers: BlockerItem[]
   today_items: TodayFeedItem[]
   today_date: string
+  daily_screen?: DailyScreenOverview
   research_projects?: ResearchProject[]
 }
 
@@ -1497,6 +1498,45 @@ export interface ScreenerMoversResult {
   period?: string
   market?: string
   state?: { status: string; stage?: string; elapsed?: number; error?: string }
+}
+
+/** 每日筛选一条命中：规则 + 市场 + 代码 + 快照 + 标注（缺数据 / 已在自选 / 已持仓 / 金融）。 */
+export interface DailyScreenItem {
+  id: number
+  rank: number
+  market: string
+  code: string
+  name: string
+  industry: string
+  scan_date: string
+  snapshot: Record<string, unknown>
+  notes: string[]
+}
+
+/** 每日筛选某条规则某市场的最新结果（默认前 20，可展开全部）。 */
+export interface DailyScreenResponse {
+  rule: string
+  rule_label: string
+  market: string
+  market_label: string
+  available: boolean
+  scan_date: string
+  total: number
+  offset: number
+  limit: number
+  items: DailyScreenItem[]
+  notes: string[]
+  run_detail: string
+  run_at: string
+}
+
+/** 每日筛选规则清单与各规则各市场最新条数（今天页摘要用）。 */
+export interface DailyScreenOverview {
+  scan_date: string
+  counts: Record<string, Record<string, number>>
+  rules: { key: string; label: string; short: string; markets: string[] }[]
+  run_detail: string
+  run_at: string
 }
 
 /** 当前持仓：股数、成本、首次买入日。 */

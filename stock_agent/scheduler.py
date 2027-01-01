@@ -10,6 +10,7 @@ from stock_agent import kernel
 from stock_agent.backup import run_backup
 from stock_agent.config import Settings
 from stock_agent.criteria import run_scheduled_scan
+from stock_agent.daily_screen import run_scheduled_daily_screen
 from stock_agent.datasource import probe_and_store
 from stock_agent.evidence import refresh_evidence
 from stock_agent.hk_fundamentals import (
@@ -54,6 +55,19 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         coalesce=True,
         max_instances=1,
         misfire_grace_time=6 * 3600,
+    )
+    # 每日规则筛（L1，0 模型）：等 18:10 的扫描把面板放进缓存后，18:15 跑红利 /
+    # 破净 / 低估值 / 港股烟蒂四类硬筛，结果落 daily_screen_hits，供找股页「每日筛选」
+    # 与今天页摘要用；不调模型、不发邮件或外部消息。
+    scheduler.add_job(
+        run_scheduled_daily_screen,
+        CronTrigger(hour=18, minute=15, timezone=tz),
+        args=[settings],
+        id="daily_screen",
+        replace_existing=True,
+        coalesce=True,
+        max_instances=1,
+        misfire_grace_time=3 * 3600,
     )
     # 重算证据：等 18:10 的扫描跑完（面板那时已经在内存里），
     # 看哪些维度真的分得开我买的和全市场。只写证据，不改今天的顺序。

@@ -10,6 +10,8 @@ import { pnlClass } from '../trainingShared'
 import type {
   CriterionItem,
   CriterionSuggestion,
+  DailyScreenItem,
+  DailyScreenResponse,
   IndustryCandidates,
   ScreenerCondition,
   ScreenerFilterItem,
@@ -28,7 +30,7 @@ import OfficialIndexCard from '../components/OfficialIndexCard'
 import PoolFilter from '../components/PoolFilter'
 
 type MetricKey = keyof SentinelSnapshot
-type Mode = 'agent' | 'filter' | 'movers'
+type Mode = 'agent' | 'filter' | 'movers' | 'daily'
 /** 结果区两种看法：卡片看得全，列表看得多。选择记在本地，下次还按这个来。 */
 type View = 'card' | 'list'
 
@@ -59,6 +61,55 @@ const MOVER_LISTS: { label: string; value: MoverList }[] = [
   { label: '大盘股', value: 'mega_cap' },
   { label: '高股息', value: 'dividend' },
 ]
+
+/** 每日筛选的五条规则：和「红利筛选每日自动跑」共用同一张表、同一个页面。 */
+const DAILY_RULES: { key: string; label: string; markets: ('A' | 'HK')[] }[] = [
+  { key: 'dividend', label: '红利·条件一', markets: ['A', 'HK'] },
+  { key: 'dividend_buyback', label: '红利·条件二', markets: ['A'] },
+  { key: 'undervalued', label: '破净', markets: ['A', 'HK'] },
+  { key: 'low_valuation', label: '低估值', markets: ['A', 'HK'] },
+  { key: 'hk_cigar', label: '港股烟蒂', markets: ['HK'] },
+]
+
+/** 每套规则在表格里展示哪几个数：缺失显示「缺数据」，绝不显示成 0。 */
+const DAILY_METRICS: Record<string, { key: string; label: string; unit: string; digits: number }[]> = {
+  dividend: [
+    { key: 'dividend_yield_pct', label: '股息率', unit: '%', digits: 2 },
+    { key: 'pe_ttm', label: 'PE', unit: '', digits: 1 },
+    { key: 'pb', label: 'PB', unit: '', digits: 2 },
+  ],
+  dividend_buyback: [
+    { key: 'dividend_yield_pct', label: '股息率', unit: '%', digits: 2 },
+    { key: 'buyback_yield_pct', label: '回购收益率', unit: '%', digits: 2 },
+    { key: 'total_yield_pct', label: '合计回报', unit: '%', digits: 2 },
+  ],
+  undervalued: [
+    { key: 'pb', label: 'PB', unit: '', digits: 2 },
+    { key: 'pb_self', label: '自算PB', unit: '', digits: 2 },
+    { key: 'pe_ttm', label: 'PE', unit: '', digits: 1 },
+  ],
+  low_valuation: [
+    { key: 'pe_percentile_3y', label: 'PE三年分位', unit: '%', digits: 0 },
+    { key: 'pe_ttm', label: 'PE', unit: '', digits: 1 },
+    { key: 'pb', label: 'PB', unit: '', digits: 2 },
+  ],
+  hk_cigar: [
+    { key: 'pb', label: 'PB', unit: '', digits: 2 },
+    { key: 'mc_to_ncav', label: '市值/净资产', unit: '', digits: 2 },
+    { key: 'adj_ncav_to_mc', label: '调整净资产/市值', unit: '', digits: 2 },
+  ],
+}
+
+/** 一个快照数字：null / 非数字一律「缺数据」，不是 0。 */
+function dailyMetricText(
+  snapshot: Record<string, unknown>,
+  metric: { key: string; label: string; unit: string; digits: number },
+): { text: string; missing: boolean } {
+  const raw = snapshot[metric.key]
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return { text: '缺数据', missing: true }
+  if (metric.unit === '%') return { text: pct(raw, metric.digits), missing: false }
+  return { text: raw.toFixed(metric.digits) + (metric.unit ? ' ' + metric.unit : ''), missing: false }
+}
 
 /**
  * 卡片上「盯什么数字」：全部来自候选落库时带的快照，缺项显示 —。
@@ -208,11 +259,15 @@ export default function SentinelTodayPage() {
   const fromFilter = search.get('mode') === 'filter'
   // 从「市场榜单」链接进来直接落在榜单这一路
   const fromMovers = search.get('mode') === 'movers'
+  // 从今天页「每日筛选」摘要进来直接落在每日筛选这一路
+  const fromDaily = search.get('mode') === 'daily'
   const [items, setItems] = useState<SentinelCandidateItem[]>([])
   const [labels, setLabels] = useState<Record<string, string>>({})
   const [criteria, setCriteria] = useState<CriterionItem[]>([])
   // 三条路：按口径排名；自己现场组合条件筛；按固定榜单看全市场
-  const [mode, setMode] = useState<Mode>(fromFilter ? 'filter' : fromMovers ? 'movers' : 'agent')
+  const [mode, setMode] = useState<Mode>(
+    fromFilter ? 'filter' : fromMovers ? 'movers' : fromDaily ? 'daily' : 'agent',
+  )
   // 卡片 / 列表：同一条名单，两种密度
   const [view, setView] = useState<View>(readView)
   // 分页 / 加载更多：桌面上翻页器，手机上滚到底自动续。
@@ -268,6 +323,14 @@ export default function SentinelTodayPage() {
   const [moverSort, setMoverSort] = useState<{ key: MoverSortKey; order: 'ascend' | 'descend' } | null>(null)
   const moverSeqRef = useRef(0)
   const moverKeyRef = useRef('')
+
+  // 每日筛选：一条规则 × 一个市场；默认前 20，可展开全部
+  const [dailyRule, setDailyRule] = useState('dividend')
+  const [daily, setDaily] = useState<DailyScreenResponse | null>(null)
+  const [dailyLoading, setDailyLoading] = useState(false)
+  const [dailyError, setDailyError] = useState('')
+  const [dailyExpanded, setDailyExpanded] = useState(false)
+  const dailySeqRef = useRef(0)
 
   // 没有模型也能用：搜股、加自选、筛条件都是本地算的，只有「像谁」和一句话要模型
   const [hasModel, setHasModel] = useState(true)
@@ -573,6 +636,31 @@ export default function SentinelTodayPage() {
     void loadMovers()
   }, [mode, market, moverList, loadMovers])
 
+  /** 每日筛选：按规则和市场取最新结果；展开全部时一次取 2000 条。 */
+  const fetchDaily = useCallback(async (rule: string, mkt: 'A' | 'HK', expand: boolean) => {
+    const seq = dailySeqRef.current + 1
+    dailySeqRef.current = seq
+    setDailyLoading(true)
+    setDailyError('')
+    try {
+      const data = await api.dailyScreen(rule, mkt, expand ? 2000 : 20, 0)
+      if (seq !== dailySeqRef.current) return
+      setDaily(data)
+    } catch (error) {
+      if (seq === dailySeqRef.current) {
+        setDailyError(error instanceof Error ? error.message : '每日筛选没取到')
+      }
+    } finally {
+      if (seq === dailySeqRef.current) setDailyLoading(false)
+    }
+  }, [])
+
+  // 进每日筛选 / 换规则 / 换市场 / 展开收起时拉一次
+  useEffect(() => {
+    if (mode !== 'daily') return
+    void fetchDaily(dailyRule, market, dailyExpanded)
+  }, [mode, dailyRule, market, dailyExpanded, fetchDaily])
+
   /** 点卡片进个股页。 */
   const open = async (item: SentinelCandidateItem) => {
     const key = `${item.market}:${item.code}`
@@ -607,6 +695,21 @@ export default function SentinelTodayPage() {
       navigate(`/study/${security.id}?collect=1&from=deep_research`)
     } catch (error) {
       message.error(error instanceof Error ? error.message : '记不下这个表态')
+      setBusy('')
+    }
+  }
+
+  /** 每日筛选命中点「研究」：只在用户点的时候建研究项目并发起收集，不写候选表态。 */
+  const researchDaily = async (item: DailyScreenItem) => {
+    const key = `${item.market}:${item.code}`
+    if (busy) return
+    setBusy(key)
+    try {
+      const security = await api.openSecurity(item.market, item.code, item.industry ?? '')
+      setBusy('')
+      navigate(`/study/${security.id}?collect=1&from=daily_screen`)
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '打不开这只票')
       setBusy('')
     }
   }
@@ -1048,6 +1151,112 @@ export default function SentinelTodayPage() {
     },
   ]
 
+  // 每日筛选表：名称 / 关键数据 / 标注 / 操作；列少、横向滚动兜底，三档宽度都不溢出
+  const dailyColumns: TableProps<DailyScreenItem>['columns'] = [
+    {
+      title: '名称',
+      key: 'name',
+      width: 148,
+      render: (_: unknown, item: DailyScreenItem) => (
+        <div className="sentinel-cell-name">
+          <strong>{item.name}</strong>
+          <span className="sentinel-cell-code">{item.code}</span>
+          <span className="sentinel-cell-industry">{item.industry ?? ''}</span>
+        </div>
+      ),
+    },
+    {
+      title: '关键数据',
+      key: 'metrics',
+      render: (_: unknown, item: DailyScreenItem) => {
+        const metrics = DAILY_METRICS[dailyRule] ?? []
+        return (
+          <span className="daily-cell-metrics">
+            {metrics.map((metric) => {
+              const shown = dailyMetricText(item.snapshot ?? {}, metric)
+              return (
+                <span
+                  key={metric.key}
+                  className={'daily-metric' + (shown.missing ? ' missing' : '')}
+                >
+                  {metric.label} {shown.text}
+                </span>
+              )
+            })}
+          </span>
+        )
+      },
+    },
+    {
+      title: '标注',
+      key: 'notes',
+      width: 150,
+      render: (_: unknown, item: DailyScreenItem) => {
+        const notes = item.notes ?? []
+        if (!notes.length) return <span className="daily-note-none">—</span>
+        return (
+          <span className="daily-cell-notes">
+            {notes.map((note) => (
+              <span
+                key={note}
+                className={
+                  'daily-note' +
+                  (note === '已在自选' || note === '已持仓' || note === '金融' ? ' tag' : ' warn')
+                }
+              >
+                {note}
+              </span>
+            ))}
+          </span>
+        )
+      },
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 190,
+      render: (_: unknown, item: DailyScreenItem) => {
+        const key = `${item.market}:${item.code}`
+        return (
+          <span className="daily-acts">
+            <button
+              type="button"
+              className="my-act primary"
+              onClick={(event) => {
+                event.stopPropagation()
+                void openByCode(item.market, item.code, item.industry ?? '')
+              }}
+            >
+              看个股
+            </button>
+            <button
+              type="button"
+              className="my-act"
+              disabled={busy === key}
+              onClick={(event) => {
+                event.stopPropagation()
+                void researchDaily(item)
+              }}
+            >
+              研究
+            </button>
+            <button
+              type="button"
+              className="my-act"
+              disabled={addBusy === key || added[key]}
+              onClick={(event) => {
+                event.stopPropagation()
+                void addByCode(item.market, item.code, item.industry ?? '')
+              }}
+            >
+              {added[key] ? '已加' : '加自选'}
+            </button>
+          </span>
+        )
+      },
+    },
+  ]
+
   // 表头重排只在已取回的这 100 行里做；空值（停牌等）不参与排序，始终沉底
   const moverRows = useMemo(() => {
     const rows = movers?.items ?? []
@@ -1137,9 +1346,10 @@ export default function SentinelTodayPage() {
               { label: '按口径排名', value: 'agent' },
               { label: '自定义筛选', value: 'filter' },
               { label: '市场榜单', value: 'movers' },
+              { label: '每日筛选', value: 'daily' },
             ]}
           />
-          {mode !== 'movers' ? (
+          {mode !== 'movers' && mode !== 'daily' ? (
             <Segmented
               size="small"
               value={view}
@@ -1394,7 +1604,124 @@ export default function SentinelTodayPage() {
           ) : null}
         </>
       ) : null}
-      {mode !== 'movers' ? (
+      {mode === 'daily' ? (
+        <>
+          <div className="filter-board daily-board">
+            <div className="filter-row">
+              <Segmented
+                size="small"
+                value={market}
+                onChange={(value) => {
+                  setMarket(value as 'A' | 'HK')
+                  setDailyExpanded(false)
+                }}
+                options={[
+                  { label: 'A 股', value: 'A' },
+                  { label: '港股', value: 'HK' },
+                ]}
+              />
+              <div className="discover-chips">
+                {DAILY_RULES.map((rule) => (
+                  <button
+                    type="button"
+                    key={rule.key}
+                    className={'discover-chip' + (dailyRule === rule.key ? ' on' : '')}
+                    onClick={() => {
+                      setDailyRule(rule.key)
+                      setDailyExpanded(false)
+                    }}
+                  >
+                    {rule.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="daily-meta">
+              <span>
+                {daily?.scan_date
+                  ? `扫描日 ${daily.scan_date} · 共 ${daily.total} 只 · 运行于 ${dateTime(daily.run_at)}`
+                  : daily
+                    ? '还没有运行结果（每天 18:15 自动跑）'
+                    : '正在读取…'}
+              </span>
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                loading={dailyLoading}
+                onClick={() => void fetchDaily(dailyRule, market, dailyExpanded)}
+              >
+                刷新
+              </Button>
+            </div>
+          </div>
+          {daily?.notes?.length ? (
+            <div className="daily-notes">
+              {daily.notes.map((note) => (
+                <div key={note}>{note}</div>
+              ))}
+            </div>
+          ) : null}
+          {daily?.run_detail ? <div className="daily-run">本次运行：{daily.run_detail}</div> : null}
+          {dailyError ? (
+            <div className="sentinel-error movers-error">
+              <span>{dailyError}</span>
+              <button
+                type="button"
+                className="my-act"
+                onClick={() => void fetchDaily(dailyRule, market, dailyExpanded)}
+              >
+                重试
+              </button>
+            </div>
+          ) : null}
+          {dailyLoading && !daily ? <Skeleton active paragraph={{ rows: 5 }} /> : null}
+          {daily && !daily.available ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={`${daily.rule_label}暂不覆盖${daily.market_label}`}
+            />
+          ) : daily && daily.items.length ? (
+            <>
+              <Table<DailyScreenItem>
+                className="sentinel-table daily-table"
+                size="small"
+                columns={dailyColumns}
+                dataSource={daily.items}
+                loading={dailyLoading}
+                rowKey={(item) => `${item.market}:${item.code}`}
+                pagination={false}
+                scroll={{ x: 680 }}
+                onRow={(item) => ({
+                  onClick: () => void openByCode(item.market, item.code, item.industry ?? ''),
+                  style: { cursor: 'pointer' },
+                })}
+              />
+              <div className="daily-more">
+                <span className="sentinel-more-range">
+                  已显示 {daily.items.length} / 共 {daily.total} 只
+                </span>
+                {daily.total > 20 ? (
+                  <Button
+                    size="small"
+                    loading={dailyLoading}
+                    onClick={() => setDailyExpanded((prev) => !prev)}
+                  >
+                    {dailyExpanded ? '收起只看前 20' : `展开全部（共 ${daily.total} 只）`}
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          ) : daily && !dailyLoading ? (
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={
+                daily.scan_date ? '这条规则今天没有命中的票' : '还没有运行结果（每天 18:15 自动跑）'
+              }
+            />
+          ) : null}
+        </>
+      ) : null}
+      {mode === 'agent' || mode === 'filter' ? (
         <>
           {mode === 'agent' && scanning ? <div className="sentinel-scanning">正在重新扫描…</div> : null}
           {mode === 'agent' && scanError ? <div className="sentinel-error">扫描失败：{scanError}</div> : null}

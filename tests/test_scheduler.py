@@ -58,6 +58,20 @@ def test_criteria_scan_still_runs_daily():
     assert fire_at.astimezone(SHANGHAI).strftime("%H:%M") == "18:10"
 
 
+def test_daily_screen_runs_at_1815_after_criteria_scan():
+    """每日规则筛在 18:10 口径扫描之后 18:15 跑，0 模型、不发消息。"""
+    scheduler = build_scheduler(get_settings())
+    job = next(job for job in scheduler.get_jobs() if job.id == "daily_screen")
+    assert job.trigger.__class__.__name__ == "CronTrigger"
+    assert job.trigger.timezone == SHANGHAI
+    fire_at = job.trigger.get_next_fire_time(None, datetime(2026, 12, 4, 0, 0, tzinfo=UTC))
+    assert fire_at.astimezone(SHANGHAI).strftime("%H:%M") == "18:15"
+    criteria = next(job for job in scheduler.get_jobs() if job.id == "criteria_scan")
+    start = datetime(2026, 12, 4, 0, 0, tzinfo=UTC)
+    criteria_fire = criteria.trigger.get_next_fire_time(None, start)
+    assert criteria_fire.astimezone(SHANGHAI).strftime("%H:%M") == "18:10"
+
+
 def test_memory_maintenance_runs_every_half_hour():
     """记忆自动整理每半小时跑一次（错开整点和 :30 的监控任务）。"""
     scheduler = build_scheduler(get_settings())
