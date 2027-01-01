@@ -8,7 +8,8 @@
   total token / fuel_units）；
 - 缓存：输入（层 / 模型 / prompt 版本 / 系统提示 / 事实摘要 / 公告摘录）哈希不变就命中
   持久化表 `opportunity_model_cache`（按账号隔离），不重复调模型、不重复记用量；
-  输入或模型 / prompt 变化、过期后失效；成功默认 7 天、失败 / 解析失败默认 6 小时；
+  输入或模型 / prompt 变化、过期后失效；成功默认 7 天、调用失败默认 6 小时、
+  解析 / 校验失败默认最多 30 分钟（避免坏输出长时间挡住重试）；
   与 30 天发送去重是两回事；
 - L2 输入精简（命中规则 / 类别 / 关键数字 / 基础指标），输出结构化继续或硬伤；
 - L3 独立核查只给原始数字与公告摘录（不含 L1/L2 结论），任务是挑错；结论必须带可核对
@@ -17,6 +18,8 @@
 - 估值员按与 L3 同量级预算独立给出估值判断 / 关键假设 / 依据；不编造数字或出处；
   无法估值时明确写缺数据 / 不确定，不硬给；
 - L4 主编只基于前序已核实事实成稿；邮件固定字段仍由 `opportunity_mail` 模板渲染；
+  按候选条数动态给 max_tokens（10 条封顶 6000，重试硬上限 8192）；finish_reason=length
+  或输出疑似被截断时不把截断内容当成功，自动提高上限重试一次，仍截断则降级留痕不发信；
 - 任何模型失败 / 超时 / 解析失败都优雅降级：跳过该条或整封不发，留 trace 在报告
   （写入 `opportunity_mail_runs.detail`）与 logger，不把半成品当成品发信。
 """
@@ -44,7 +47,7 @@ from stock_agent.database import Document, OpportunityModelCache, Security
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "opportunity-pipeline-v1"
+PROMPT_VERSION = "opportunity-pipeline-v2"
 PIPELINE_STAGES: tuple[str, ...] = ("L2", "L3", "valuation", "L4")
 STAGE_LABELS: dict[str, str] = {
     "L2": "L2 粗看硬伤",
@@ -64,8 +67,16 @@ STAGE_MAX_TOKENS: dict[str, int] = {
     "L2": 1200,
     "L3": 1600,
     "valuation": 1600,
-    "L4": 2200,
+    "L4": 6000,
 }
+# L4 一次成稿最多 10 条（每条含依据出处 / 风险 / 估值 / 核查要点），原 2200 会被
+# kimi-k3.1-pro 的 reasoning + 7 条正文顶满截断；按条数给预算并封顶 6000，
+# 首次被截断时最多提高到 8192 重试一次，避免无限放大。
+L4_MAX_TOKENS_BASE = 1200
+L4_MAX_TOKENS_PER_ITEM = 480
+L4_RETRY_MAX_TOKENS = 8192
+# 解析 / 校验失败的缓存 TTL 上限：调用失败（超时 / 网络）仍按配置默认 6 小时。
+INVALID_CACHE_TTL_MINUTES = 30
 MAX_ANNOUNCEMENTS = 4
 MAX_EXCERPT_CHARS = 240
 MAX_ANNOUNCEMENT_PDF_BYTES = 4 * 1024 * 1024
@@ -133,7 +144,8 @@ VALUATION_SYSTEM = (
 
 L4_SYSTEM = (
     "你是机会邮件主编。只基于输入里已核实的事实与出处写每只标的的邮件内容，不得新增输入里"
-    "没有的数字、事实或出处，不得写目标价、涨跌预测或买卖建议。不要长篇思考，只输出 JSON："
+    "没有的数字、事实或出处，不得写目标价、涨跌预测或买卖建议。每条字段简洁完整，完整输出"
+    "全部条目，不要截断；不要长篇思考，只输出一个合法 JSON 对象："
     '{"items":[{"market":"...","code":"...","basis":"依据出处（公告/财报名称+日期+链接或可核对来源）",'
     '"risks":["已知风险，含核查问题与估值不确定性"],"valuation":"估值参考（关键假设与依据；'
     '无法估值写明缺数据/不确定）","verification":"独立核查要点（带出处）"}]}'
@@ -150,6 +162,7 @@ class ModelCallResult:
     error: str = ""
     model: str = ""
     latency_ms: int = 0
+    finish_reason: str = ""
 
 
 class ModelClient:
@@ -216,7 +229,7 @@ class OpenAIModelClient(ModelClient):
                 error="尚未配置模型服务（在设置 → 连接里配置，或设置 ARK_API_KEY）",
                 model=model,
             )
-        timeout = max(5.0, float(self.settings.opportunity_llm_timeout_seconds or 60))
+        timeout = max(5.0, float(self.settings.opportunity_llm_timeout_seconds or 180))
         client = OpenAI(
             api_key=llm.api_key or "ollama",
             base_url=llm.base_url,
@@ -282,10 +295,13 @@ class OpenAIModelClient(ModelClient):
                 )
         latency_ms = int((time.monotonic() - started) * 1000)
         content = ""
+        finish_reason = ""
         try:
             choices = response.choices or []
             if choices:
-                content = choices[0].message.content or ""
+                choice = choices[0]
+                content = choice.message.content or ""
+                finish_reason = str(getattr(choice, "finish_reason", "") or "")
         except Exception:  # noqa: BLE001 - 响应形状不对按空内容交给解析器
             content = ""
         if not isinstance(content, str):
@@ -297,6 +313,7 @@ class OpenAIModelClient(ModelClient):
             usage=_extract_usage(getattr(response, "usage", None)),
             model=actual_model,
             latency_ms=latency_ms,
+            finish_reason=finish_reason,
         )
 
 
@@ -305,6 +322,14 @@ def model_for_layer(settings: Settings | None, layer: str) -> str:
     if layer == "L2":
         return (settings.opportunity_fast_model or "").strip() or DEFAULT_FAST_MODEL
     return (settings.opportunity_strong_model or "").strip() or DEFAULT_STRONG_MODEL
+
+
+def max_tokens_for_layer(layer: str, *, item_count: int = 1) -> int:
+    """单次输出上限：L4 按候选条数动态计算并封顶，其余层用固定值。"""
+    if layer == "L4":
+        budget = L4_MAX_TOKENS_BASE + L4_MAX_TOKENS_PER_ITEM * max(1, int(item_count))
+        return min(STAGE_MAX_TOKENS["L4"], budget)
+    return STAGE_MAX_TOKENS.get(layer, 800)
 
 
 # ---------------------------------------------------------------- 结构化输出解析
@@ -329,22 +354,38 @@ def _string_list(value: Any, limit: int = 8, item_limit: int = 300) -> list[str]
     return items
 
 
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+
+
 def extract_json_object(content: str) -> dict[str, Any]:
+    """从模型输出里提取 JSON 对象：优先代码块，容忍前后说明文字与杂散花括号。"""
     text = (content or "").strip()
     if not text:
         raise ValueError("模型返回空内容")
-    cleaned = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*```$", "", cleaned)
-    start, end = cleaned.find("{"), cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise ValueError("响应中没有 JSON 对象")
-    try:
-        data = json.loads(cleaned[start : end + 1])
-    except ValueError as exc:
-        raise ValueError(f"JSON 解析失败：{exc}") from exc
-    if not isinstance(data, dict):
+    decoder = json.JSONDecoder()
+    candidates = [match.group(1).strip() for match in _FENCED_JSON_RE.finditer(text)]
+    candidates.append(text)
+    last_error: ValueError | None = None
+    saw_object_start = False
+    for candidate in candidates:
+        if not candidate:
+            continue
+        for index, char in enumerate(candidate):
+            if char != "{":
+                continue
+            saw_object_start = True
+            try:
+                data, _ = decoder.raw_decode(candidate, index)
+            except ValueError as exc:
+                last_error = exc
+                continue
+            if isinstance(data, dict):
+                return data
+    if last_error is not None:
+        raise ValueError(f"JSON 解析失败：{last_error}") from last_error
+    if saw_object_start:
         raise ValueError("JSON 顶层必须是对象")
-    return data
+    raise ValueError("响应中没有 JSON 对象")
 
 
 def normalize_source(raw: Any) -> dict[str, str] | None:
@@ -1033,6 +1074,8 @@ class StageOutcome:
     fuel_units: int = 0
     fuel_source: str = ""
     latency_ms: int = 0
+    finish_reason: str = ""
+    max_tokens: int = 0
 
 
 class BudgetDegraded(Exception):
@@ -1128,6 +1171,13 @@ def _cache_put(
         return
     if status == "ok":
         ttl = timedelta(hours=max(1, int(settings.opportunity_cache_ttl_hours or 168)))
+    elif status == "invalid":
+        ttl = timedelta(
+            minutes=min(
+                max(1, int(settings.opportunity_cache_failure_ttl_minutes or 360)),
+                INVALID_CACHE_TTL_MINUTES,
+            )
+        )
     else:
         ttl = timedelta(
             minutes=max(1, int(settings.opportunity_cache_failure_ttl_minutes or 360))
@@ -1159,6 +1209,17 @@ def _cache_put(
     db.commit()
 
 
+def _finish_reason_text(result: ModelCallResult) -> str:
+    return str(getattr(result, "finish_reason", "") or "").strip().lower()
+
+
+def _truncation_finish_reason(result: ModelCallResult) -> str:
+    reason = _finish_reason_text(result)
+    if reason in {"length", "max_tokens", "max_output_tokens"}:
+        return reason
+    return ""
+
+
 def _run_stage(
     db: Session,
     settings: Settings,
@@ -1170,9 +1231,16 @@ def _run_stage(
     parser: Callable[[str], dict[str, Any]],
     client: ModelClient,
     report: dict[str, Any],
+    max_tokens: int | None = None,
+    truncation_retry_max_tokens: int | None = None,
 ) -> StageOutcome:
     model = model_for_layer(settings, layer)
-    max_tokens = STAGE_MAX_TOKENS.get(layer, 800)
+    initial_max_tokens = (
+        max_tokens if max_tokens is not None else max_tokens_for_layer(layer)
+    )
+    attempt_limits = [initial_max_tokens]
+    if truncation_retry_max_tokens and truncation_retry_max_tokens > initial_max_tokens:
+        attempt_limits.append(truncation_retry_max_tokens)
     cache_key = build_cache_key(
         layer=layer,
         model=model,
@@ -1215,96 +1283,161 @@ def _run_stage(
                     total_tokens=cached["total_tokens"],
                     fuel_units=cached["fuel_units"],
                 )
-    estimated_fuel = range_usage.fuel_from_tokens(LAYER_TOKEN_ESTIMATES[layer], settings)
-    decision = range_usage.enforce_budget(
-        db, settings, layer=layer, estimated_fuel=estimated_fuel, now=now
-    )
-    if not decision.allowed:
-        raise BudgetDegraded(decision)
     report["cache"]["misses"] += 1
-    stats["calls"] += 1
-    report["usage"][layer]["calls"] += 1
-    try:
-        result = client.complete(
-            layer=layer, model=model, system=system, user=user, max_tokens=max_tokens
+    total_input = 0
+    total_output = 0
+    total_tokens_sum = 0
+    total_fuel = 0
+    total_latency = 0
+    total_fuel_source = ""
+    last_model = model
+    last_finish_reason = ""
+    last_max_tokens = initial_max_tokens
+    last_error = ""
+    for attempt_index, attempt_max_tokens in enumerate(attempt_limits):
+        estimated_fuel = range_usage.fuel_from_tokens(LAYER_TOKEN_ESTIMATES[layer], settings)
+        decision = range_usage.enforce_budget(
+            db, settings, layer=layer, estimated_fuel=estimated_fuel, now=now
         )
-    except Exception as exc:  # noqa: BLE001 - 模型客户端异常按调用失败降级
-        result = ModelCallResult(ok=False, error=_sanitize_error(exc), model=model)
-    if not result.ok:
-        error = result.error or f"{layer} 模型调用失败"
-        _cache_put(
+        if not decision.allowed:
+            raise BudgetDegraded(decision)
+        stats["calls"] += 1
+        report["usage"][layer]["calls"] += 1
+        try:
+            result = client.complete(
+                layer=layer,
+                model=model,
+                system=system,
+                user=user,
+                max_tokens=attempt_max_tokens,
+            )
+        except Exception as exc:  # noqa: BLE001 - 模型客户端异常按调用失败降级
+            result = ModelCallResult(ok=False, error=_sanitize_error(exc), model=model)
+        if not result.ok:
+            error = result.error or f"{layer} 模型调用失败"
+            if attempt_index > 0:
+                error = f"{last_error}；重试调用失败：{error}"
+            _cache_put(
+                db,
+                settings,
+                now,
+                cache_key=cache_key,
+                layer=layer,
+                model=model,
+                prompt_version=PROMPT_VERSION,
+                status="failed",
+                result=None,
+                error=error,
+                input_tokens=total_input,
+                output_tokens=total_output,
+                total_tokens=total_tokens_sum,
+                fuel_units=total_fuel,
+            )
+            return StageOutcome(
+                ok=False,
+                error=error,
+                model=model,
+                input_tokens=total_input,
+                output_tokens=total_output,
+                total_tokens=total_tokens_sum,
+                fuel_units=total_fuel,
+                fuel_source=total_fuel_source,
+                latency_ms=total_latency + result.latency_ms,
+                finish_reason=last_finish_reason,
+                max_tokens=attempt_max_tokens,
+            )
+        input_tokens, output_tokens, all_tokens = range_usage.usage_tokens(result.usage)
+        fuel_units, fuel_source = range_usage.extract_fuel_units(
+            result.usage, total_tokens=all_tokens, settings=settings
+        )
+        range_usage.record_usage(
             db,
-            settings,
-            now,
-            cache_key=cache_key,
-            layer=layer,
-            model=model,
-            prompt_version=PROMPT_VERSION,
-            status="failed",
-            result=None,
-            error=error,
-            input_tokens=0,
-            output_tokens=0,
-            total_tokens=0,
-            fuel_units=0,
-        )
-        return StageOutcome(
-            ok=False,
-            error=error,
-            model=model,
-            latency_ms=result.latency_ms,
-        )
-    input_tokens, output_tokens, total_tokens = range_usage.usage_tokens(result.usage)
-    fuel_units, fuel_source = range_usage.extract_fuel_units(
-        result.usage, total_tokens=total_tokens, settings=settings
-    )
-    range_usage.record_usage(
-        db,
-        layer,
-        calls=1,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        fuel_units=fuel_units,
-        settings=settings,
-        now=now,
-    )
-    usage_stats = report["usage"][layer]
-    usage_stats["input_tokens"] += input_tokens
-    usage_stats["output_tokens"] += output_tokens
-    usage_stats["total_tokens"] += total_tokens
-    usage_stats["fuel_units"] += fuel_units
-    try:
-        parsed = parser(result.content)
-    except ValueError as exc:
-        error = f"{layer} 输出解析或校验失败：{exc}"
-        _cache_put(
-            db,
-            settings,
-            now,
-            cache_key=cache_key,
-            layer=layer,
-            model=model,
-            prompt_version=PROMPT_VERSION,
-            status="invalid",
-            result=None,
-            error=error,
+            layer,
+            calls=1,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            total_tokens=total_tokens,
+            total_tokens=all_tokens,
             fuel_units=fuel_units,
+            settings=settings,
+            now=now,
         )
-        return StageOutcome(
-            ok=False,
-            error=error,
-            model=result.model or model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=total_tokens,
-            fuel_units=fuel_units,
-            fuel_source=fuel_source,
-            latency_ms=result.latency_ms,
-        )
+        usage_stats = report["usage"][layer]
+        usage_stats["input_tokens"] += input_tokens
+        usage_stats["output_tokens"] += output_tokens
+        usage_stats["total_tokens"] += all_tokens
+        usage_stats["fuel_units"] += fuel_units
+        total_input += input_tokens
+        total_output += output_tokens
+        total_tokens_sum += all_tokens
+        total_fuel += fuel_units
+        total_latency += result.latency_ms
+        total_fuel_source = fuel_source or total_fuel_source
+        last_model = result.model or model
+        last_finish_reason = _finish_reason_text(result)
+        last_max_tokens = attempt_max_tokens
+        truncated_reason = _truncation_finish_reason(result)
+        parsed: dict[str, Any] | None = None
+        if truncated_reason:
+            last_error = (
+                f"{layer} 输出被截断（finish_reason={truncated_reason}，"
+                f"max_tokens={attempt_max_tokens}，output_tokens={output_tokens}），"
+                "未当作成功成稿"
+            )
+        else:
+            try:
+                parsed = parser(result.content)
+            except ValueError as exc:
+                # 某些网关不返回 finish_reason：输出 token 正好顶到上限且解析失败时
+                # 也按疑似截断处理，允许提高上限重试；校验类失败不重试。
+                looks_truncated = (
+                    not last_finish_reason
+                    and output_tokens > 0
+                    and output_tokens >= attempt_max_tokens
+                )
+                if looks_truncated:
+                    truncated_reason = "missing_finish_reason_output_limit"
+                    last_error = (
+                        f"{layer} 输出疑似被截断（output_tokens={output_tokens}/"
+                        f"{attempt_max_tokens}，finish_reason 缺失）：{exc}"
+                    )
+                else:
+                    last_error = f"{layer} 输出解析或校验失败：{exc}"
+        if parsed is not None:
+            _cache_put(
+                db,
+                settings,
+                now,
+                cache_key=cache_key,
+                layer=layer,
+                model=model,
+                prompt_version=PROMPT_VERSION,
+                status="ok",
+                result=parsed,
+                error="",
+                input_tokens=total_input,
+                output_tokens=total_output,
+                total_tokens=total_tokens_sum,
+                fuel_units=total_fuel,
+            )
+            return StageOutcome(
+                ok=True,
+                parsed=parsed,
+                model=last_model,
+                input_tokens=total_input,
+                output_tokens=total_output,
+                total_tokens=total_tokens_sum,
+                fuel_units=total_fuel,
+                fuel_source=total_fuel_source,
+                latency_ms=total_latency,
+                finish_reason=last_finish_reason,
+                max_tokens=attempt_max_tokens,
+            )
+        if truncated_reason and attempt_index + 1 < len(attempt_limits):
+            next_limit = attempt_limits[attempt_index + 1]
+            message = f"{last_error}，提高 max_tokens 至 {next_limit} 重试一次"
+            report["warnings"].append(_text(message, 300))
+            logger.info(message)
+            continue
     _cache_put(
         db,
         settings,
@@ -1313,24 +1446,26 @@ def _run_stage(
         layer=layer,
         model=model,
         prompt_version=PROMPT_VERSION,
-        status="ok",
-        result=parsed,
-        error="",
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        fuel_units=fuel_units,
+        status="invalid",
+        result=None,
+        error=last_error,
+        input_tokens=total_input,
+        output_tokens=total_output,
+        total_tokens=total_tokens_sum,
+        fuel_units=total_fuel,
     )
     return StageOutcome(
-        ok=True,
-        parsed=parsed,
-        model=result.model or model,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        total_tokens=total_tokens,
-        fuel_units=fuel_units,
-        fuel_source=fuel_source,
-        latency_ms=result.latency_ms,
+        ok=False,
+        error=last_error,
+        model=last_model,
+        input_tokens=total_input,
+        output_tokens=total_output,
+        total_tokens=total_tokens_sum,
+        fuel_units=total_fuel,
+        fuel_source=total_fuel_source,
+        latency_ms=total_latency,
+        finish_reason=last_finish_reason,
+        max_tokens=last_max_tokens,
     )
 
 
@@ -1581,12 +1716,21 @@ def run_opportunity_pipeline(
             parser=lambda content: parse_l4_result(content, allowed),
             client=model_client,
             report=report,
+            max_tokens=max_tokens_for_layer("L4", item_count=len(passed)),
+            truncation_retry_max_tokens=L4_RETRY_MAX_TOKENS,
         )
         if not l4.ok:
             report["status"] = "failed"
             report["reason"] = f"L4 成稿失败：{l4.error}"
             report["stages"]["L4"]["failed"] += 1
-            report["failures"].append({"stage": "L4", "reason": _text(l4.error, 300)})
+            failure: dict[str, Any] = {
+                "stage": "L4",
+                "reason": _text(l4.error, 300),
+                "max_tokens": l4.max_tokens,
+            }
+            if l4.finish_reason:
+                failure["finish_reason"] = l4.finish_reason
+            report["failures"].append(failure)
             return {"items": [], "report": report, "reason": report["reason"]}
         assert l4.parsed is not None
         report["stages"]["L4"]["passed"] += 1

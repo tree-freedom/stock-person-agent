@@ -483,7 +483,7 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - **开关行**：标题「每小时机会检查」+ 两行状态文案（开启：已开启，每小时 :25 检查；按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信；关闭：未开启（默认最安全档），每小时检查直接跳过，不发任何邮件）+ 右侧 antd `Switch`（`aria-label="机会邮件开关"`，`.opp-mail-switch-wrap` 最小高度 `--touch-min`、`.ant-switch` `overflow: hidden` 防止开关内部元素把 360 面板撑出横向溢出）；切换即 `PATCH /api/opportunity-mail`，保存成功 toast「机会邮件已开启 / 已关闭」，失败回滚重拉。
 - **状态行**：按行 `.opp-mail-row`（标签 + 值 + 右侧 `StateTag` 与脱敏说明，窄屏自动换行）：
   - 发信通道：`alert-mail QQ SMTP`；已配置显示 `host:port · 收件 x***@domain` 与 ok 标签，未配置显示接口返回的脱敏原因与 bad 标签；
-  - 模型流水线（第 4 批）：值「L2 粗看 → L3 独立核查 → 估值员 → L4 成稿」，下方列出每层模型名（`pipeline.stages[].label：model`）；右侧「已接入」/「未接入」标签与 `版本 opportunity-pipeline-v1`；
+  - 模型流水线（第 4 批）：值「L2 粗看 → L3 独立核查 → 估值员 → L4 成稿」，下方列出每层模型名（`pipeline.stages[].label：model`）；右侧「已接入」/「未接入」标签与 `版本 opportunity-pipeline-v2`；
   - 缓存（第 4 批）：标签「缓存（输入不变复用，不重复调模型）」，值 `${entries} 条 · 命中 ${hits} 次`（关闭时「已关闭」），下方 `TTL ${ttl_hours}h · 失败缓存 ${failure_ttl_minutes}min · 与 30 天发送去重独立`；右侧「已开启 / 已关闭」标签与 `有效 ${active} · 过期 ${expired}`；
   - 今日各层用量（第 4 批）：`.opp-mail-layers` 内按层渲染 `.opp-mail-layer` 小胶囊：`${layer_label} ${calls} 次 · ${total_tokens} token · ${fuel_units} 燃料值`（L2/L3/估值员/L4 固定四行，无用量也显示 0），窄屏自动换行、`max-width:100%` + `overflow-wrap:anywhere`；
   - 每日预算（`Agent 燃料值`，不是 token）：标签「每日预算（Agent 燃料值）」，已配置显示 `已用 / 每日预算 Agent 燃料值/天（YYYY-MM-DD）`（默认 14285 = 200 档 Medium 100,000/月 ÷7 取整），未配置（0）显示「未配置（默认只出规则筛结果）」，标签按 status `ok` / `unconfigured` / `exceeded` 分别为「预算内」/「未配置」/「超限降级」，下方显示 `budget.message`（写明单位是 Agent 燃料值、不是 token）；

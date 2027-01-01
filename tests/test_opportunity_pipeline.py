@@ -691,6 +691,34 @@ def test_structured_output_parsers_and_source_requirements():
         )
 
 
+def test_extract_json_object_tolerates_fences_prose_and_noise():
+    fenced = '模型说明：\n```json\n{"items":[{"code":"600519"}]}\n```\n以上。'
+    assert opportunity_pipeline.extract_json_object(fenced) == {
+        "items": [{"code": "600519"}]
+    }
+    leading_braces = '格式示例 {不是 JSON}，实际输出：{"decision":"continue","summary":"ok"}'
+    assert opportunity_pipeline.extract_json_object(leading_braces)["decision"] == "continue"
+    trailing_brace = '{"decision":"continue"}\n备注：模板字段 {decision}'
+    assert opportunity_pipeline.extract_json_object(trailing_brace)["decision"] == "continue"
+    with pytest.raises(ValueError, match="JSON 解析失败"):
+        opportunity_pipeline.extract_json_object('{"items":[{"market":"A","code":"600519"')
+    with pytest.raises(ValueError, match="空内容"):
+        opportunity_pipeline.extract_json_object("   ")
+    with pytest.raises(ValueError, match="没有 JSON 对象"):
+        opportunity_pipeline.extract_json_object("没有结构化结果")
+
+
+def test_l4_max_tokens_scales_with_item_count_and_is_capped():
+    seven = opportunity_pipeline.max_tokens_for_layer("L4", item_count=7)
+    ten = opportunity_pipeline.max_tokens_for_layer("L4", item_count=10)
+    assert seven > 2200
+    assert seven <= opportunity_pipeline.STAGE_MAX_TOKENS["L4"] <= 6000
+    assert ten == opportunity_pipeline.STAGE_MAX_TOKENS["L4"] == 6000
+    assert opportunity_pipeline.max_tokens_for_layer("L4", item_count=50) == 6000
+    assert opportunity_pipeline.max_tokens_for_layer("L4", item_count=0) == 1680
+    assert opportunity_pipeline.max_tokens_for_layer("L2") == 1200
+
+
 # ---------------------------------------------------------------- 估值员与 L4 降级
 
 
@@ -810,6 +838,231 @@ def test_l4_failure_does_not_send_and_records_degraded_run(tmp_path):
         assert cache_row is not None and cache_row.status == "failed"
 
 
+def test_l4_truncated_length_retries_with_larger_limit_and_renders_seven_items(tmp_path):
+    factory = _factory()
+    settings = _settings(tmp_path)
+    sent: list[tuple[str, str]] = []
+    with factory() as db:
+        for index in range(1, 8):
+            code = f"{index:06d}"
+            _security(db, code=code, name=f"样本{index}")
+            _hit(db, code=code, name=f"样本{index}", rank=index)
+        opportunity_mail.set_enabled(db, True)
+        truncated = opportunity_pipeline.ModelCallResult(
+            ok=True,
+            content='{"items":[{"market":"A","code":"000001","basis":"每日规则筛',
+            usage={"prompt_tokens": 4000, "completion_tokens": 4560, "total_tokens": 8560},
+            model="strong-test-model",
+            latency_ms=7,
+            finish_reason="length",
+        )
+        client = FakeModelClient({"L4": [truncated, None]})
+        result = opportunity_mail.run_opportunity_check(
+            db,
+            settings,
+            composer=_composer(client),
+            sender=_fake_sender(sent),
+            now=NOW,
+        )
+        assert result["status"] == "sent"
+        assert result["sent"] == 7
+        assert len(sent) == 1
+        subject, body = sent[0]
+        assert subject.startswith("机会邮件：7 条")
+        assert body.count("【标的】") == 7
+        for marker in (
+            "【命中类别】",
+            "【关键数字】",
+            "【依据出处】",
+            "【独立核查】",
+            "【估值参考】",
+            "【已知风险】",
+            "【系统链接】",
+            "不构成投资建议",
+        ):
+            assert marker in body, marker
+        l4_calls = [call for call in client.calls if call["layer"] == "L4"]
+        assert [call["max_tokens"] for call in l4_calls] == [
+            opportunity_pipeline.max_tokens_for_layer("L4", item_count=7),
+            opportunity_pipeline.L4_RETRY_MAX_TOKENS,
+        ]
+        pipeline = result["pipeline"]
+        assert pipeline["status"] == "ok"
+        assert pipeline["stages"]["L4"]["calls"] == 2
+        assert pipeline["stages"]["L4"]["passed"] == 1
+        assert pipeline["usage"]["L4"]["calls"] == 2
+        assert pipeline["usage"]["L4"]["output_tokens"] >= 4560
+        assert any("提高 max_tokens 至 8192 重试一次" in w for w in pipeline["warnings"])
+        usage_row = db.scalar(select(RangeUsage).where(RangeUsage.layer == "L4"))
+        assert usage_row is not None and usage_row.calls == 2
+        cache_row = db.scalar(
+            select(OpportunityModelCache).where(OpportunityModelCache.layer == "L4")
+        )
+        assert cache_row is not None and cache_row.status == "ok"
+        assert cache_row.prompt_version == opportunity_pipeline.PROMPT_VERSION
+
+
+def test_l4_truncation_exhausted_degrades_and_invalid_cache_expires_quickly(tmp_path):
+    factory = _factory()
+    settings = _settings(tmp_path, opportunity_cache_failure_ttl_minutes=360)
+    sent: list[tuple[str, str]] = []
+    with factory() as db:
+        _security(db)
+        _hit(db)
+        opportunity_mail.set_enabled(db, True)
+        truncated = opportunity_pipeline.ModelCallResult(
+            ok=True,
+            content='{"items":[',
+            usage={"prompt_tokens": 1000, "completion_tokens": 1680, "total_tokens": 2680},
+            model="strong-test-model",
+            latency_ms=3,
+            finish_reason="length",
+        )
+        # 第二次即使正文恰好是合法 JSON，只要 finish_reason=length 也不当作成功
+        complete_but_truncated = opportunity_pipeline.ModelCallResult(
+            ok=True,
+            content=json.dumps(_default_response("L4", json.dumps({"items": [
+                {"market": "A", "code": "600519", "scan_date": "2027-01-01"}
+            ]}))),
+            usage={"prompt_tokens": 1000, "completion_tokens": 900, "total_tokens": 1900},
+            model="strong-test-model",
+            latency_ms=3,
+            finish_reason="length",
+        )
+        client = FakeModelClient({"L4": [truncated, complete_but_truncated]})
+        result = opportunity_mail.run_opportunity_check(
+            db,
+            settings,
+            composer=_composer(client),
+            sender=_fake_sender(sent),
+            now=NOW,
+        )
+        assert result["status"] == "degraded_pipeline_failed"
+        assert result["sent"] == 0
+        assert sent == []
+        assert db.scalars(select(OpportunityMailItem)).all() == []
+        assert "L4 输出被截断" in result["reason"]
+        assert "finish_reason=length" in result["reason"]
+        l4_calls = [call for call in client.calls if call["layer"] == "L4"]
+        assert [call["max_tokens"] for call in l4_calls] == [
+            opportunity_pipeline.max_tokens_for_layer("L4", item_count=1),
+            opportunity_pipeline.L4_RETRY_MAX_TOKENS,
+        ]
+        pipeline = result["pipeline"]
+        assert pipeline["status"] == "failed"
+        assert pipeline["failures"][-1]["stage"] == "L4"
+        assert pipeline["failures"][-1]["max_tokens"] == opportunity_pipeline.L4_RETRY_MAX_TOKENS
+        assert pipeline["failures"][-1]["finish_reason"] == "length"
+        cache_row = db.scalar(
+            select(OpportunityModelCache).where(OpportunityModelCache.layer == "L4")
+        )
+        assert cache_row is not None and cache_row.status == "invalid"
+        assert "截断" in cache_row.error
+        expires = cache_row.expires_at
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        expected = NOW + timedelta(minutes=opportunity_pipeline.INVALID_CACHE_TTL_MINUTES)
+        assert expected == NOW + timedelta(minutes=30)
+        assert expires == expected
+
+        # 31 分钟后 invalid 缓存已过期：允许只重跑 L4 并成功成稿
+        fresh_client = FakeModelClient()
+        later = opportunity_mail.run_opportunity_check(
+            db,
+            settings,
+            composer=_composer(fresh_client),
+            sender=_fake_sender(sent),
+            now=NOW + timedelta(minutes=31),
+        )
+        assert later["status"] == "sent"
+        assert later["sent"] == 1
+        assert [call["layer"] for call in fresh_client.calls] == ["L4"]
+        assert later["pipeline"]["cache"]["hits"] == 3
+        updated = db.scalar(
+            select(OpportunityModelCache).where(OpportunityModelCache.layer == "L4")
+        )
+        assert updated is not None and updated.status == "ok"
+
+
+def test_l4_truncated_json_without_finish_reason_retries_on_output_limit(tmp_path):
+    factory = _factory()
+    settings = _settings(tmp_path)
+    with factory() as db:
+        _security(db)
+        _hit(db)
+        items = _candidates(db, settings)
+        truncated = opportunity_pipeline.ModelCallResult(
+            ok=True,
+            content='{"items":[{"market":"A"',
+            usage={"prompt_tokens": 900, "completion_tokens": 1680, "total_tokens": 2580},
+            model="strong-test-model",
+            latency_ms=4,
+            finish_reason="",
+        )
+        client = FakeModelClient({"L4": [truncated, None]})
+        result, _ = _run_pipeline(db, settings, client=client, items=items)
+        assert result["report"]["status"] == "ok"
+        assert len(result["items"]) == 1
+        l4_calls = [call for call in client.calls if call["layer"] == "L4"]
+        assert [call["max_tokens"] for call in l4_calls] == [
+            opportunity_pipeline.max_tokens_for_layer("L4", item_count=1),
+            opportunity_pipeline.L4_RETRY_MAX_TOKENS,
+        ]
+        assert any("疑似被截断" in w for w in result["report"]["warnings"])
+
+
+def test_l4_cache_version_change_ignores_old_invalid_cache(tmp_path, monkeypatch):
+    factory = _factory()
+    settings = _settings(tmp_path)
+    real_version = opportunity_pipeline.PROMPT_VERSION
+    with factory() as db:
+        _security(db)
+        _hit(db)
+        items = _candidates(db, settings)
+        monkeypatch.setattr(opportunity_pipeline, "PROMPT_VERSION", "opportunity-pipeline-v1")
+        truncated = opportunity_pipeline.ModelCallResult(
+            ok=True,
+            content='{"items":[{"market":"A","code":"600519"',
+            usage={"prompt_tokens": 800, "completion_tokens": 1680, "total_tokens": 2480},
+            model="strong-test-model",
+            finish_reason="length",
+        )
+        old_client = FakeModelClient({"L4": truncated})
+        old_result, _ = _run_pipeline(db, settings, client=old_client, items=items)
+        assert old_result["report"]["status"] == "failed"
+        old_row = db.scalar(
+            select(OpportunityModelCache).where(
+                OpportunityModelCache.layer == "L4",
+                OpportunityModelCache.prompt_version == "opportunity-pipeline-v1",
+            )
+        )
+        assert old_row is not None and old_row.status == "invalid"
+
+        monkeypatch.setattr(opportunity_pipeline, "PROMPT_VERSION", real_version)
+        new_client = FakeModelClient()
+        new_result, _ = _run_pipeline(
+            db, settings, client=new_client, items=items, now=NOW + timedelta(minutes=1)
+        )
+        assert new_result["report"]["status"] == "ok"
+        assert len(new_result["items"]) == 1
+        assert [call["layer"] for call in new_client.calls] == [
+            "L2",
+            "L3",
+            "valuation",
+            "L4",
+        ]
+        assert new_result["report"]["cache"]["hits"] == 0
+        db.refresh(old_row)
+        assert old_row.hit_count == 0
+        new_row = db.scalar(
+            select(OpportunityModelCache).where(
+                OpportunityModelCache.layer == "L4",
+                OpportunityModelCache.prompt_version == real_version,
+            )
+        )
+        assert new_row is not None and new_row.status == "ok"
+
+
 def test_each_email_capped_at_10_dedup_and_next_batch(tmp_path):
     factory = _factory()
     settings = _settings(tmp_path, opportunity_daily_fuel_budget=100000)
@@ -849,6 +1102,12 @@ def test_each_email_capped_at_10_dedup_and_next_batch(tmp_path):
         assert db.scalars(select(OpportunityMailItem)).all().__len__() == 10
         calls_after_first = len(client.calls)
         assert calls_after_first == 10 * 3 + 1
+        l4_calls = [call for call in client.calls if call["layer"] == "L4"]
+        assert len(l4_calls) == 1
+        assert l4_calls[0]["max_tokens"] == opportunity_pipeline.max_tokens_for_layer(
+            "L4", item_count=10
+        )
+        assert l4_calls[0]["max_tokens"] == 6000
         # 第二轮发剩余 2 条
         second = opportunity_mail.run_opportunity_check(
             db,
@@ -1228,7 +1487,10 @@ def test_openai_client_passes_effort_and_falls_back_without_it(monkeypatch):
                 raise RuntimeError("reasoning_effort is not supported by this model")
             return SimpleNamespace(
                 choices=[
-                    SimpleNamespace(message=SimpleNamespace(content='{"decision":"continue"}'))
+                    SimpleNamespace(
+                        message=SimpleNamespace(content='{"decision":"continue"}'),
+                        finish_reason="length",
+                    )
                 ],
                 usage=FakeUsage(),
                 model="fake-actual-model",
@@ -1254,6 +1516,7 @@ def test_openai_client_passes_effort_and_falls_back_without_it(monkeypatch):
     assert result.content == '{"decision":"continue"}'
     assert result.usage == {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
     assert result.model == "fake-actual-model"
+    assert result.finish_reason == "length"
     assert len(calls) == 2
     assert calls[0]["reasoning_effort"] == "low"
     assert "reasoning_effort" not in calls[1]
