@@ -4608,6 +4608,7 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   }
   .app-content .pool-filter-funnel { gap: 4px 10px; }
   .app-content .movers-board { gap: 10px; }
+
   .app-content .movers-meta { flex-wrap: wrap; gap: 6px 10px; }
   .app-content .sentinel-table .ant-table-tbody > tr > td { vertical-align: middle; }
   .app-content .sentinel-table .ant-btn { min-width: var(--touch-min); height: var(--touch-min); padding: 0; }
@@ -5539,4 +5540,56 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
 @media (max-width: 1079px) {
   .study-reader-attachment-actions .study-reader-link { min-height: var(--touch-min); display: inline-flex; align-items: center; }
   .study-reader-video { max-height: 320px; }
+}
+
+/* 每日筛选（L1，0 模型）：找股页第四个页签 + 今天页一行摘要。只追加，不改旧样式。 */
+.daily-board { gap: 8px; }
+.daily-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex-wrap: wrap; font-size: var(--fs-3); color: var(--muted);
+}
+.daily-notes {
+  margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--hairline);
+  border-radius: var(--radius-s); background: var(--surface); color: var(--muted);
+  font-size: var(--fs-3); line-height: 1.6;
+}
+.daily-run { margin-top: 6px; color: var(--muted); font-size: var(--fs-3); word-break: break-word; }
+.daily-table { margin-top: 10px; }
+.daily-cell-metrics { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: var(--fs-3); }
+.daily-metric { white-space: nowrap; }
+.daily-metric.missing { color: var(--muted); }
+.daily-cell-notes { display: flex; flex-wrap: wrap; gap: 4px; }
+.daily-note {
+  display: inline-block; padding: 0 6px; border-radius: 999px; font-size: var(--fs-1);
+  line-height: 18px; border: 1px solid var(--hairline); color: var(--muted); white-space: nowrap;
+}
+.daily-note.tag { color: var(--brand); border-color: var(--accent-line); background: var(--accent-soft); }
+.daily-note.warn { color: var(--warn); border-color: currentColor; background: var(--warn-soft); }
+.daily-note-none { color: var(--muted); }
+.daily-acts { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
+.daily-acts .my-act { padding: 2px 8px; white-space: nowrap; }
+.daily-more {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; flex-wrap: wrap;
+}
+.today-daily-line {
+  display: flex; align-items: center; gap: 8px; width: 100%; max-width: 100%;
+  margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--hairline);
+  border-radius: var(--radius-s); background: var(--surface); color: var(--ink);
+  text-align: left; cursor: pointer; min-width: 0; overflow: hidden;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.today-daily-line:hover { border-color: var(--brand); background: var(--accent-soft); }
+.today-daily-label { flex: 0 0 auto; font-weight: 600; color: var(--brand); }
+.today-daily-text {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap;
+  text-overflow: ellipsis; color: var(--muted); font-size: var(--fs-3);
+}
+.today-daily-go { flex: 0 0 auto; color: var(--brand); font-size: var(--fs-3); white-space: nowrap; }
+@media (max-width: 720px) {
+  .daily-meta { align-items: flex-start; }
+  .today-daily-line { min-height: var(--touch-min); padding: 8px 10px; }
+  .daily-acts { gap: 2px; }
+  .daily-acts .my-act { min-height: var(--touch-min); padding: 0 8px; }
+  .daily-more { justify-content: flex-start; }
 }

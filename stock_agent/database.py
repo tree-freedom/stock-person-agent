@@ -1152,6 +1152,36 @@ class SentinelCandidate(UserOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class DailyScreenHit(UserOwned, Base):
+    """每天 18:15 规则筛（L1，0 模型）的命中结果。
+
+    和「红利筛选每日自动跑」「机会邮件 L1」共用这一张表：同一天、同一规则、
+    同一市场、同一只票一行，关键数值进 snapshot_json，缺失项按缺数据保留（不补 0）。
+    """
+
+    __tablename__ = "daily_screen_hits"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "scan_date", "rule", "market", "code",
+            name="uq_daily_screen_date_rule_market_code",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    scan_date: Mapped[str] = mapped_column(String(10), index=True)
+    # dividend / dividend_buyback / undervalued / low_valuation / hk_cigar
+    rule: Mapped[str] = mapped_column(String(32), index=True)
+    market: Mapped[str] = mapped_column(String(8))
+    code: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(128), default="")
+    industry: Mapped[str] = mapped_column(String(128), default="")
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    # 落表时已确定的标注（金融 / 命中预置 / 自算 PB 等）；「已在自选 / 已持仓」读取时实时算
+    notes_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CandidateBrief(UserOwned, Base):
     """推荐卡上那一句话：这只票为什么在名单里、接下来该盯哪个数字。
 

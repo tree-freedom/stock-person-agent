@@ -6,6 +6,7 @@ import { alertHeadline, dateTime, normalizePct, pct } from '../format'
 import type {
   AlertItem,
   BlockerItem,
+  DailyScreenOverview,
   PendingSignal,
   PlanItem,
   PositionItem,
@@ -37,6 +38,21 @@ function money(value: number) {
 
 /** 重要公告按公司合并，一页 10 家；超过 10 家才在卡片里翻页。 */
 const ALERT_PAGE = 10
+
+/** 今天页「每日筛选」一行摘要：按市场列各规则最新条数，单行省略不溢出。 */
+function dailyScreenSummary(overview: DailyScreenOverview): string {
+  const parts: string[] = []
+  for (const market of ['A', 'HK'] as const) {
+    const chunks: string[] = []
+    for (const rule of overview.rules ?? []) {
+      if (!rule.markets.includes(market)) continue
+      const count = overview.counts?.[rule.key]?.[market] ?? 0
+      chunks.push(`${rule.short} ${count}`)
+    }
+    if (chunks.length) parts.push(`${market === 'A' ? 'A 股' : '港股'} ` + chunks.join(' / '))
+  }
+  return parts.join('；')
+}
 
 interface TaskRow {
   key: string
@@ -683,6 +699,7 @@ export default function TodoPage() {
   const [todayItems, setTodayItems] = useState<TodayFeedItem[]>([])
   const [todayDate, setTodayDate] = useState('')
   const [researchProjects, setResearchProjects] = useState<ResearchProject[]>([])
+  const [dailyScreen, setDailyScreen] = useState<DailyScreenOverview | null>(null)
   const [arkReady, setArkReady] = useState(false)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
@@ -724,6 +741,7 @@ export default function TodoPage() {
       setTodayItems(dash.today_items ?? [])
       setTodayDate(dash.today_date ?? '')
       setResearchProjects(dash.research_projects ?? [])
+      setDailyScreen(dash.daily_screen ?? null)
       setArkReady(Boolean(dash.status?.ark_configured))
     } catch (error) {
       message.error(error instanceof Error ? error.message : '加载失败')
@@ -1171,6 +1189,22 @@ export default function TodoPage() {
           <button type="button" className="todo-act ghost" onClick={() => navigate('/discover?mode=filter')}>去筛股</button>
         </div>
       </div>
+
+      <button
+        type="button"
+        className="today-daily-line"
+        onClick={() => navigate('/discover?mode=daily')}
+      >
+        <span className="today-daily-label">每日筛选</span>
+        <span className="today-daily-text">
+          {dailyScreen && dailyScreen.scan_date
+            ? `${dailyScreen.scan_date} · ${dailyScreenSummary(dailyScreen) || '暂无命中'}`
+            : '还没有结果（每天 18:15 自动跑）'}
+        </span>
+        <span className="today-daily-go" aria-hidden="true">
+          查看 ›
+        </span>
+      </button>
 
       {lastFeedback ? (
         <div className="todo-feedback-bar" role="status">
