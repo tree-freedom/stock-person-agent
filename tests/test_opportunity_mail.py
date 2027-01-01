@@ -160,7 +160,12 @@ def _composer(items: list[dict]):
 
 
 def test_new_personal_tables_are_registered_and_scoped():
-    expected = {"range_usage", "opportunity_mail_items", "opportunity_mail_runs"}
+    expected = {
+        "range_usage",
+        "opportunity_mail_items",
+        "opportunity_mail_runs",
+        "opportunity_model_cache",
+    }
     assert expected <= personal_table_names()
     for name in expected:
         table = Base.metadata.tables[name]
@@ -687,7 +692,8 @@ def test_switch_defaults_off_and_disabled_check_does_nothing(tmp_path):
         assert payload["enabled"] is False
         assert payload["default_enabled"] is False
         assert payload["switch_key"] == opportunity_mail.ENABLED_KEY
-        assert payload["pipeline_ready"] is False
+        assert payload["pipeline_ready"] is True
+        assert payload["pipeline"]["ready"] is True
         assert "不构成投资建议" in payload["disclaimer"]
         assert payload["last_run"] is None
 
@@ -1215,7 +1221,8 @@ def test_opportunity_mail_api_switch_persists_and_validates(api_env):
     assert payload["default_enabled"] is False
     assert payload["budget"]["status"] == "unconfigured"
     assert payload["mail_channel"]["configured"] is False
-    assert payload["pipeline_ready"] is False
+    assert payload["pipeline_ready"] is True
+    assert payload["pipeline"]["ready"] is True
     assert "不构成投资建议" in payload["disclaimer"]
 
     toggled = client.patch("/api/opportunity-mail", json={"enabled": True})

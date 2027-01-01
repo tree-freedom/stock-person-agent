@@ -73,6 +73,49 @@ class Settings:
     opportunity_daily_fuel_budget: int = int(
         os.getenv("OPPORTUNITY_DAILY_FUEL_BUDGET", "14285")
     )
+    # 机会邮件第 4 批模型流水线：L2 粗看用便宜快模型，L3 独立核查 / 估值员 / L4 成稿用强模型；
+    # 模型名可配置（复用 connections.llm_config / ARK_* 的地址与 Key，不新增供应商）。
+    # 默认值取自仓库 FALLBACK_MODELS 与线上网关实测可用的模型名，不是凭空编的 id。
+    opportunity_fast_model: str = os.getenv(
+        "OPPORTUNITY_FAST_MODEL", "deepseek-v4.1-flash-economy"
+    )
+    # 实测 deepseek-v4-pro 在这类小 JSON 任务上思考常吃满 1600-2500 token 且偶发空正文；
+    # 同样在仓库可用清单里的 kimi-k3.1-pro 5 秒内稳定输出可解析 JSON，故默认强模型选它
+    # （可用 OPPORTUNITY_STRONG_MODEL 改回 glm-5.4 / doubao-seed-2.1-pro 等）。
+    opportunity_strong_model: str = os.getenv(
+        "OPPORTUNITY_STRONG_MODEL", "kimi-k3.1-pro"
+    )
+    # 单次小流水线模型调用超时（秒）；失败 / 超时按降级处理并留痕，不无限等待。
+    opportunity_llm_timeout_seconds: float = float(
+        os.getenv("OPPORTUNITY_LLM_TIMEOUT_SECONDS", "60")
+    )
+    # 小 JSON 任务默认低推理强度（实测默认档容易长篇思考吃满 max_tokens 返回空正文）；
+    # 留空 = 不传 reasoning_effort，模型不支持该参数时客户端会自动去掉参数重试一次。
+    opportunity_reasoning_effort: str = os.getenv("OPPORTUNITY_REASONING_EFFORT", "low")
+    # 模型结果缓存：输入（层 / 模型 / prompt 版本 / 事实摘要 / 公告摘录）不变就复用，
+    # 与 30 天发送去重分开；成功默认 7 天、失败 / 解析失败默认 6 小时后失效。
+    opportunity_cache_enabled: bool = _bool("OPPORTUNITY_CACHE_ENABLED", True)
+    opportunity_cache_ttl_hours: int = int(os.getenv("OPPORTUNITY_CACHE_TTL_HOURS", "168"))
+    opportunity_cache_failure_ttl_minutes: int = int(
+        os.getenv("OPPORTUNITY_CACHE_FAILURE_TTL_MINUTES", "360")
+    )
+    # Agent 燃料值换算：官方公开页面没给「燃料值 ↔ token」换算，实测网关响应 usage 也
+    # 只返回 token；这里用显式可配置系数估算（默认 1.0 燃料值 / 1,000 total tokens，
+    # 向上取整且总量 > 0 时至少 1），非官方口径，需主人确认后可改。
+    opportunity_fuel_per_1k_tokens: float = float(
+        os.getenv("OPPORTUNITY_FUEL_PER_1K_TOKENS", "1.0")
+    )
+    # L3 独立核查的公告摘录：优先用本地 Document（有正文就带摘录）；不足时按需抓最新
+    # 公告标题 / 日期 / 链接（东方财富 / 港交所公开源），失败只记 warning 不拖垮流水线。
+    opportunity_live_announcements: bool = _bool("OPPORTUNITY_LIVE_ANNOUNCEMENTS", True)
+    opportunity_announcement_lookback_days: int = int(
+        os.getenv("OPPORTUNITY_ANNOUNCEMENT_LOOKBACK_DAYS", "120")
+    )
+    # 实时公告只取标题时 L3 没正文可核对；默认对最近最多 2 份重要公告 PDF 抓前几页正文
+    # 当摘录（单份 ≤4MB、首 3 页），失败只记 warning 不影响流水线；可关掉只留标题。
+    opportunity_live_announcement_excerpts: bool = _bool(
+        "OPPORTUNITY_LIVE_ANNOUNCEMENT_EXCERPTS", True
+    )
     price_poll_minutes: int = int(os.getenv("PRICE_POLL_MINUTES", "5"))
     notification_dispatch_seconds: int = int(os.getenv("NOTIFICATION_DISPATCH_SECONDS", "30"))
     # 自选股"明显低估"的线：现价低于目标价区间中值多少个百分点才算机会。

@@ -5627,6 +5627,21 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   color: var(--muted); font-size: var(--fs-1); line-height: 1.5;
   overflow-wrap: anywhere; text-align: right; max-width: 100%;
 }
+.opp-mail-sub--left { text-align: left; }
+.opp-mail-layers {
+  display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin-top: 4px;
+}
+.opp-mail-layer {
+  display: inline-flex; align-items: center; min-width: 0; max-width: 100%;
+  padding: 2px 6px; border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-s); color: var(--muted); font-size: var(--fs-1);
+  line-height: 1.5; overflow-wrap: anywhere;
+}
+.opp-mail-notes {
+  flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px;
+}
+.opp-mail-notes .opp-mail-note { flex: none; }
+.opp-mail-switch-wrap .ant-switch { overflow: hidden; }
 .opp-mail-runs { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-top: 4px; }
 .opp-mail-run {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
