@@ -1,0 +1,213 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Button, Popconfirm, Spin, Switch, message } from 'antd'
+import { api } from '../api'
+import { dateTime } from '../format'
+import { StateTag, type Tone } from './StateTag'
+import type { OpportunityMailRun, OpportunityMailStatus } from '../types'
+
+const RUN_META: Record<string, { label: string; tone: Tone }> = {
+  degraded_budget_unconfigured: { label: '预算未配置，已降级', tone: 'warn' },
+  degraded_budget_exceeded: { label: '超预算，已降级', tone: 'bad' },
+  awaiting_pipeline: { label: '待接入模型流水线', tone: 'neutral' },
+  no_opportunity: { label: '无可发送条目', tone: 'neutral' },
+  sent: { label: '已发送', tone: 'ok' },
+  failed: { label: '失败', tone: 'bad' },
+  test_sent: { label: '测试邮件已发送', tone: 'ok' },
+  test_failed: { label: '测试邮件失败', tone: 'bad' },
+}
+
+const BUDGET_META: Record<string, { label: string; tone: Tone }> = {
+  ok: { label: '预算内', tone: 'ok' },
+  unconfigured: { label: '未配置', tone: 'warn' },
+  exceeded: { label: '超限降级', tone: 'bad' },
+}
+
+function runMeta(status: string) {
+  return RUN_META[status] ?? { label: status || '未知状态', tone: 'neutral' as Tone }
+}
+
+function budgetMeta(status: string) {
+  return BUDGET_META[status] ?? { label: status || '未知', tone: 'neutral' as Tone }
+}
+
+function RunLine({ run }: { run: OpportunityMailRun }) {
+  const meta = runMeta(run.status)
+  return (
+    <div className="opp-mail-run">
+      <div className="opp-mail-run-head">
+        <StateTag tone={meta.tone}>{meta.label}</StateTag>
+        <span className="opp-mail-run-time">{dateTime(run.ran_at)}</span>
+      </div>
+      {run.reason ? <div className="opp-mail-run-reason">{run.reason}</div> : null}
+    </div>
+  )
+}
+
+/**
+ * 设置 → 机会邮件（只主人可见，接口也会再校验主人角色）。
+ * 开关持久化在 user_settings，默认关闭；预算额度来自环境变量，默认 0 = 未配置。
+ */
+export default function OpportunityMailPanel() {
+  const [data, setData] = useState<OpportunityMailStatus | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const [toggling, setToggling] = useState(false)
+  const [testing, setTesting] = useState(false)
+
+  const load = useCallback(async () => {
+    setFailed(false)
+    try {
+      setData(await api.opportunityMail())
+    } catch (error) {
+      setFailed(true)
+      message.error(error instanceof Error ? error.message : '加载机会邮件状态失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const toggle = async (checked: boolean) => {
+    if (!data || toggling) return
+    setToggling(true)
+    try {
+      const next = await api.updateOpportunityMail({ enabled: checked })
+      setData(next)
+      message.success(checked ? '机会邮件已开启' : '机会邮件已关闭')
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '保存开关失败')
+      await load()
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  const sendTest = async () => {
+    if (testing) return
+    setTesting(true)
+    try {
+      const result = await api.sendOpportunityMailTest()
+      message.success(result.detail || '测试邮件已发送')
+      await load()
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '测试邮件发送失败')
+      await load()
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  if (loading && !data) {
+    return (
+      <div className="opp-mail-loading">
+        <Spin size="small" /> 正在加载机会邮件状态…
+      </div>
+    )
+  }
+  if (failed && !data) {
+    return <p className="opp-mail-empty">机会邮件状态加载失败，请稍后重试。</p>
+  }
+  if (!data) return null
+
+  const channel = data.mail_channel
+  const budget = data.budget
+  const bmeta = budgetMeta(budget.status)
+  const runs = data.runs ?? []
+
+  return (
+    <div className="opp-mail-panel">
+      <div className="opp-mail-switch-row">
+        <div className="opp-mail-switch-copy">
+          <span className="opp-mail-switch-title">每小时机会检查</span>
+          <span className="status-sub">
+            {data.enabled
+              ? '已开启：每小时 :25 检查；未接模型流水线前只收集候选并留痕，不发未经核查的结论邮件'
+              : '未开启（默认最安全档）：每小时检查直接跳过，不发任何邮件'}
+          </span>
+        </div>
+        <span className="opp-mail-switch-wrap">
+          <Switch
+            checked={data.enabled}
+            loading={toggling}
+            disabled={toggling}
+            onChange={(checked) => void toggle(checked)}
+            aria-label="机会邮件开关"
+          />
+        </span>
+      </div>
+
+      <div className="opp-mail-row">
+        <div className="opp-mail-row-main">
+          <span className="opp-mail-label">发信通道</span>
+          <span className="opp-mail-value">alert-mail QQ SMTP</span>
+        </div>
+        <div className="opp-mail-row-side">
+          <StateTag tone={channel.configured ? 'ok' : 'bad'}>
+            {channel.configured ? '已配置' : '未配置'}
+          </StateTag>
+          {channel.configured ? (
+            <span className="opp-mail-sub">
+              {channel.host}:{channel.port} · 收件 {channel.to_masked || '—'}
+            </span>
+          ) : (
+            <span className="opp-mail-sub">{channel.error || '未找到 alert-mail 配置'}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="opp-mail-row">
+        <div className="opp-mail-row-main">
+          <span className="opp-mail-label">月度预算</span>
+          <span className="opp-mail-value">
+            {budget.configured
+              ? `${budget.used_tokens} / ${budget.budget_tokens} token（${budget.month}）`
+              : '未配置（默认只出规则筛结果）'}
+          </span>
+        </div>
+        <div className="opp-mail-row-side">
+          <StateTag tone={bmeta.tone}>{bmeta.label}</StateTag>
+          <span className="opp-mail-sub">{budget.message}</span>
+        </div>
+      </div>
+
+      <div className="opp-mail-row opp-mail-row--column">
+        <div className="opp-mail-row-main">
+          <span className="opp-mail-label">上次检查</span>
+          {data.last_run ? (
+            <span className="opp-mail-value">{dateTime(data.last_run.ran_at)}</span>
+          ) : (
+            <span className="opp-mail-value">还没有检查记录</span>
+          )}
+        </div>
+        {runs.length > 0 ? (
+          <div className="opp-mail-runs">
+            {runs.slice(0, 4).map((run) => (
+              <RunLine key={run.id} run={run} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="opp-mail-foot">
+        <p className="opp-mail-note">{data.pipeline_note}</p>
+        <div className="opp-mail-actions">
+          <Popconfirm
+            title="发送一封明确标注【测试】的验证邮件？"
+            description="会发到 alert-mail 配置的告警收件箱，不占机会去重与预算。"
+            okText="发送测试"
+            cancelText="先不发"
+            onConfirm={() => void sendTest()}
+            disabled={!channel.configured || testing}
+          >
+            <Button loading={testing} disabled={!channel.configured}>
+              发送测试邮件
+            </Button>
+          </Popconfirm>
+        </div>
+      </div>
+    </div>
+  )
+}

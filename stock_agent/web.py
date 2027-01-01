@@ -32,7 +32,9 @@ from stock_agent import (
     http_security,
     index_reference,
     kernel,
+    opportunity_mail,
     plans,
+    range_usage,
     reit_valuation_api,
     research,
     research_api,
@@ -2984,6 +2986,55 @@ def update_settings(payload: SettingsUpdate, db: DbSession) -> dict:
         "model_roles": model_roles(db),
         "llm_runtime": _runtime_payload(runtime),
         "ok": True,
+    }
+
+
+class OpportunityMailUpdate(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/opportunity-mail", dependencies=[Depends(auth.require_owner)])
+def read_opportunity_mail(db: DbSession) -> dict:
+    """机会邮件开关、通道（脱敏）、预算与最近检查 / 降级留痕（仅主人）。"""
+    return opportunity_mail.status_payload(db, settings)
+
+
+@app.patch("/api/opportunity-mail", dependencies=[Depends(auth.require_owner)])
+def update_opportunity_mail(payload: OpportunityMailUpdate, db: DbSession) -> dict:
+    """持久化机会邮件开关（默认关闭；关闭后每小时检查自动跳过）。"""
+    opportunity_mail.set_enabled(db, payload.enabled)
+    return {"ok": True, **opportunity_mail.status_payload(db, settings)}
+
+
+@app.post("/api/opportunity-mail/test", dependencies=[Depends(auth.require_owner)])
+def send_opportunity_mail_test(db: DbSession) -> dict:
+    """发一封明确标注【测试】的验证邮件到 alert-mail 的告警收件箱（仅主人）。"""
+    result = opportunity_mail.send_test_email(db, settings)
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("detail") or "测试邮件发送失败")
+    return result
+
+
+@app.get("/api/range-usage")
+def range_usage_view(
+    db: DbSession,
+    start: str | None = None,
+    end: str | None = None,
+    layer: str | None = None,
+    month: str | None = None,
+) -> dict:
+    """用量账本（range_usage）查询：按天按层返回调用次数与 token（当前账号自己的）。"""
+    try:
+        rows = range_usage.query_usage(
+            db, start_date=start, end_date=end, layer=layer, settings=settings
+        )
+        summary = range_usage.usage_summary(db, month=month, settings=settings)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "rows": rows,
+        "summary": summary,
+        "layers": list(range_usage.USAGE_LAYERS),
     }
 
 

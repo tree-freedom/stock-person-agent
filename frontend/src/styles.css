@@ -5593,3 +5593,62 @@ button.assistant-source { border: 0; font-family: inherit; cursor: pointer; }
   .daily-acts .my-act { min-height: var(--touch-min); padding: 0 8px; }
   .daily-more { justify-content: flex-start; }
 }
+
+/* ==========================================================================
+   批 3：设置页「机会邮件」开关与状态（只主人可见）
+   ========================================================================== */
+.settings-opportunity-section { min-width: 0; }
+.opp-mail-panel { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.opp-mail-loading {
+  display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  color: var(--muted); font-size: var(--fs-2);
+}
+.opp-mail-empty { margin: 0; color: var(--muted); font-size: var(--fs-2); line-height: 1.55; }
+.opp-mail-switch-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  min-width: 0; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft);
+}
+.opp-mail-switch-copy { display: flex; flex-direction: column; min-width: 0; }
+.opp-mail-switch-title { color: var(--ink); font-size: var(--fs-3); font-weight: 600; overflow-wrap: anywhere; }
+.opp-mail-switch-wrap {
+  flex: 0 0 auto; display: flex; align-items: center; justify-content: center;
+  min-height: var(--touch-min); padding: 0 2px;
+}
+.opp-mail-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px;
+  flex-wrap: wrap; min-width: 0; padding: 10px 0; border-bottom: 1px solid var(--border-soft);
+}
+.opp-mail-row--column { flex-direction: column; align-items: stretch; border-bottom: 0; padding-bottom: 4px; }
+.opp-mail-row-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.opp-mail-row-side { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; max-width: 100%; }
+.opp-mail-label { color: var(--muted); font-size: var(--fs-1); }
+.opp-mail-value { color: var(--ink); font-size: var(--fs-2); line-height: 1.5; overflow-wrap: anywhere; }
+.opp-mail-sub {
+  color: var(--muted); font-size: var(--fs-1); line-height: 1.5;
+  overflow-wrap: anywhere; text-align: right; max-width: 100%;
+}
+.opp-mail-runs { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin-top: 4px; }
+.opp-mail-run {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: 8px 10px; border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-s); background: var(--surface-2);
+}
+.opp-mail-run-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.opp-mail-run-time { color: var(--muted); font-size: var(--fs-1); font-variant-numeric: tabular-nums; }
+.opp-mail-run-reason { color: var(--muted); font-size: var(--fs-1); line-height: 1.5; overflow-wrap: anywhere; }
+.opp-mail-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 12px; min-width: 0; padding-top: 8px;
+}
+.opp-mail-note {
+  flex: 1 1 220px; min-width: 0; margin: 0; color: var(--muted);
+  font-size: var(--fs-1); line-height: 1.55; overflow-wrap: anywhere;
+}
+.opp-mail-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+@media (max-width: 1079px) {
+  .app-content .settings-opportunity-section { min-width: 0; }
+  .app-content .opp-mail-row-side { align-items: flex-start; }
+  .app-content .opp-mail-sub { text-align: left; }
+  .app-content .opp-mail-actions .ant-btn { min-height: var(--touch-min); padding: 0 12px; }
+  .app-content .opp-mail-foot { align-items: flex-start; flex-direction: column; }
+}

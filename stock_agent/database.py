@@ -1182,6 +1182,76 @@ class DailyScreenHit(UserOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class RangeUsage(UserOwned, Base):
+    """按天按层的模型用量账本（第 3 批底座，个人表）。
+
+    同账号同一天同一层一行，累计调用次数与 token（输入 / 输出 / 合计）；
+    层为 L1 / L2 / L3 / L4 / valuation，供第 4 批模型流水线写入与预算闸门查询。
+    新表由 create_all 自动建，不改旧表结构。
+    """
+
+    __tablename__ = "range_usage"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "usage_date", "layer", name="uq_range_usage_user_date_layer"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    usage_date: Mapped[str] = mapped_column(String(10), index=True)
+    layer: Mapped[str] = mapped_column(String(16), index=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class OpportunityMailItem(UserOwned, Base):
+    """机会邮件已发送条目：30 天同一只股票同一规则只发一次的去重依据。"""
+
+    __tablename__ = "opportunity_mail_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    market: Mapped[str] = mapped_column(String(8), index=True)
+    code: Mapped[str] = mapped_column(String(16), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    rule: Mapped[str] = mapped_column(String(32), index=True)
+    scan_date: Mapped[str] = mapped_column(String(10), default="")
+    email_subject: Mapped[str] = mapped_column(String(300), default="")
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class OpportunityMailRun(UserOwned, Base):
+    """每小时机会检查的运行 / 降级留痕：页面状态展示与排查用。"""
+
+    __tablename__ = "opportunity_mail_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ran_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+    # disabled / degraded_budget_unconfigured / degraded_budget_exceeded /
+    # awaiting_pipeline / no_opportunity / sent / failed / test_sent / test_failed
+    status: Mapped[str] = mapped_column(String(32), default="", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    candidate_count: Mapped[int] = mapped_column(Integer, default=0)
+    sent_count: Mapped[int] = mapped_column(Integer, default=0)
+    skipped_dedup: Mapped[int] = mapped_column(Integer, default=0)
+    skipped_dismissed: Mapped[int] = mapped_column(Integer, default=0)
+    budget_limit: Mapped[int] = mapped_column(Integer, default=0)
+    budget_used: Mapped[int] = mapped_column(Integer, default=0)
+    budget_month: Mapped[str] = mapped_column(String(7), default="")
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CandidateBrief(UserOwned, Base):
     """推荐卡上那一句话：这只票为什么在名单里、接下来该盯哪个数字。
 

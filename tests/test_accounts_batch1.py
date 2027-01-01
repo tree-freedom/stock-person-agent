@@ -124,6 +124,10 @@ LATER_PERSONAL_TABLES = {
     "research_collect_status",
     # 每日规则筛（L1，0 模型）命中结果：与红利每日筛选共用一张表
     "daily_screen_hits",
+    # 机会邮件第 3 批：用量账本 / 已发送条目（30 天去重）/ 每小时检查与降级留痕
+    "range_usage",
+    "opportunity_mail_items",
+    "opportunity_mail_runs",
 }
 EXPECTED_PERSONAL_TABLES = (
     LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}
