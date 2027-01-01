@@ -2,7 +2,8 @@
 
 覆盖任务点名的边界：
 - range_usage 新表按天按层累加调用次数与 token（输入/输出/合计）、查询、账号隔离、参数校验；
-- 预算闸门先算再调：默认 0 = 未配置 / 超限都降级，降级写日志与 opportunity_mail_runs 留痕；
+- 预算闸门先算再调：单位 Agent 燃料值/天（默认 14285 = 200 档 100,000/月 ÷7 取整，
+  不是 token），0 = 未配置 / 超限都降级并写日志与 opportunity_mail_runs 留痕；
 - 开关默认关闭（最安全），关闭时每小时检查安静不动作、不发信；开启持久化到 user_settings；
 - 去重：同一只股票 30 天内同一规则只发一次；主人点过「不用了」（todo_feedback /
   preference_notes 仍生效）不再发；每封最多 10 条、下一轮继续发剩余；
@@ -78,7 +79,7 @@ def _settings(tmp_path, **overrides) -> Settings:
     base = replace(
         Settings(),
         alert_mail_env_file=base_dir / "alert-mail.env",
-        opportunity_monthly_token_budget=0,
+        opportunity_daily_fuel_budget=14285,
         app_base_url="https://example.test/stock-agent",
     )
     return replace(base, **overrides)
@@ -200,6 +201,7 @@ def test_record_usage_accumulates_calls_and_tokens_by_day_and_layer():
             calls=1,
             input_tokens=100,
             output_tokens=50,
+            fuel_units=40,
             usage_date="2027-01-02",
             settings=settings,
         )
@@ -207,6 +209,7 @@ def test_record_usage_accumulates_calls_and_tokens_by_day_and_layer():
         assert second["input_tokens"] == 100
         assert second["output_tokens"] == 50
         assert second["total_tokens"] == 150
+        assert second["fuel_units"] == 40
 
         third = range_usage.record_usage(
             db,
@@ -215,11 +218,13 @@ def test_record_usage_accumulates_calls_and_tokens_by_day_and_layer():
             input_tokens=20,
             output_tokens=10,
             total_tokens=30,
+            fuel_units=15,
             usage_date="2027-01-02",
             settings=settings,
         )
         assert third["calls"] == 2
         assert third["total_tokens"] == 30
+        assert third["fuel_units"] == 15
 
         range_usage.record_usage(
             db,
@@ -227,6 +232,7 @@ def test_record_usage_accumulates_calls_and_tokens_by_day_and_layer():
             calls=1,
             input_tokens=7,
             output_tokens=3,
+            fuel_units=5,
             usage_date="2027-01-03",
             settings=settings,
         )
@@ -252,9 +258,14 @@ def test_record_usage_accumulates_calls_and_tokens_by_day_and_layer():
         assert summary["total_tokens"] == 190
         assert summary["layers"]["L1"]["total_tokens"] == 150
         assert summary["layers"]["L3"]["total_tokens"] == 30
+        assert summary["fuel_units"] == 60
+        assert summary["layers"]["L1"]["fuel_units"] == 40
+        assert summary["layers"]["L3"]["fuel_units"] == 15
+        assert summary["layers"]["valuation"]["fuel_units"] == 5
         assert range_usage.month_totals(db, "2027-01", settings=settings) == 190
         february = range_usage.usage_summary(db, month="2027-02", settings=settings)
         assert february["total_tokens"] == 0
+        assert february["fuel_units"] == 0
 
 
 def test_record_usage_and_query_validate_arguments():
@@ -271,6 +282,8 @@ def test_record_usage_and_query_validate_arguments():
             range_usage.record_usage(
                 db, "L1", input_tokens=10, output_tokens=5, total_tokens=12, settings=settings
             )
+        with pytest.raises(ValueError, match="不能小于 0"):
+            range_usage.record_usage(db, "L1", fuel_units=-1, settings=settings)
         with pytest.raises(ValueError, match="日期格式"):
             range_usage.record_usage(db, "L1", usage_date="2027/01/01", settings=settings)
         with pytest.raises(ValueError, match="月份格式"):
@@ -316,56 +329,102 @@ def test_usage_is_isolated_between_users(monkeypatch):
 # ---------------------------------------------------------------- 预算闸门
 
 
-def test_budget_gate_default_zero_blocks_and_decision_math():
+def test_fuel_budget_defaults_to_200_tier_divided_by_7():
+    """200 档 Medium = 100,000 Agent 燃料值/月，÷7 向下取整 14285/天（不是 token）。"""
+    assert range_usage.MONTHLY_REFERENCE_FUEL == 100000
+    assert range_usage.DEFAULT_DAILY_FUEL_BUDGET == 14285
+    assert range_usage.FUEL_UNIT == "Agent 燃料值"
+    assert range_usage.BUDGET_ENV_NAME == "OPPORTUNITY_DAILY_FUEL_BUDGET"
+    assert Settings().opportunity_daily_fuel_budget == 14285
+    factory = _factory()
+    with factory() as db:
+        status = range_usage.budget_status(db, _settings(SimpleNamespace()), now=NOW)
+        assert status["configured"] is True
+        assert status["status"] == "ok"
+        assert status["daily_fuel_budget"] == 14285
+        assert status["used_fuel"] == 0
+        assert status["remaining_fuel"] == 14285
+        assert status["day"] == "2027-01-02"
+        assert status["unit"] == "Agent 燃料值"
+        assert status["monthly_reference_fuel"] == 100000
+        assert status["env_name"] == "OPPORTUNITY_DAILY_FUEL_BUDGET"
+        assert "Agent 燃料值" in status["message"] and "不是 token" in status["message"]
+        decision = range_usage.check_budget(db, _settings(SimpleNamespace()), now=NOW)
+        assert decision.allowed is True
+        assert decision.status == "ok"
+        assert decision.daily_fuel_budget == 14285
+
+
+def test_fuel_budget_unconfigured_and_decision_math():
     factory = _factory()
     settings = _settings(SimpleNamespace())
     with factory() as db:
-        status = range_usage.budget_status(db, settings, now=NOW)
+        unconfigured = replace(settings, opportunity_daily_fuel_budget=0)
+        status = range_usage.budget_status(db, unconfigured, now=NOW)
         assert status["configured"] is False
         assert status["status"] == "unconfigured"
-        assert "OPPORTUNITY_MONTHLY_TOKEN_BUDGET" in status["message"]
-        decision = range_usage.check_budget(db, settings, now=NOW)
+        assert "OPPORTUNITY_DAILY_FUEL_BUDGET" in status["message"]
+        assert "Agent 燃料值" in status["message"] and "不是 token" in status["message"]
+        decision = range_usage.check_budget(db, unconfigured, now=NOW)
         assert decision.allowed is False
         assert decision.status == "unconfigured"
         assert "只出 L1 规则筛结果" in decision.reason
 
-        configured = replace(settings, opportunity_monthly_token_budget=100)
+        configured = replace(settings, opportunity_daily_fuel_budget=100)
         range_usage.record_usage(
-            db, "L3", calls=2, input_tokens=70, output_tokens=20, usage_date="2027-01-02",
-            settings=configured,
+            db, "L3", calls=2, input_tokens=70, output_tokens=20, fuel_units=90,
+            usage_date="2027-01-02", settings=configured,
         )
-        ok = range_usage.check_budget(db, configured, estimated_tokens=10, now=NOW)
+        ok = range_usage.check_budget(db, configured, estimated_fuel=10, now=NOW)
         assert ok.allowed is True
-        assert ok.remaining_tokens == 10
-        assert ok.used_tokens == 90
-        assert "预算内" in ok.reason
+        assert ok.remaining_fuel == 10
+        assert ok.used_fuel == 90
+        assert ok.as_dict()["unit"] == "Agent 燃料值"
+        assert "预算内" in ok.reason and "Agent 燃料值" in ok.reason
 
-        over = range_usage.check_budget(db, configured, estimated_tokens=11, now=NOW)
+        over = range_usage.check_budget(db, configured, estimated_fuel=11, now=NOW)
         assert over.allowed is False
         assert over.status == "exceeded"
-        assert "预算不足" in over.reason
+        assert "预算不足" in over.reason and "不是 token" in over.reason
 
         range_usage.record_usage(
-            db, "L4", calls=1, input_tokens=5, output_tokens=5, usage_date="2027-01-02",
-            settings=configured,
+            db, "L4", calls=1, input_tokens=5, output_tokens=5, fuel_units=10,
+            usage_date="2027-01-02", settings=configured,
         )
         exhausted = range_usage.check_budget(db, configured, now=NOW)
         assert exhausted.allowed is False
         status = range_usage.budget_status(db, configured, now=NOW)
         assert status["status"] == "exceeded"
-        assert status["remaining_tokens"] == 0
+        assert status["used_fuel"] == 100
+        assert status["remaining_fuel"] == 0
+        # 账本仍按天按层记 token（燃料值与 token 分开记）
+        assert status["used_tokens"] == 100
+        # 前一天（2027-01-01）的燃料值不计入今天
+        range_usage.record_usage(
+            db, "L3", calls=1, input_tokens=1, output_tokens=1, fuel_units=999,
+            usage_date="2027-01-01", settings=configured,
+        )
+        still = range_usage.budget_status(db, configured, now=NOW)
+        assert still["used_fuel"] == 100
+        assert still["used_tokens"] == 100
 
 
 def test_enforce_budget_logs_degrade_trace(caplog):
     factory = _factory()
-    settings = _settings(SimpleNamespace())
+    settings = replace(
+        _settings(SimpleNamespace()), opportunity_daily_fuel_budget=0
+    )
     with factory() as db, caplog.at_level("WARNING"):
         decision = range_usage.enforce_budget(
-            db, settings, layer="L3", estimated_tokens=100, now=NOW
+            db, settings, layer="L3", estimated_fuel=100, now=NOW
         )
     assert decision.allowed is False
     assert any("预算闸门降级" in record.message for record in caplog.records)
-    assert any("OPPORTUNITY_MONTHLY_TOKEN_BUDGET" in record.message for record in caplog.records)
+    assert any(
+        "OPPORTUNITY_DAILY_FUEL_BUDGET" in record.message
+        and "Agent 燃料值" in record.message
+        for record in caplog.records
+    )
 
 
 # ---------------------------------------------------------------- 邮件通道
@@ -646,7 +705,7 @@ def test_switch_defaults_off_and_disabled_check_does_nothing(tmp_path):
 
 def test_enabled_check_degrades_when_budget_unconfigured(tmp_path, caplog):
     factory = _factory()
-    settings = _settings(tmp_path)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=0)
     sent: list[tuple[str, str]] = []
     called = {"composer": False}
 
@@ -669,9 +728,10 @@ def test_enabled_check_degrades_when_budget_unconfigured(tmp_path, caplog):
         runs = db.scalars(select(OpportunityMailRun)).all()
         assert len(runs) == 1
         assert runs[0].status == "degraded_budget_unconfigured"
-        assert runs[0].budget_limit == 0
-        assert runs[0].budget_month == "2027-01"
-        assert "OPPORTUNITY_MONTHLY_TOKEN_BUDGET" in runs[0].reason
+        assert runs[0].fuel_budget == 0
+        assert runs[0].budget_day == "2027-01-02"
+        assert "OPPORTUNITY_DAILY_FUEL_BUDGET" in runs[0].reason
+        assert "Agent 燃料值" in runs[0].reason
         assert any("机会邮件降级" in record.message for record in caplog.records)
 
         payload = opportunity_mail.status_payload(db, settings, now=NOW)
@@ -681,7 +741,7 @@ def test_enabled_check_degrades_when_budget_unconfigured(tmp_path, caplog):
 
 def test_enabled_check_quiet_when_no_hits(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=1000)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=1000)
     sent: list[tuple[str, str]] = []
     called = {"composer": False}
 
@@ -700,7 +760,7 @@ def test_enabled_check_quiet_when_no_hits(tmp_path):
         assert sent == []
         assert db.scalars(select(OpportunityMailRun)).all() == []
         # 即使预算未配置，空命中也不写降级留痕（安静不动作）
-        no_budget = _settings(tmp_path, opportunity_monthly_token_budget=0)
+        no_budget = _settings(tmp_path, opportunity_daily_fuel_budget=0)
         quiet = opportunity_mail.run_opportunity_check(
             db, no_budget, composer=composer, sender=_fake_sender(sent), now=NOW
         )
@@ -711,7 +771,7 @@ def test_enabled_check_quiet_when_no_hits(tmp_path):
 
 def test_enabled_check_without_pipeline_collects_candidates_without_sending(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=1000)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=1000)
     with factory() as db:
         _hit(db)
         opportunity_mail.set_enabled(db, True)
@@ -731,7 +791,7 @@ def test_enabled_check_without_pipeline_collects_candidates_without_sending(tmp_
 
 def test_budget_exceeded_degrades_before_calling_pipeline(tmp_path, caplog):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=100)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=100)
     sent: list[tuple[str, str]] = []
     called = {"composer": False}
 
@@ -743,33 +803,35 @@ def test_budget_exceeded_degrades_before_calling_pipeline(tmp_path, caplog):
         _hit(db)
         opportunity_mail.set_enabled(db, True)
         range_usage.record_usage(
-            db, "L3", calls=1, input_tokens=80, output_tokens=20,
+            db, "L3", calls=1, input_tokens=80, output_tokens=20, fuel_units=100,
             usage_date="2027-01-02", settings=settings,
         )
         result = opportunity_mail.run_opportunity_check(
             db, settings, composer=composer, sender=_fake_sender(sent), now=NOW
         )
         assert result["status"] == "degraded_budget_exceeded"
+        assert result["reason"].find("Agent 燃料值") >= 0
         assert called["composer"] is False
         assert sent == []
-        assert result["budget"]["used_tokens"] == 100
+        assert result["budget"]["used_fuel"] == 100
         runs = db.scalars(select(OpportunityMailRun)).all()
         assert len(runs) == 1
         assert runs[0].status == "degraded_budget_exceeded"
-        assert runs[0].budget_limit == 100
-        assert runs[0].budget_used == 100
-        assert "预算" in runs[0].reason
+        assert runs[0].fuel_budget == 100
+        assert runs[0].fuel_used == 100
+        assert runs[0].budget_day == "2027-01-02"
+        assert "预算" in runs[0].reason and "不是 token" in runs[0].reason
         assert any("机会邮件降级" in record.message for record in caplog.records)
 
 
 def test_budget_post_compose_check_blocks_sending(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=100)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=100)
     sent: list[tuple[str, str]] = []
 
     def composer(db, candidates, _settings, _now):
         range_usage.record_usage(
-            db, "L3", calls=1, input_tokens=90, output_tokens=40,
+            db, "L3", calls=1, input_tokens=90, output_tokens=40, fuel_units=130,
             usage_date="2027-01-02", settings=settings,
         )
         return candidates
@@ -787,7 +849,7 @@ def test_budget_post_compose_check_blocks_sending(tmp_path):
         assert db.scalars(select(OpportunityMailItem)).all() == []
         run = db.scalars(select(OpportunityMailRun)).all()[-1]
         assert run.status == "degraded_budget_exceeded"
-        assert run.budget_used == 130
+        assert run.fuel_used == 130
 
 
 # ---------------------------------------------------------------- 去重 / 上限 / 不用了
@@ -795,7 +857,7 @@ def test_budget_post_compose_check_blocks_sending(tmp_path):
 
 def test_dedup_30_days_cap_10_and_next_batch(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=100000)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=100000)
     sent: list[tuple[str, str]] = []
     with factory() as db:
         for index in range(15):
@@ -847,7 +909,7 @@ def test_dedup_30_days_cap_10_and_next_batch(tmp_path):
 
 def test_dedup_is_per_rule_so_different_rule_can_send(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=100000)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=100000)
     sent: list[tuple[str, str]] = []
     with factory() as db:
         sec = _security(db)
@@ -871,7 +933,7 @@ def test_dedup_is_per_rule_so_different_rule_can_send(tmp_path):
 
 def test_dismissed_todo_feedback_and_preference_notes_block_until_undone(tmp_path):
     factory = _factory()
-    settings = _settings(tmp_path, opportunity_monthly_token_budget=100000)
+    settings = _settings(tmp_path, opportunity_daily_fuel_budget=100000)
     with factory() as db:
         for code in ("000001", "000002", "000003", "000004", "000005"):
             _security(db, code=code, name=code)
@@ -1005,19 +1067,22 @@ def test_status_payload_reports_channel_and_budget_without_secrets(tmp_path):
     settings = _settings(
         tmp_path,
         alert_mail_env_file=env_file,
-        opportunity_monthly_token_budget=1000,
+        opportunity_daily_fuel_budget=1000,
     )
     with factory() as db:
         range_usage.record_usage(
-            db, "L2", calls=3, input_tokens=300, output_tokens=200,
+            db, "L2", calls=3, input_tokens=300, output_tokens=200, fuel_units=500,
             usage_date="2027-01-02", settings=settings,
         )
         payload = opportunity_mail.status_payload(db, settings, now=NOW)
         assert payload["mail_channel"]["configured"] is True
         assert payload["mail_channel"]["to_masked"] == "r***@qq.com"
         assert payload["budget"]["status"] == "ok"
+        assert payload["budget"]["used_fuel"] == 500
+        assert payload["budget"]["daily_fuel_budget"] == 1000
+        assert payload["budget"]["remaining_fuel"] == 500
         assert payload["budget"]["used_tokens"] == 500
-        assert payload["budget"]["remaining_tokens"] == 500
+        assert payload["budget"]["unit"] == "Agent 燃料值"
         serialized = json.dumps(payload, ensure_ascii=False)
         assert secret not in serialized
         assert "receiver@qq.com" not in serialized
@@ -1074,7 +1139,7 @@ def api_env(tmp_path, monkeypatch):
     isolated_settings = replace(
         Settings(),
         alert_mail_env_file=tmp_path / "missing-alert-mail.env",
-        opportunity_monthly_token_budget=0,
+        opportunity_daily_fuel_budget=0,
         app_base_url="https://example.test/stock-agent",
     )
     monkeypatch.setattr(web, "settings", isolated_settings)
@@ -1224,11 +1289,11 @@ def test_range_usage_api_returns_own_rows_and_validates(api_env):
     _login(client, "owner", "owner-pass-123")
     with user_scoped_session(1) as db:
         range_usage.record_usage(
-            db, "L1", calls=1, input_tokens=10, output_tokens=5,
+            db, "L1", calls=1, input_tokens=10, output_tokens=5, fuel_units=5,
             usage_date="2027-01-02", settings=api_env.settings,
         )
         range_usage.record_usage(
-            db, "L3", calls=2, input_tokens=40, output_tokens=20,
+            db, "L3", calls=2, input_tokens=40, output_tokens=20, fuel_units=12,
             usage_date="2027-01-02", settings=api_env.settings,
         )
     response = client.get("/api/range-usage?start=2027-01-02&end=2027-01-02")
@@ -1236,6 +1301,8 @@ def test_range_usage_api_returns_own_rows_and_validates(api_env):
     payload = response.json()
     assert [row["layer"] for row in payload["rows"]] == ["L1", "L3"]
     assert payload["summary"]["total_tokens"] == 75
+    assert payload["summary"]["fuel_units"] == 17
+    assert payload["rows"][0]["fuel_units"] == 5
     assert payload["layers"] == ["L1", "L2", "L3", "L4", "valuation"]
     assert client.get("/api/range-usage?layer=L1").json()["rows"][0]["total_tokens"] == 15
     assert client.get("/api/range-usage?layer=L9").status_code == 400

@@ -483,7 +483,7 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - **开关行**：标题「每小时机会检查」+ 两行状态文案（开启：已开启，每小时 :25 检查；未接模型流水线前只收集候选并留痕，不发未经核查的结论邮件；关闭：未开启（默认最安全档），每小时检查直接跳过，不发任何邮件）+ 右侧 antd `Switch`（`aria-label="机会邮件开关"`，`.opp-mail-switch-wrap` 最小高度 `--touch-min`）；切换即 `PATCH /api/opportunity-mail`，保存成功 toast「机会邮件已开启 / 已关闭」，失败回滚重拉。
 - **状态行**：三行 `.opp-mail-row`（标签 + 值 + 右侧 `StateTag` 与脱敏说明，窄屏自动换行）：
   - 发信通道：`alert-mail QQ SMTP`；已配置显示 `host:port · 收件 x***@domain` 与 ok 标签，未配置显示接口返回的脱敏原因与 bad 标签；
-  - 月度预算：已配置显示 `已用 / 预算 token（YYYY-MM）`，未配置显示「未配置（默认只出规则筛结果）」，标签按 status `ok` / `unconfigured` / `exceeded` 分别为「预算内」/「未配置」/「超限降级」，下方显示 `budget.message`；
+  - 每日预算（`Agent 燃料值`，不是 token）：标签「每日预算（Agent 燃料值）」，已配置显示 `已用 / 每日预算 Agent 燃料值/天（YYYY-MM-DD）`（默认 14285 = 200 档 Medium 100,000/月 ÷7 取整），未配置（0）显示「未配置（默认只出规则筛结果）」，标签按 status `ok` / `unconfigured` / `exceeded` 分别为「预算内」/「未配置」/「超限降级」，下方显示 `budget.message`（写明单位是 Agent 燃料值、不是 token）；
   - 上次检查：最近运行时间（无则「还没有检查记录」），下方最多 4 条 `.opp-mail-run` 留痕（状态标签按 `degraded_budget_unconfigured` / `degraded_budget_exceeded` / `awaiting_pipeline` / `sent` / `failed` / `test_sent` / `test_failed` 映射，带时间与原因，原因可换行）。
 - **底部**：左侧 `pipeline_note`（模型流水线第 4 批接入、本批不发真实机会邮件），右侧「发送测试邮件」按钮（`Popconfirm` 二次确认「发送一封明确标注【测试】的验证邮件？…不占机会去重与预算」，通道未配置时禁用），成功 / 失败 toast 并重拉状态。
 - **窄屏（< 1080px）**：行内左右布局改为可换行 / 状态文字左对齐；底部说明与按钮纵向排列；按钮最小高度 `--touch-min`；360 宽无横向溢出（实测见 `docs/VERIFY.md` 第 13 节）。样式只追加在 `styles.css` 末尾，颜色 / 字号全部走 `:root` token，无裸色值。

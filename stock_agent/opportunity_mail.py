@@ -8,8 +8,10 @@
 - 每小时整点后的 :25 做一次机会检查：未开启 / 预算未配置或超限 / 无新命中时安静不动作；
   本批未接第 4 批模型流水线，不绕过核查直接发未经核查的选股结论邮件，只收集候选并留痕；
   明确标注【测试】的验证邮件可单独通过 send_test_email / 主人接口发送；
-- 预算闸门先算再调：未配置（0）或超限一律降级为只出 L1 规则筛结果、不发机会邮件，
-  降级原因同时写日志（logger.warning）与 opportunity_mail_runs 留痕，设置页可见状态。
+- 预算闸门先算再调：单位是 Agent 燃料值/天（不是 token），由
+  OPPORTUNITY_DAILY_FUEL_BUDGET 配置，默认 14285（200 档 Medium 100,000/月 ÷7 取整）；
+  未配置（0）或超限一律降级为只出 L1 规则筛结果、不发机会邮件，降级原因同时写日志
+  （logger.warning）与 opportunity_mail_runs 留痕，设置页可见状态。
 """
 
 from __future__ import annotations
@@ -503,9 +505,9 @@ def _run_json(row: OpportunityMailRun) -> dict[str, Any]:
         "sent_count": int(row.sent_count or 0),
         "skipped_dedup": int(row.skipped_dedup or 0),
         "skipped_dismissed": int(row.skipped_dismissed or 0),
-        "budget_limit": int(row.budget_limit or 0),
-        "budget_used": int(row.budget_used or 0),
-        "budget_month": row.budget_month or "",
+        "fuel_budget": int(row.fuel_budget or 0),
+        "fuel_used": int(row.fuel_used or 0),
+        "budget_day": row.budget_day or "",
         "ran_at": _iso(row.ran_at),
         "detail": _json_dict(row.detail_json),
     }
@@ -545,9 +547,9 @@ def _record_run(
         sent_count=int(sent_count),
         skipped_dedup=int(skipped_dedup),
         skipped_dismissed=int(skipped_dismissed),
-        budget_limit=int((budget or {}).get("budget_tokens", 0) or 0),
-        budget_used=int((budget or {}).get("used_tokens", 0) or 0),
-        budget_month=str((budget or {}).get("month", "") or ""),
+        fuel_budget=int((budget or {}).get("daily_fuel_budget", 0) or 0),
+        fuel_used=int((budget or {}).get("used_fuel", 0) or 0),
+        budget_day=str((budget or {}).get("day", "") or ""),
         detail_json=json.dumps(detail or {}, ensure_ascii=False),
         created_at=stamp,
     )
@@ -598,7 +600,8 @@ def run_opportunity_check(
     """每小时机会检查骨架（第 3 批可运行但不发未经核查的结论邮件）。
 
     顺序固定：开关（关 → 安静返回）→ 取候选（去重 / 不用了 / 每封 ≤10；
-    没有新命中 → 安静返回）→ 预算闸门（未配置 / 超限 → 降级留痕、不调模型不发信）→
+    没有新命中 → 安静返回）→ 每日 Agent 燃料值预算闸门（未配置 / 超限 → 降级留痕、
+    不调模型不发信）→
     模型流水线（第 4 批通过 composer 注入；本批为空 → 只收集候选并留痕，不发信）→
     成稿发信（明确标注【测试】的验证邮件走 send_test_email 单独入口）。
     """
@@ -631,7 +634,7 @@ def run_opportunity_check(
 
         # 有命中才走预算闸门：先算再调，未配置或超限立即降级并留痕（不调模型、不发信）。
         decision = range_usage.check_budget(
-            db, settings, estimated_tokens=0, now=stamp
+            db, settings, estimated_fuel=0, now=stamp
         )
         if not decision.allowed:
             reason = decision.reason
@@ -702,7 +705,7 @@ def run_opportunity_check(
             return {"status": "no_opportunity", "sent": 0, "reason": reason}
 
         # 成稿 / 核查阶段可能已经消耗预算：发信前再算一次，超限就不发
-        post = range_usage.check_budget(db, settings, estimated_tokens=0, now=stamp)
+        post = range_usage.check_budget(db, settings, estimated_fuel=0, now=stamp)
         if not post.allowed:
             reason = post.reason
             logger.warning("机会邮件降级（成稿后复核）：%s", reason)

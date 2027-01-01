@@ -33,8 +33,9 @@ services:
       # 把 alert-mail .env 的可读副本放到 ./data/alert-mail.env（chown 10001:10001、chmod 600）
       # 并挂到容器 /data/alert-mail.env；只读 SMTP_* 键，不打印密钥。
       # ALERT_MAIL_ENV_FILE: /data/alert-mail.env
-      # 月度 token 预算：默认 0 = 未配置（只出 L1 规则筛结果，不调模型、不发机会邮件）
-      # OPPORTUNITY_MONTHLY_TOKEN_BUDGET: ${OPPORTUNITY_MONTHLY_TOKEN_BUDGET:-0}
+      # 每日预算：单位 Agent 燃料值/天（不是 token）；默认 14285 = 200 档 Medium
+      # 每月 100,000 Agent 燃料值 ÷7 向下取整；设为 0 = 未配置（只出规则筛结果不发机会邮件）
+      # OPPORTUNITY_DAILY_FUEL_BUDGET: ${OPPORTUNITY_DAILY_FUEL_BUDGET:-14285}
     volumes:
       - ./data/app:/data
       # - ./data/alert-mail.env:/data/alert-mail.env:ro

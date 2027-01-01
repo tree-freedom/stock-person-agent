@@ -45,7 +45,8 @@ function RunLine({ run }: { run: OpportunityMailRun }) {
 
 /**
  * 设置 → 机会邮件（只主人可见，接口也会再校验主人角色）。
- * 开关持久化在 user_settings，默认关闭；预算额度来自环境变量，默认 0 = 未配置。
+ * 开关持久化在 user_settings，默认关闭；每日预算来自环境变量，单位 Agent 燃料值/天（不是 token），
+ * 默认 14285 = 200 档 Medium 100,000/月 ÷7 向下取整；0 = 未配置/关闭。
  */
 export default function OpportunityMailPanel() {
   const [data, setData] = useState<OpportunityMailStatus | null>(null)
@@ -160,10 +161,10 @@ export default function OpportunityMailPanel() {
 
       <div className="opp-mail-row">
         <div className="opp-mail-row-main">
-          <span className="opp-mail-label">月度预算</span>
+          <span className="opp-mail-label">每日预算（{budget.unit}）</span>
           <span className="opp-mail-value">
             {budget.configured
-              ? `${budget.used_tokens} / ${budget.budget_tokens} token（${budget.month}）`
+              ? `${budget.used_fuel} / ${budget.daily_fuel_budget} ${budget.unit}/天（${budget.day}）`
               : '未配置（默认只出规则筛结果）'}
           </span>
         </div>

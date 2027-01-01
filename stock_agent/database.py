@@ -1185,9 +1185,9 @@ class DailyScreenHit(UserOwned, Base):
 class RangeUsage(UserOwned, Base):
     """按天按层的模型用量账本（第 3 批底座，个人表）。
 
-    同账号同一天同一层一行，累计调用次数与 token（输入 / 输出 / 合计）；
-    层为 L1 / L2 / L3 / L4 / valuation，供第 4 批模型流水线写入与预算闸门查询。
-    新表由 create_all 自动建，不改旧表结构。
+    同账号同一天同一层一行，累计调用次数、token（输入 / 输出 / 合计）与
+    Agent 燃料值（fuel_units）；层为 L1 / L2 / L3 / L4 / valuation，供第 4 批
+    模型流水线写入与每日 Agent 燃料值预算闸门查询。新表由 create_all 自动建。
     """
 
     __tablename__ = "range_usage"
@@ -1204,6 +1204,8 @@ class RangeUsage(UserOwned, Base):
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0)
     total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    # 本次消耗的 Agent 燃料值（预算闸门单位，不是 token；官方未给公开换算前由调用方显式写）
+    fuel_units: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -1245,9 +1247,10 @@ class OpportunityMailRun(UserOwned, Base):
     sent_count: Mapped[int] = mapped_column(Integer, default=0)
     skipped_dedup: Mapped[int] = mapped_column(Integer, default=0)
     skipped_dismissed: Mapped[int] = mapped_column(Integer, default=0)
-    budget_limit: Mapped[int] = mapped_column(Integer, default=0)
-    budget_used: Mapped[int] = mapped_column(Integer, default=0)
-    budget_month: Mapped[str] = mapped_column(String(7), default="")
+    # 单位：Agent 燃料值（不是 token）；budget_day 为应用时区 YYYY-MM-DD
+    fuel_budget: Mapped[int] = mapped_column(Integer, default=0)
+    fuel_used: Mapped[int] = mapped_column(Integer, default=0)
+    budget_day: Mapped[str] = mapped_column(String(10), default="")
     detail_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

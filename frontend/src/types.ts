@@ -2424,12 +2424,14 @@ export interface OpportunityMailBudget {
   configured: boolean
   status: string
   message: string
-  budget_tokens: number
-  used_tokens: number
-  remaining_tokens: number
-  month: string
+  daily_fuel_budget: number
+  used_fuel: number
+  remaining_fuel: number
+  day: string
+  unit: string
+  monthly_reference_fuel: number
   env_name: string
-  layers: Record<string, { calls: number; input_tokens: number; output_tokens: number; total_tokens: number }>
+  used_tokens: number
   calls: number
 }
 
@@ -2452,9 +2454,9 @@ export interface OpportunityMailRun {
   sent_count: number
   skipped_dedup: number
   skipped_dismissed: number
-  budget_limit: number
-  budget_used: number
-  budget_month: string
+  fuel_budget: number
+  fuel_used: number
+  budget_day: string
   ran_at: string
   detail: Record<string, unknown>
 }

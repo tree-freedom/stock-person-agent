@@ -66,10 +66,12 @@ class Settings:
     alert_mail_env_file: Path = Path(
         os.getenv("ALERT_MAIL_ENV_FILE", "/data/alert-mail.env")
     )
-    # 机会邮件月度 token 预算（预算按 200 档月套餐额度 ÷ 7 折算，具体数字待主人确认）：
-    # 默认 0 = 未配置，行为固定为「只出 L1 规则筛结果，不调模型、不发机会邮件」。
-    opportunity_monthly_token_budget: int = int(
-        os.getenv("OPPORTUNITY_MONTHLY_TOKEN_BUDGET", "0")
+    # 机会邮件每日预算：单位是 Agent 燃料值/天，不是 token。
+    # 200 档（Medium）官方活动页每月 100,000 Agent 燃料值（Small 20,000 × 5），
+    # 按主人规则 ÷7 取整 14285（向下取整，7 天合计 99,995 不超月额度）；
+    # 0 = 未配置 / 关闭，行为固定为「只出 L1 规则筛结果，不调模型、不发机会邮件」。
+    opportunity_daily_fuel_budget: int = int(
+        os.getenv("OPPORTUNITY_DAILY_FUEL_BUDGET", "14285")
     )
     price_poll_minutes: int = int(os.getenv("PRICE_POLL_MINUTES", "5"))
     notification_dispatch_seconds: int = int(os.getenv("NOTIFICATION_DISPATCH_SECONDS", "30"))
