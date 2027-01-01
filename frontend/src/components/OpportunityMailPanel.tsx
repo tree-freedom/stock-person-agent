@@ -10,6 +10,7 @@ const RUN_META: Record<string, { label: string; tone: Tone }> = {
   degraded_budget_exceeded: { label: '超预算，已降级', tone: 'bad' },
   awaiting_pipeline: { label: '待接入模型流水线', tone: 'neutral' },
   no_opportunity: { label: '无可发送条目', tone: 'neutral' },
+  degraded_pipeline_failed: { label: '模型流水线失败，已降级', tone: 'bad' },
   sent: { label: '已发送', tone: 'ok' },
   failed: { label: '失败', tone: 'bad' },
   test_sent: { label: '测试邮件已发送', tone: 'ok' },
@@ -32,6 +33,15 @@ function budgetMeta(status: string) {
 
 function RunLine({ run }: { run: OpportunityMailRun }) {
   const meta = runMeta(run.status)
+  const detail = (run.detail ?? {}) as {
+    pipeline?: {
+      failures?: Array<{ stage?: string; market?: string; code?: string; reason?: string }>
+      warnings?: string[]
+    }
+  }
+  const failures = detail.pipeline?.failures ?? []
+  const warnings = detail.pipeline?.warnings ?? []
+  const firstFailure = failures[0]
   return (
     <div className="opp-mail-run">
       <div className="opp-mail-run-head">
@@ -39,6 +49,14 @@ function RunLine({ run }: { run: OpportunityMailRun }) {
         <span className="opp-mail-run-time">{dateTime(run.ran_at)}</span>
       </div>
       {run.reason ? <div className="opp-mail-run-reason">{run.reason}</div> : null}
+      {firstFailure ? (
+        <div className="opp-mail-run-reason">
+          {`失败 ${failures.length} 条：${[firstFailure.stage, firstFailure.market, firstFailure.code].filter(Boolean).join(' ')} ${firstFailure.reason || ''}`.trim()}
+        </div>
+      ) : null}
+      {warnings.length > 0 ? (
+        <div className="opp-mail-run-reason">{`提示：${warnings[0]}`}</div>
+      ) : null}
     </div>
   )
 }
@@ -117,6 +135,9 @@ export default function OpportunityMailPanel() {
   const budget = data.budget
   const bmeta = budgetMeta(budget.status)
   const runs = data.runs ?? []
+  const pipeline = data.pipeline
+  const cache = pipeline?.cache
+  const layers = pipeline?.usage_today ?? []
 
   return (
     <div className="opp-mail-panel">
@@ -125,7 +146,7 @@ export default function OpportunityMailPanel() {
           <span className="opp-mail-switch-title">每小时机会检查</span>
           <span className="status-sub">
             {data.enabled
-              ? '已开启：每小时 :25 检查；未接模型流水线前只收集候选并留痕，不发未经核查的结论邮件'
+              ? '已开启：每小时 :25 检查；按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信'
               : '未开启（默认最安全档）：每小时检查直接跳过，不发任何邮件'}
           </span>
         </div>
@@ -158,6 +179,70 @@ export default function OpportunityMailPanel() {
           )}
         </div>
       </div>
+
+      {pipeline ? (
+        <>
+          <div className="opp-mail-row">
+            <div className="opp-mail-row-main">
+              <span className="opp-mail-label">模型流水线</span>
+              <span className="opp-mail-value">L2 粗看 → L3 独立核查 → 估值员 → L4 成稿</span>
+              <span className="opp-mail-sub opp-mail-sub--left">
+                {pipeline.stages
+                  .map((stage) => `${stage.label}：${stage.model}`)
+                  .join(' · ')}
+              </span>
+            </div>
+            <div className="opp-mail-row-side">
+              <StateTag tone={pipeline.ready ? 'ok' : 'warn'}>
+                {pipeline.ready ? '已接入' : '未接入'}
+              </StateTag>
+              <span className="opp-mail-sub">版本 {pipeline.version}</span>
+            </div>
+          </div>
+
+          <div className="opp-mail-row">
+            <div className="opp-mail-row-main">
+              <span className="opp-mail-label">缓存（输入不变复用，不重复调模型）</span>
+              <span className="opp-mail-value">
+                {cache
+                  ? cache.enabled
+                    ? `${cache.entries} 条 · 命中 ${cache.hits} 次`
+                    : '已关闭'
+                  : '—'}
+              </span>
+              <span className="opp-mail-sub opp-mail-sub--left">
+                {cache
+                  ? `TTL ${cache.ttl_hours}h · 失败缓存 ${cache.failure_ttl_minutes}min · 与 30 天发送去重独立`
+                  : ''}
+              </span>
+            </div>
+            <div className="opp-mail-row-side">
+              <StateTag tone={cache?.enabled ? 'ok' : 'neutral'}>
+                {cache?.enabled ? '已开启' : '已关闭'}
+              </StateTag>
+              <span className="opp-mail-sub">
+                {cache ? `有效 ${cache.active} · 过期 ${cache.expired}` : ''}
+              </span>
+            </div>
+          </div>
+
+          <div className="opp-mail-row opp-mail-row--column">
+            <div className="opp-mail-row-main">
+              <span className="opp-mail-label">
+                今日各层用量（token / {budget.unit}）
+              </span>
+              <div className="opp-mail-layers">
+                {layers.map((layer) => (
+                  <span className="opp-mail-layer" key={layer.layer}>
+                    {layer.layer_label} {layer.calls} 次 · {layer.total_tokens} token ·{' '}
+                    {layer.fuel_units} 燃料值
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </>
+      ) : null}
 
       <div className="opp-mail-row">
         <div className="opp-mail-row-main">
@@ -193,7 +278,14 @@ export default function OpportunityMailPanel() {
       </div>
 
       <div className="opp-mail-foot">
-        <p className="opp-mail-note">{data.pipeline_note}</p>
+        <div className="opp-mail-notes">
+          <p className="opp-mail-note">{data.pipeline_note}</p>
+          {pipeline?.fuel_conversion ? (
+            <p className="opp-mail-note">
+              {`燃料值换算：${pipeline.fuel_conversion.note}`}
+            </p>
+          ) : null}
+        </div>
         <div className="opp-mail-actions">
           <Popconfirm
             title="发送一封明确标注【测试】的验证邮件？"

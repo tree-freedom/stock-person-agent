@@ -1212,6 +1212,40 @@ class RangeUsage(UserOwned, Base):
     )
 
 
+class OpportunityModelCache(UserOwned, Base):
+    """机会邮件模型流水线缓存（第 4 批）：按输入哈希复用模型结果，与 30 天去重分开。
+
+    缓存键 = SHA-256(层 / 模型 / prompt 版本 / 系统提示 / 用户输入)；
+    输入（事实摘要 + 公告摘录）或模型 / prompt 变化、过期后失效；成功默认 7 天、
+    失败 / 解析失败默认 6 小时（可配）；按账号隔离，命中不重复调模型、不写用量。
+    """
+
+    __tablename__ = "opportunity_model_cache"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "cache_key", name="uq_opportunity_model_cache_user_key"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    cache_key: Mapped[str] = mapped_column(String(64), index=True)
+    layer: Mapped[str] = mapped_column(String(16), index=True)
+    model: Mapped[str] = mapped_column(String(128), default="")
+    prompt_version: Mapped[str] = mapped_column(String(32), default="")
+    # ok / invalid（解析或校验失败）/ failed（调用失败或超时）
+    status: Mapped[str] = mapped_column(String(16), default="ok")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    error: Mapped[str] = mapped_column(Text, default="")
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    fuel_units: Mapped[int] = mapped_column(Integer, default=0)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class OpportunityMailItem(UserOwned, Base):
     """机会邮件已发送条目：30 天同一只股票同一规则只发一次的去重依据。"""
 
@@ -1240,7 +1274,8 @@ class OpportunityMailRun(UserOwned, Base):
         DateTime(timezone=True), default=utcnow, index=True
     )
     # disabled / degraded_budget_unconfigured / degraded_budget_exceeded /
-    # awaiting_pipeline / no_opportunity / sent / failed / test_sent / test_failed
+    # awaiting_pipeline / no_opportunity / degraded_pipeline_failed /
+    # sent / failed / test_sent / test_failed
     status: Mapped[str] = mapped_column(String(32), default="", index=True)
     reason: Mapped[str] = mapped_column(Text, default="")
     candidate_count: Mapped[int] = mapped_column(Integer, default=0)

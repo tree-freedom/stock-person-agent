@@ -1,13 +1,15 @@
-"""机会邮件（第 3 批底座）：通道、开关、去重、模板、每小时检查骨架与预算降级。
+"""机会邮件（第 3 批底座 + 第 4 批模型流水线与缓存）：通道、开关、去重、模板、每小时检查。
 
-范围（第 3 批只做配套底座，不做模型流水线）：
+范围（第 3 批底座 + 第 4 批通过 composer 接入 `opportunity_pipeline.py`）：
 - 复用 alert-mail 的 QQ SMTP 配置发信（mail_channel.py），不另起服务、不用 host cron；
 - 设置页「机会邮件」开关持久化在 user_settings（默认关闭 = 最安全档，未开启不发信）；
 - 去重：同一只股票（市场 + 代码）30 天内同一规则只发一次；主人点过「不用了」
   （todo_feedback 取消了 / 仍生效的 preference_notes）不再发；每封邮件最多 10 条；
 - 每小时整点后的 :25 做一次机会检查：未开启 / 预算未配置或超限 / 无新命中时安静不动作；
-  本批未接第 4 批模型流水线，不绕过核查直接发未经核查的选股结论邮件，只收集候选并留痕；
-  明确标注【测试】的验证邮件可单独通过 send_test_email / 主人接口发送；
+  第 4 批起由调度入口注入 `opportunity_pipeline.run_opportunity_pipeline` 作为 composer
+  （L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，模型输入不变命中缓存），模型失败 /
+  解析失败 / 预算耗尽都优雅降级并留痕；明确标注【测试】的验证邮件可单独通过
+  send_test_email / 主人接口发送；
 - 预算闸门先算再调：单位是 Agent 燃料值/天（不是 token），由
   OPPORTUNITY_DAILY_FUEL_BUDGET 配置，默认 14285（200 档 Medium 100,000/月 ÷7 取整）；
   未配置（0）或超限一律降级为只出 L1 规则筛结果、不发机会邮件，降级原因同时写日志
@@ -59,8 +61,9 @@ DISCLAIMER = (
 )
 
 PIPELINE_NOTE = (
-    "第 3 批只做邮件通道、开关、去重、用量账本与预算闸门；模型流水线在第 4 批接入。"
-    "开启后当前不会发送真实机会邮件，也不会绕过独立核查直接发送选股结论。"
+    "第 4 批已接入模型流水线：L2 粗看硬伤 → L3 独立核查 → 估值员 → L4 成稿发信；"
+    "仅在开关开启、有候选且每日 Agent 燃料值预算允许时运行，模型输入不变时命中缓存不重复调用；"
+    "模型失败 / 超时 / 解析失败会降级跳过或整封不发，并写入检查留痕（detail.pipeline）。"
 )
 
 RULE_KEY_FIELDS: dict[str, tuple[tuple[str, str, str], ...]] = {
@@ -441,14 +444,24 @@ def _item_block(item: dict[str, Any], settings: Settings, day: str) -> str:
     if not link:
         link = _discover_fallback_link(settings, market, rule)
     market_label = MARKET_LABELS.get(market, market)
+    verification = str(item.get("verification") or "").strip()
+    valuation = str(item.get("valuation") or "").strip()
     lines = [
         f"【标的】{name}（{code} · {market_label}）",
         f"【命中类别】{label}",
         f"【关键数字】{numbers_text or '缺数据'}",
         f"【依据出处】{basis}",
-        f"【已知风险】{'；'.join(risks)}",
-        f"【系统链接】{link}",
     ]
+    if verification:
+        lines.append(f"【独立核查】{verification}")
+    if valuation:
+        lines.append(f"【估值参考】{valuation}")
+    lines.extend(
+        [
+            f"【已知风险】{'；'.join(risks)}",
+            f"【系统链接】{link}",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -687,22 +700,83 @@ def run_opportunity_check(
                 "reason": reason,
             }
 
-        composed = composer(db, items, settings, stamp) or []
-        composed = [item for item in composed if isinstance(item, dict)]
+        raw_composed = composer(db, items, settings, stamp)
+        pipeline_report: dict[str, Any] = {}
+        degraded: dict[str, Any] | None = None
+        pipeline_reason = ""
+        if isinstance(raw_composed, dict):
+            report_value = raw_composed.get("report")
+            pipeline_report = report_value if isinstance(report_value, dict) else {}
+            degraded_value = raw_composed.get("degraded")
+            degraded = degraded_value if isinstance(degraded_value, dict) else None
+            pipeline_reason = str(raw_composed.get("reason") or "")
+            raw_items = raw_composed.get("items") or []
+        else:
+            raw_items = raw_composed or []
+        composed = [item for item in raw_items if isinstance(item, dict)]
         composed = composed[:MAX_ITEMS_PER_EMAIL]
-        if not composed:
-            reason = "候选经核查后没有可发送条目"
+        pipeline_detail: dict[str, Any] = (
+            {"pipeline": pipeline_report} if pipeline_report else {}
+        )
+        if degraded:
+            status = (
+                "degraded_budget_unconfigured"
+                if str(degraded.get("status") or "") == "unconfigured"
+                else "degraded_budget_exceeded"
+            )
+            reason = str(
+                degraded.get("reason")
+                or pipeline_reason
+                or "每日 Agent 燃料值预算不足，已降级"
+            )
+            logger.warning("机会邮件降级（流水线内）：%s", reason)
             _record_run(
                 db,
-                status="no_opportunity",
+                status=status,
+                reason=reason,
+                candidate_count=len(items),
+                skipped_dedup=selection["skipped_dedup"],
+                skipped_dismissed=selection["skipped_dismissed"],
+                budget=degraded,
+                now=stamp,
+                detail=pipeline_detail,
+            )
+            return {
+                "status": status,
+                "sent": 0,
+                "reason": reason,
+                "budget": degraded,
+                "pipeline": pipeline_report,
+            }
+        if not composed:
+            if pipeline_report.get("status") == "failed":
+                status = "degraded_pipeline_failed"
+                reason = (
+                    pipeline_reason
+                    or pipeline_report.get("reason")
+                    or "模型流水线失败，已降级不发信"
+                )
+                logger.warning("机会邮件降级：%s", reason)
+            else:
+                status = "no_opportunity"
+                reason = pipeline_reason or "候选经核查后没有可发送条目"
+            _record_run(
+                db,
+                status=status,
                 reason=reason,
                 candidate_count=len(items),
                 skipped_dedup=selection["skipped_dedup"],
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=decision.as_dict(),
                 now=stamp,
+                detail=pipeline_detail,
             )
-            return {"status": "no_opportunity", "sent": 0, "reason": reason}
+            return {
+                "status": status,
+                "sent": 0,
+                "reason": reason,
+                "pipeline": pipeline_report,
+            }
 
         # 成稿 / 核查阶段可能已经消耗预算：发信前再算一次，超限就不发
         post = range_usage.check_budget(db, settings, estimated_fuel=0, now=stamp)
@@ -723,12 +797,14 @@ def run_opportunity_check(
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=post.as_dict(),
                 now=stamp,
+                detail=pipeline_detail,
             )
             return {
                 "status": status,
                 "sent": 0,
                 "reason": reason,
                 "budget": post.as_dict(),
+                "pipeline": pipeline_report,
             }
 
         subject, body, rendered = compose_opportunity_email(
@@ -743,6 +819,9 @@ def run_opportunity_check(
         if not ok:
             reason = f"邮件发送失败：{detail or '未知错误'}"
             logger.warning("机会邮件发送失败：%s", detail or reason)
+            failed_detail: dict[str, Any] = {"subject": subject}
+            if pipeline_report:
+                failed_detail["pipeline"] = pipeline_report
             _record_run(
                 db,
                 status="failed",
@@ -752,13 +831,14 @@ def run_opportunity_check(
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=post.as_dict(),
                 now=stamp,
-                detail={"subject": subject},
+                detail=failed_detail,
             )
             return {
                 "status": "failed",
                 "sent": 0,
                 "reason": reason,
                 "budget": post.as_dict(),
+                "pipeline": pipeline_report,
             }
 
         for item in rendered:
@@ -774,6 +854,20 @@ def run_opportunity_check(
                 )
             )
         db.commit()
+        sent_detail: dict[str, Any] = {
+            "subject": subject,
+            "receipt": receipt,
+            "items": [
+                {
+                    "market": item.get("market"),
+                    "code": item.get("code"),
+                    "rule": item.get("rule"),
+                }
+                for item in rendered
+            ],
+        }
+        if pipeline_report:
+            sent_detail["pipeline"] = pipeline_report
         _record_run(
             db,
             status="sent",
@@ -784,18 +878,7 @@ def run_opportunity_check(
             skipped_dismissed=selection["skipped_dismissed"],
             budget=post.as_dict(),
             now=stamp,
-            detail={
-                "subject": subject,
-                "receipt": receipt,
-                "items": [
-                    {
-                        "market": item.get("market"),
-                        "code": item.get("code"),
-                        "rule": item.get("rule"),
-                    }
-                    for item in rendered
-                ],
-            },
+            detail=sent_detail,
         )
         return {
             "status": "sent",
@@ -803,6 +886,7 @@ def run_opportunity_check(
             "subject": subject,
             "receipt": receipt,
             "budget": post.as_dict(),
+            "pipeline": pipeline_report,
         }
     except Exception as exc:  # noqa: BLE001 - 定时任务失败只记录，下一轮再试
         logger.exception("机会检查失败")
@@ -915,14 +999,18 @@ def status_payload(
         .limit(RUN_LIST_LIMIT)
     ).all()
     run_list = [_run_json(row) for row in runs]
+    from stock_agent import opportunity_pipeline
+
+    pipeline_info = opportunity_pipeline.pipeline_status(db, settings, now=stamp)
     return {
         "enabled": is_enabled(db),
         "default_enabled": False,
         "switch_key": ENABLED_KEY,
         "mail_channel": mail_channel.configured_status(settings),
         "budget": range_usage.budget_status(db, settings, now=stamp),
-        "pipeline_ready": False,
+        "pipeline_ready": True,
         "pipeline_note": PIPELINE_NOTE,
+        "pipeline": pipeline_info,
         "max_items_per_email": MAX_ITEMS_PER_EMAIL,
         "dedup_days": DEDUP_DAYS,
         "disclaimer": DISCLAIMER,
@@ -938,7 +1026,11 @@ def run_scheduled_opportunity_mail(
     settings = settings or get_settings()
     db = owner_session()
     try:
-        return run_opportunity_check(db, settings)
+        from stock_agent import opportunity_pipeline
+
+        return run_opportunity_check(
+            db, settings, composer=opportunity_pipeline.run_opportunity_pipeline
+        )
     except Exception as exc:  # noqa: BLE001
         logger.exception("每小时机会检查失败")
         return {"status": "failed", "sent": 0, "reason": str(exc)[:300]}

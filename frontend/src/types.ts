@@ -2419,7 +2419,54 @@ export interface ResearchStepsTable {
   markdown: string
 }
 
-/** 机会邮件（第 3 批底座）：设置页开关、通道 / 预算状态与检查留痕。 */
+/** 机会邮件（第 3 批底座 + 第 4 批流水线）：设置页开关、通道 / 预算 / 流水线 / 缓存与检查留痕。 */
+export interface OpportunityPipelineStage {
+  key: string
+  label: string
+  model: string
+}
+
+export interface OpportunityPipelineCache {
+  enabled: boolean
+  ttl_hours: number
+  failure_ttl_minutes: number
+  entries: number
+  active: number
+  expired: number
+  hits: number
+  failed_entries: number
+  last_hit_at: string
+}
+
+export interface OpportunityFuelConversion {
+  env_name: string
+  factor_per_1k_tokens: number
+  unit: string
+  source: string
+  provider_field_supported: boolean
+  note: string
+}
+
+export interface OpportunityLayerUsage {
+  layer: string
+  layer_label: string
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  fuel_units: number
+}
+
+export interface OpportunityPipelineStatus {
+  ready: boolean
+  version: string
+  stages: OpportunityPipelineStage[]
+  token_estimates: Record<string, number>
+  cache: OpportunityPipelineCache
+  fuel_conversion: OpportunityFuelConversion
+  usage_today: OpportunityLayerUsage[]
+}
+
 export interface OpportunityMailBudget {
   configured: boolean
   status: string
@@ -2469,6 +2516,7 @@ export interface OpportunityMailStatus {
   budget: OpportunityMailBudget
   pipeline_ready: boolean
   pipeline_note: string
+  pipeline: OpportunityPipelineStatus
   max_items_per_email: number
   dedup_days: number
   disclaimer: string

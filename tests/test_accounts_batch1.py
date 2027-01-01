@@ -128,6 +128,8 @@ LATER_PERSONAL_TABLES = {
     "range_usage",
     "opportunity_mail_items",
     "opportunity_mail_runs",
+    # 机会邮件第 4 批：模型结果缓存（输入 / 模型 / prompt 版本不变时复用，按账号隔离）
+    "opportunity_model_cache",
 }
 EXPECTED_PERSONAL_TABLES = (
     LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}

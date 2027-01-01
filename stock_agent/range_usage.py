@@ -8,8 +8,12 @@
   按主人规则 ÷7 取整数 14285（向下取整，7 天合计 99,995 不超月额度），
   即默认 14285；0 = 未配置 / 关闭，行为固定为「只出 L1 规则筛结果，不调用模型、
   不发机会邮件」；
-- 官方公开页面暂未查到 Agent 燃料值与 token 的换算，不自行折算：第 4 批按服务商返回
-  的燃料值（或确认后的换算）写入 `fuel_units`，token 仍照常写入 `range_usage`；
+- 官方公开页面只列出各档 Agent 燃料值额度，未给「燃料值 ↔ token」换算；实测网关
+  `/v1/chat/completions` 响应 usage 也只有 prompt / completion / total tokens，
+  没有燃料值字段。第 4 批不编造官方口径：换算做成显式可配置项
+  `OPPORTUNITY_FUEL_PER_1K_TOKENS`（默认 1.0，即按 1 燃料值 / 1,000 total tokens
+  估算，向上取整、总量 > 0 时至少 1；若服务商 usage 带 fuel 字段则优先用返回值），
+  token 仍照常写入 `range_usage`；该默认值需主人确认后可改；
 - `check_budget` 先算再调：按自然日累计 `fuel_units`，超限或未配置返回 allowed=False
   + 原因，调用方据此降级；降级事件另记 `opportunity_mail_runs` 与 logger 留痕。
 """
@@ -17,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -42,6 +47,16 @@ BUDGET_ENV_NAME = "OPPORTUNITY_DAILY_FUEL_BUDGET"
 FUEL_UNIT = "Agent 燃料值"
 MONTHLY_REFERENCE_FUEL = 100000  # 200 档（Medium）官方活动页月额度 = 20,000 × 5
 DEFAULT_DAILY_FUEL_BUDGET = MONTHLY_REFERENCE_FUEL // 7  # 14285（向下取整）
+FUEL_CONVERSION_ENV_NAME = "OPPORTUNITY_FUEL_PER_1K_TOKENS"
+DEFAULT_FUEL_PER_1K_TOKENS = 1.0
+FUEL_CONVERSION_NOTE = (
+    "火山方舟 Agent Plan 官方活动页只列出各档每月 Agent 燃料值额度；公开文档未给出"
+    "「Agent 燃料值 ↔ token」换算，实测网关 /v1/chat/completions 响应 usage 也只有"
+    " prompt / completion / total tokens，没有燃料值字段。当前按显式可配置系数估算："
+    "fuel_units = ceil(total_tokens × OPPORTUNITY_FUEL_PER_1K_TOKENS / 1000)，"
+    "总量 > 0 时至少记 1（默认 1.0 燃料值 / 1,000 tokens）。这是暂定占位、不是官方"
+    "口径，需主人确认后可改；若服务商返回 fuel_units / fuel 等字段则优先按返回值记。"
+)
 
 
 def _aware(value: datetime | None) -> datetime:
@@ -104,6 +119,90 @@ def _validate_layer(layer: str) -> str:
     if value not in USAGE_LAYERS:
         raise ValueError(f"未知的用量层：{value}（可选：{'、'.join(USAGE_LAYERS)}）")
     return value
+
+
+def fuel_per_1k_tokens(settings: Settings | None = None) -> float:
+    """当前燃料值换算系数（燃料值 / 1,000 tokens）；非法配置回退默认 1.0，不让预算失效。"""
+    settings = settings or get_settings()
+    try:
+        value = float(
+            getattr(settings, "opportunity_fuel_per_1k_tokens", DEFAULT_FUEL_PER_1K_TOKENS)
+        )
+    except (TypeError, ValueError):
+        return DEFAULT_FUEL_PER_1K_TOKENS
+    if math.isnan(value) or math.isinf(value) or value <= 0:
+        return DEFAULT_FUEL_PER_1K_TOKENS
+    return value
+
+
+def fuel_from_tokens(total_tokens: int, settings: Settings | None = None) -> int:
+    """按可配置系数把 token 估算成 Agent 燃料值（向上取整、总量 > 0 时至少 1）。"""
+    tokens = max(0, int(total_tokens or 0))
+    if tokens <= 0:
+        return 0
+    factor = fuel_per_1k_tokens(settings)
+    return max(1, math.ceil(tokens * factor / 1000.0))
+
+
+def fuel_conversion_info(settings: Settings | None = None) -> dict[str, Any]:
+    """给设置页与报告看的换算说明（明确不是官方换算）。"""
+    settings = settings or get_settings()
+    return {
+        "env_name": FUEL_CONVERSION_ENV_NAME,
+        "factor_per_1k_tokens": fuel_per_1k_tokens(settings),
+        "unit": f"{FUEL_UNIT} / 1,000 tokens（可配置估算）",
+        "source": "configured_estimate",
+        "provider_field_supported": False,
+        "note": FUEL_CONVERSION_NOTE,
+    }
+
+
+def usage_tokens(usage: Any) -> tuple[int, int, int]:
+    """从服务商 usage 提取输入 / 输出 / 合计 token（兼容 prompt_tokens 与 input_tokens）。"""
+    if not isinstance(usage, dict):
+        return 0, 0, 0
+
+    def _value(*keys: str) -> int:
+        for key in keys:
+            raw = usage.get(key)
+            if isinstance(raw, bool) or raw is None:
+                continue
+            try:
+                number = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if number >= 0:
+                return number
+        return 0
+
+    prompt = _value("prompt_tokens", "input_tokens")
+    completion = _value("completion_tokens", "output_tokens")
+    total = _value("total_tokens")
+    if total < prompt + completion:
+        total = prompt + completion
+    return prompt, completion, total
+
+
+def extract_fuel_units(
+    usage: Any,
+    *,
+    total_tokens: int,
+    settings: Settings | None = None,
+) -> tuple[int, str]:
+    """服务商 usage 带燃料值字段时优先用返回值；否则按可配置系数从 total token 估算。"""
+    if isinstance(usage, dict):
+        for key in ("fuel_units", "fuel", "agent_fuel_units", "agent_fuel", "fuel_value"):
+            raw = usage.get(key)
+            if isinstance(raw, bool) or raw is None:
+                continue
+            try:
+                number = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isnan(number) or math.isinf(number) or number < 0:
+                continue
+            return int(round(number)), f"provider:{key}"
+    return fuel_from_tokens(total_tokens, settings), "configured_estimate"
 
 
 def usage_json(row: RangeUsage) -> dict[str, Any]:
@@ -335,6 +434,8 @@ def budget_status(
         "env_name": BUDGET_ENV_NAME,
         "used_tokens": used_tokens,
         "calls": calls,
+        "fuel_per_1k_tokens": fuel_per_1k_tokens(settings),
+        "fuel_conversion_env": FUEL_CONVERSION_ENV_NAME,
     }
 
 
