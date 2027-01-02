@@ -13,7 +13,7 @@ RUN pnpm install --frozen-lockfile
 COPY frontend ./
 RUN pnpm run build
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ARG PIP_INDEX_URL=https://pypi.org/simple/
 ENV PYTHONDONTWRITEBYTECODE=1 \
