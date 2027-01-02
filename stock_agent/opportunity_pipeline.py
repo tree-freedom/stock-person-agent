@@ -1,6 +1,8 @@
 """机会邮件第 4 批：模型流水线（L2 粗看 → L3 独立核查 → 估值员 → L4 成稿）。
 
-- 由每小时检查通过 `run_opportunity_check(..., composer=run_opportunity_pipeline)` 注入；
+- 由每天 08:00 / 17:00 机会检查通过
+  `run_opportunity_check(..., composer=run_opportunity_pipeline)` 注入
+  （新筛出的机会与关注池「新命中 L1 规则」都走这条流水线）；
   只在开关开启、有候选且每日 Agent 燃料值预算允许时运行；
 - 每层模型调用前 `range_usage.enforce_budget`（内部先 `check_budget`）先算再调，
   超限或未配置立即停手、不调后续模型、不发信，由 `opportunity_mail_runs` 与 logger 留痕；
@@ -1755,7 +1757,7 @@ def run_opportunity_pipeline(
             "degraded": decision.as_dict(),
             "reason": decision.reason,
         }
-    except Exception as exc:  # noqa: BLE001 - 流水线异常整体降级，不抛给每小时任务
+    except Exception as exc:  # noqa: BLE001 - 流水线异常整体降级，不抛给定时任务
         logger.exception("机会邮件流水线异常")
         report["status"] = "failed"
         report["reason"] = f"模型流水线异常：{_sanitize_error(exc)}"

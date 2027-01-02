@@ -2508,10 +2508,48 @@ export interface OpportunityMailRun {
   detail: Record<string, unknown>
 }
 
+export interface OpportunityMailSchedule {
+  hours: number[]
+  minute: number
+  timezone: string
+  label: string
+  next_run_at: string
+  next_run_label: string
+}
+
+export interface OpportunityWatchAnalystFile {
+  path: string
+  exists: boolean
+  loaded: boolean
+  count: number
+  skipped: number
+  error: string
+}
+
+export interface OpportunityWatchStatus {
+  total: number
+  sources: Record<string, number>
+  from_watchlist: number
+  from_positions: number
+  from_analyst: number
+  analyst_file: OpportunityWatchAnalystFile
+  baseline_at: string
+  last_notified_at: string
+  notified_events: number
+  cooldown_days: number
+  rule_dedup_days: number
+  price_move_pct: number
+  valuation_percentile_points: number
+  default_percentile_threshold: number
+  now: string
+}
+
 export interface OpportunityMailStatus {
   enabled: boolean
   default_enabled: boolean
   switch_key: string
+  schedule: OpportunityMailSchedule
+  watch: OpportunityWatchStatus
   mail_channel: OpportunityMailChannel
   budget: OpportunityMailBudget
   pipeline_ready: boolean

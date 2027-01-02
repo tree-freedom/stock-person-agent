@@ -1,15 +1,21 @@
-"""机会邮件（第 3 批底座 + 第 4 批模型流水线与缓存）：通道、开关、去重、模板、每小时检查。
+"""机会邮件（每天 08:00/17:00 两次，第 4 批模型流水线与缓存 + 关注股票更新板块）。
 
-范围（第 3 批底座 + 第 4 批通过 composer 接入 `opportunity_pipeline.py`）：
+范围：
 - 复用 alert-mail 的 QQ SMTP 配置发信（mail_channel.py），不另起服务、不用 host cron；
 - 设置页「机会邮件」开关持久化在 user_settings（默认关闭 = 最安全档，未开启不发信）；
+- 调度只在每天 08:00、17:00（Asia/Shanghai）跑；其它时间不发机会邮件；
+- 邮件分两个板块：「一、新筛出的机会」与「二、关注中的股票更新」（自选 / 持仓 /
+  股票分析员关注清单的新命中规则、进入关注区间、新公告 / 估值 / 价格变动等，
+  见 opportunity_watch.py；首次建池只记基线、不整池群发）；
 - 去重：同一只股票（市场 + 代码）30 天内同一规则只发一次；主人点过「不用了」
-  （todo_feedback 取消了 / 仍生效的 preference_notes）不再发；每封邮件最多 10 条；
-- 每小时整点后的 :25 做一次机会检查：未开启 / 预算未配置或超限 / 无新命中时安静不动作；
+  （todo_feedback 取消了 / 仍生效的 preference_notes）不再发；关注更新事件按 7 天冷却、
+  同股同规则 30 天去重，持久化在 opportunity_watch_events（按账号隔离）；每封最多 10 条，
+  新机会优先、剩余位置给关注更新，超出留待下一轮；
+- 未开启 / 预算未配置或超限 / 没有新机会也没有关注更新时安静不动作；
   第 4 批起由调度入口注入 `opportunity_pipeline.run_opportunity_pipeline` 作为 composer
-  （L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，模型输入不变命中缓存），模型失败 /
-  解析失败 / 预算耗尽都优雅降级并留痕；明确标注【测试】的验证邮件可单独通过
-  send_test_email / 主人接口发送；
+  （L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，模型输入不变命中缓存），新命中规则的关注
+  更新同样走该流水线；模型失败 / 解析失败 / 预算耗尽都优雅降级并留痕；明确标注【测试】
+  的验证邮件可单独通过 send_test_email / 主人接口发送；
 - 预算闸门先算再调：单位是 Agent 燃料值/天（不是 token），由
   OPPORTUNITY_DAILY_FUEL_BUDGET 配置，默认 14285（200 档 Medium 100,000/月 ÷7 取整）；
   未配置（0）或超限一律降级为只出 L1 规则筛结果、不发机会邮件，降级原因同时写日志
@@ -29,7 +35,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from stock_agent import mail_channel, range_usage
+from stock_agent import mail_channel, opportunity_watch, range_usage
 from stock_agent.config import Settings, get_settings
 from stock_agent.daily_screen import MARKET_LABELS, RULE_BY_KEY, RULE_KEYS
 from stock_agent.database import (
@@ -54,6 +60,8 @@ DEDUP_DAYS = 30
 MAX_ITEMS_PER_EMAIL = 10
 RUN_RETENTION_DAYS = 30
 RUN_LIST_LIMIT = 8
+SCHEDULE_HOURS: tuple[int, ...] = (8, 17)
+SCHEDULE_MINUTE = 0
 
 DISCLAIMER = (
     "以上内容仅为个人研究记录与公开信息整理，不构成投资建议；"
@@ -61,8 +69,10 @@ DISCLAIMER = (
 )
 
 PIPELINE_NOTE = (
-    "第 4 批已接入模型流水线：L2 粗看硬伤 → L3 独立核查 → 估值员 → L4 成稿发信；"
-    "仅在开关开启、有候选且每日 Agent 燃料值预算允许时运行，模型输入不变时命中缓存不重复调用；"
+    "每天 08:00、17:00（Asia/Shanghai）检查；第 4 批已接入模型流水线："
+    "L2 粗看硬伤 → L3 独立核查 → 估值员 → L4 成稿发信；邮件分「新筛出的机会」与"
+    "「关注中的股票更新」两个板块（每封合计 ≤10 条，新机会优先）；"
+    "仅在开关开启、有内容且每日 Agent 燃料值预算允许时运行，模型输入不变时命中缓存不重复调用；"
     "模型失败 / 超时 / 解析失败会降级跳过或整封不发，并写入检查留痕（detail.pipeline）。"
 )
 
@@ -149,6 +159,34 @@ def _json_list(raw: str | None) -> list[Any]:
 
 def _local_day(settings: Settings, now: datetime) -> str:
     return _aware(now).astimezone(ZoneInfo(settings.app_timezone)).date().isoformat()
+
+
+def next_scheduled_run(settings: Settings, now: datetime) -> datetime:
+    """下一次 08:00 / 17:00（应用时区）的运行时间。"""
+    tz = ZoneInfo(settings.app_timezone)
+    local = _aware(now).astimezone(tz)
+    for hour in SCHEDULE_HOURS:
+        candidate = local.replace(
+            hour=hour, minute=SCHEDULE_MINUTE, second=0, microsecond=0
+        )
+        if candidate > local:
+            return candidate
+    return (local + timedelta(days=1)).replace(
+        hour=SCHEDULE_HOURS[0], minute=SCHEDULE_MINUTE, second=0, microsecond=0
+    )
+
+
+def schedule_payload(settings: Settings, now: datetime) -> dict[str, Any]:
+    stamp = _aware(now)
+    local_next = next_scheduled_run(settings, stamp)
+    return {
+        "hours": list(SCHEDULE_HOURS),
+        "minute": SCHEDULE_MINUTE,
+        "timezone": settings.app_timezone,
+        "label": f"每天 08:00、17:00（{settings.app_timezone}）",
+        "next_run_at": local_next.isoformat(),
+        "next_run_label": local_next.strftime("%Y-%m-%d %H:%M"),
+    }
 
 
 def _format_number(value: Any, template: str) -> str | None:
@@ -446,6 +484,31 @@ def _item_block(item: dict[str, Any], settings: Settings, day: str) -> str:
     market_label = MARKET_LABELS.get(market, market)
     verification = str(item.get("verification") or "").strip()
     valuation = str(item.get("valuation") or "").strip()
+    if str(item.get("section") or "") == "watch":
+        sources = _normalize_list(item.get("watch_sources"), ["关注池"])
+        update_label = str(
+            item.get("watch_update_label") or item.get("rule_label") or "关注股票更新"
+        )
+        reasons = _normalize_list(item.get("watch_reasons"), [update_label])
+        lines = [
+            f"【标的】{name}（{code} · {market_label}）",
+            f"【关注来源】{'、'.join(sources)}",
+            f"【更新类型】{update_label}",
+            f"【关注更新原因】{'；'.join(reasons)}",
+            f"【关键数字】{numbers_text or '缺数据'}",
+            f"【依据出处】{basis}",
+        ]
+        if verification:
+            lines.append(f"【独立核查】{verification}")
+        if valuation:
+            lines.append(f"【估值参考】{valuation}")
+        lines.extend(
+            [
+                f"【已知风险】{'；'.join(risks)}",
+                f"【系统链接】{link}",
+            ]
+        )
+        return "\n".join(lines)
     lines = [
         f"【标的】{name}（{code} · {market_label}）",
         f"【命中类别】{label}",
@@ -482,7 +545,7 @@ def compose_opportunity_email(
     stamp = _aware(now)
     day = _local_day(settings, stamp)
     normalized: list[dict[str, Any]] = []
-    for raw in items:
+    for raw in items[:MAX_ITEMS_PER_EMAIL]:
         if not isinstance(raw, dict):
             continue
         item = dict(raw)
@@ -495,6 +558,12 @@ def compose_opportunity_email(
         normalized.append(item)
     if not normalized:
         return "", "", []
+    opportunity_items = [
+        item for item in normalized if str(item.get("section") or "") != "watch"
+    ]
+    watch_items = [
+        item for item in normalized if str(item.get("section") or "") == "watch"
+    ]
     if test:
         subject = f"【测试】stock-person-agent 机会邮件通道验证（{day}）"
         header = (
@@ -503,8 +572,21 @@ def compose_opportunity_email(
         )
     else:
         subject = f"机会邮件：{len(normalized)} 条（{day}）"
-        header = f"机会邮件（{day}）共 {len(normalized)} 条。\n"
-    blocks = [_item_block(item, settings, day) for item in normalized]
+        header = (
+            f"机会邮件（{day}）共 {len(normalized)} 条"
+            f"（新筛出的机会 {len(opportunity_items)} 条 · "
+            f"关注中的股票更新 {len(watch_items)} 条）。\n"
+        )
+    blocks = [f"一、新筛出的机会（{len(opportunity_items)} 条）"]
+    if opportunity_items:
+        blocks.extend(_item_block(item, settings, day) for item in opportunity_items)
+    else:
+        blocks.append("本轮无新筛出的机会。")
+    blocks.append(f"二、关注中的股票更新（{len(watch_items)} 条）")
+    if watch_items:
+        blocks.extend(_item_block(item, settings, day) for item in watch_items)
+    else:
+        blocks.append("本轮无关注股票更新。")
     body = header + "\n" + "\n\n".join(blocks) + f"\n\n声明：{DISCLAIMER}\n"
     return subject, body, normalized
 
@@ -601,6 +683,89 @@ def _default_sender(
     return send
 
 
+def _parse_composer_result(
+    raw: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any] | None, str]:
+    pipeline_report: dict[str, Any] = {}
+    degraded: dict[str, Any] | None = None
+    pipeline_reason = ""
+    if isinstance(raw, dict):
+        report_value = raw.get("report")
+        pipeline_report = report_value if isinstance(report_value, dict) else {}
+        degraded_value = raw.get("degraded")
+        degraded = degraded_value if isinstance(degraded_value, dict) else None
+        pipeline_reason = str(raw.get("reason") or "")
+        raw_items = raw.get("items") or []
+    else:
+        raw_items = raw or []
+    composed = [item for item in raw_items if isinstance(item, dict)]
+    composed = composed[:MAX_ITEMS_PER_EMAIL]
+    return composed, pipeline_report, degraded, pipeline_reason
+
+
+def _watch_rule_item(
+    db: Session, trigger: dict[str, Any], settings: Settings
+) -> dict[str, Any]:
+    member = trigger["member"]
+    hit = trigger["hit"]
+    item = _item_from_hit(db, hit, settings)
+    event_key = str(trigger.get("event_key") or f"rule:{trigger.get('rule')}")
+    reason = str(trigger.get("reason") or f"新命中{item.get('rule_label')}")
+    item.update(
+        {
+            "section": "watch",
+            "watch_sources": list(member.get("sources") or ["关注池"]),
+            "watch_reasons": [reason],
+            "watch_update_label": "新命中规则",
+            "watch_event_keys": [event_key],
+            "watch_event_types": ["rule_hit"],
+            "watch_events": [
+                {
+                    "event_key": event_key,
+                    "event_type": "rule_hit",
+                    "reason": reason,
+                }
+            ],
+            "watch_detail": {
+                event_key: {
+                    "rule": trigger.get("rule"),
+                    "scan_date": str(getattr(hit, "scan_date", "") or ""),
+                }
+            },
+        }
+    )
+    return item
+
+
+def _watch_deterministic_item(
+    update: dict[str, Any], settings: Settings, now: datetime
+) -> dict[str, Any]:
+    member = update["member"]
+    day = _local_day(settings, now)
+    return {
+        "market": str(member.get("market") or "A").upper(),
+        "code": str(member.get("code") or ""),
+        "name": str(member.get("name") or member.get("code") or ""),
+        "industry": str(member.get("industry") or ""),
+        "rule": str(update.get("rule") or "watch_change"),
+        "rule_label": str(update.get("rule_label") or "关注股票新变化"),
+        "scan_date": day,
+        "key_numbers": list(update.get("key_numbers") or []),
+        "basis": str(update.get("basis") or ""),
+        "risks": list(update.get("risks") or []),
+        "security_id": member.get("security_id"),
+        "link": "",
+        "section": "watch",
+        "watch_sources": list(member.get("sources") or ["关注池"]),
+        "watch_reasons": list(update.get("reasons") or []),
+        "watch_update_label": str(update.get("rule_label") or "关注股票新变化"),
+        "watch_event_keys": list(update.get("event_keys") or []),
+        "watch_event_types": list(update.get("event_types") or []),
+        "watch_events": list(update.get("events") or []),
+        "watch_detail": dict(update.get("detail") or {}),
+    }
+
+
 def run_opportunity_check(
     db: Session | None = None,
     settings: Settings | None = None,
@@ -610,13 +775,14 @@ def run_opportunity_check(
     sender: Callable[[str, str], Any] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """每小时机会检查骨架（第 3 批可运行但不发未经核查的结论邮件）。
+    """每天 08:00 / 17:00 机会检查：新机会优先 + 关注股票更新，合计每封 ≤10 条。
 
-    顺序固定：开关（关 → 安静返回）→ 取候选（去重 / 不用了 / 每封 ≤10；
-    没有新命中 → 安静返回）→ 每日 Agent 燃料值预算闸门（未配置 / 超限 → 降级留痕、
-    不调模型不发信）→
-    模型流水线（第 4 批通过 composer 注入；本批为空 → 只收集候选并留痕，不发信）→
-    成稿发信（明确标注【测试】的验证邮件走 send_test_email 单独入口）。
+    顺序固定：开关（关 → 安静返回）→ 新机会候选 + 关注池触发评估（都为空 → 安静返回并
+    更新基线）→ 每日 Agent 燃料值预算闸门（未配置 / 超限 → 降级留痕、不调模型不发信）→
+    新机会先走模型流水线（第 4 批 composer；为空 → 只收集候选并留痕）→ 剩余位置给关注
+    股票更新（新命中规则同样走 composer；区间 / 公告 / 估值价格变动 / 新增关注为 0 模型
+    规则触发）→ 成稿发信（两板块、≤10 条、声明）→ 发送成功后写已发条目 + 关注事件 +
+    基线（失败 / 降级不推进状态，下一轮可续发）。
     """
     settings = settings or get_settings()
     stamp = _aware(now)
@@ -633,19 +799,36 @@ def run_opportunity_check(
                 "reason": "机会邮件开关未开启（默认关闭），不检查、不发信",
             }
 
-        # 先看有没有新命中：没有就安静返回，连预算降级留痕也不写。
         selection = select_candidates(db, settings=settings, now=stamp)
-        items = selection["items"]
-        if not items:
+        opportunity_candidates = selection["items"]
+        recent_sent = _recent_sent(db, stamp)
+        dismissed = dismissed_codes(db)
+        watch_eval = opportunity_watch.evaluate_watch_pool(
+            db,
+            settings,
+            now=stamp,
+            recent_sent=recent_sent,
+            dismissed=dismissed,
+        )
+        rule_triggers = list(watch_eval.get("rule_triggers") or [])
+        watch_updates = list(watch_eval.get("updates") or [])
+        total_considered = (
+            len(opportunity_candidates) + len(rule_triggers) + len(watch_updates)
+        )
+        if not opportunity_candidates and not rule_triggers and not watch_updates:
+            try:
+                opportunity_watch.update_baselines(db, watch_eval, set(), now=stamp)
+            except Exception:  # noqa: BLE001 - 基线更新失败不改变安静返回
+                db.rollback()
+                logger.warning("更新关注股票基线失败", exc_info=True)
             return {
                 "status": "no_hits",
                 "sent": 0,
-                "reason": "没有新的机会命中（去重 / 不用了过滤后为空）",
+                "reason": "没有新的机会命中或关注股票更新（去重 / 不用了过滤后为空）",
                 "skipped_dedup": selection["skipped_dedup"],
                 "skipped_dismissed": selection["skipped_dismissed"],
             }
 
-        # 有命中才走预算闸门：先算再调，未配置或超限立即降级并留痕（不调模型、不发信）。
         decision = range_usage.check_budget(
             db, settings, estimated_fuel=0, now=stamp
         )
@@ -661,7 +844,7 @@ def run_opportunity_check(
                 db,
                 status=status,
                 reason=reason,
-                candidate_count=len(items),
+                candidate_count=total_considered,
                 skipped_dedup=selection["skipped_dedup"],
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=decision.as_dict(),
@@ -674,14 +857,14 @@ def run_opportunity_check(
                 "budget": decision.as_dict(),
             }
 
-        if composer is None:
+        if composer is None and (opportunity_candidates or rule_triggers):
             reason = "第 4 批模型流水线尚未接入：已收集候选，不发送未经核查的选股结论邮件"
-            logger.info("机会检查：%s（候选 %s 条）", reason, len(items))
+            logger.info("机会检查：%s（候选 %s 条）", reason, total_considered)
             _record_run(
                 db,
                 status="awaiting_pipeline",
                 reason=reason,
-                candidate_count=len(items),
+                candidate_count=total_considered,
                 skipped_dedup=selection["skipped_dedup"],
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=decision.as_dict(),
@@ -690,81 +873,243 @@ def run_opportunity_check(
                     "eligible": selection["eligible"],
                     "remaining": selection["remaining"],
                     "scan_dates": selection["scan_dates"],
+                    "watch": {
+                        "rule_candidates": len(rule_triggers),
+                        "update_candidates": len(watch_updates),
+                    },
                 },
             )
             return {
                 "status": "awaiting_pipeline",
                 "sent": 0,
-                "candidates": len(items),
+                "candidates": total_considered,
                 "remaining": selection["remaining"],
                 "reason": reason,
             }
 
-        raw_composed = composer(db, items, settings, stamp)
+        opportunity_composed: list[dict[str, Any]] = []
         pipeline_report: dict[str, Any] = {}
-        degraded: dict[str, Any] | None = None
         pipeline_reason = ""
-        if isinstance(raw_composed, dict):
-            report_value = raw_composed.get("report")
-            pipeline_report = report_value if isinstance(report_value, dict) else {}
-            degraded_value = raw_composed.get("degraded")
-            degraded = degraded_value if isinstance(degraded_value, dict) else None
-            pipeline_reason = str(raw_composed.get("reason") or "")
-            raw_items = raw_composed.get("items") or []
-        else:
-            raw_items = raw_composed or []
-        composed = [item for item in raw_items if isinstance(item, dict)]
-        composed = composed[:MAX_ITEMS_PER_EMAIL]
-        pipeline_detail: dict[str, Any] = (
-            {"pipeline": pipeline_report} if pipeline_report else {}
-        )
-        if degraded:
-            status = (
-                "degraded_budget_unconfigured"
-                if str(degraded.get("status") or "") == "unconfigured"
-                else "degraded_budget_exceeded"
+        if composer is not None and opportunity_candidates:
+            raw_composed = composer(db, opportunity_candidates, settings, stamp)
+            opportunity_composed, pipeline_report, degraded, pipeline_reason = (
+                _parse_composer_result(raw_composed)
             )
-            reason = str(
-                degraded.get("reason")
-                or pipeline_reason
-                or "每日 Agent 燃料值预算不足，已降级"
+            pipeline_detail: dict[str, Any] = (
+                {"pipeline": pipeline_report} if pipeline_report else {}
             )
-            logger.warning("机会邮件降级（流水线内）：%s", reason)
-            _record_run(
-                db,
-                status=status,
-                reason=reason,
-                candidate_count=len(items),
-                skipped_dedup=selection["skipped_dedup"],
-                skipped_dismissed=selection["skipped_dismissed"],
-                budget=degraded,
-                now=stamp,
-                detail=pipeline_detail,
-            )
-            return {
-                "status": status,
-                "sent": 0,
-                "reason": reason,
-                "budget": degraded,
-                "pipeline": pipeline_report,
-            }
-        if not composed:
-            if pipeline_report.get("status") == "failed":
-                status = "degraded_pipeline_failed"
+            if degraded:
+                status = (
+                    "degraded_budget_unconfigured"
+                    if str(degraded.get("status") or "") == "unconfigured"
+                    else "degraded_budget_exceeded"
+                )
+                reason = str(
+                    degraded.get("reason")
+                    or pipeline_reason
+                    or "每日 Agent 燃料值预算不足，已降级"
+                )
+                logger.warning("机会邮件降级（流水线内）：%s", reason)
+                _record_run(
+                    db,
+                    status=status,
+                    reason=reason,
+                    candidate_count=len(opportunity_candidates),
+                    skipped_dedup=selection["skipped_dedup"],
+                    skipped_dismissed=selection["skipped_dismissed"],
+                    budget=degraded,
+                    now=stamp,
+                    detail=pipeline_detail,
+                )
+                return {
+                    "status": status,
+                    "sent": 0,
+                    "reason": reason,
+                    "budget": degraded,
+                    "pipeline": pipeline_report,
+                }
+            if not opportunity_composed and pipeline_report.get("status") == "failed":
                 reason = (
                     pipeline_reason
                     or pipeline_report.get("reason")
                     or "模型流水线失败，已降级不发信"
                 )
                 logger.warning("机会邮件降级：%s", reason)
+                _record_run(
+                    db,
+                    status="degraded_pipeline_failed",
+                    reason=reason,
+                    candidate_count=len(opportunity_candidates),
+                    skipped_dedup=selection["skipped_dedup"],
+                    skipped_dismissed=selection["skipped_dismissed"],
+                    budget=decision.as_dict(),
+                    now=stamp,
+                    detail=pipeline_detail,
+                )
+                return {
+                    "status": "degraded_pipeline_failed",
+                    "sent": 0,
+                    "reason": reason,
+                    "pipeline": pipeline_report,
+                }
+
+        watch_pipeline_report: dict[str, Any] = {}
+        watch_pipeline_reason = ""
+        selected_triggers: list[dict[str, Any]] = []
+        watch_rule_composed: list[dict[str, Any]] = []
+        used_stock_keys = {
+            (str(item.get("market") or "A").upper(), str(item.get("code") or ""))
+            for item in opportunity_composed
+        }
+        remaining = MAX_ITEMS_PER_EMAIL - len(opportunity_composed)
+        opportunity_item_keys = {
+            (
+                str(item.get("market") or "A").upper(),
+                str(item.get("code") or ""),
+                str(item.get("rule") or ""),
+            )
+            for item in opportunity_candidates
+        }
+        if remaining > 0 and rule_triggers:
+            eligible_triggers = [
+                trigger
+                for trigger in rule_triggers
+                if (
+                    trigger["member"]["market"],
+                    trigger["member"]["code"],
+                    trigger.get("rule") or "",
+                )
+                not in opportunity_item_keys
+                and (
+                    trigger["member"]["market"],
+                    trigger["member"]["code"],
+                )
+                not in used_stock_keys
+            ]
+            selected_triggers = eligible_triggers[:remaining]
+            if composer is not None and selected_triggers:
+                rule_items = [
+                    _watch_rule_item(db, trigger, settings)
+                    for trigger in selected_triggers
+                ]
+                raw_watch = composer(db, rule_items, settings, stamp)
+                (
+                    watch_rule_composed,
+                    watch_pipeline_report,
+                    watch_degraded,
+                    watch_pipeline_reason,
+                ) = _parse_composer_result(raw_watch)
+                watch_rule_composed = watch_rule_composed[:remaining]
+                if watch_degraded:
+                    status = (
+                        "degraded_budget_unconfigured"
+                        if str(watch_degraded.get("status") or "") == "unconfigured"
+                        else "degraded_budget_exceeded"
+                    )
+                    reason = str(
+                        watch_degraded.get("reason")
+                        or watch_pipeline_reason
+                        or "每日 Agent 燃料值预算不足，已降级"
+                    )
+                    logger.warning("机会邮件降级（关注更新流水线）：%s", reason)
+                    degrade_detail: dict[str, Any] = {}
+                    if pipeline_report:
+                        degrade_detail["pipeline"] = pipeline_report
+                    degrade_detail["watch_pipeline"] = watch_pipeline_report
+                    _record_run(
+                        db,
+                        status=status,
+                        reason=reason,
+                        candidate_count=total_considered,
+                        skipped_dedup=selection["skipped_dedup"],
+                        skipped_dismissed=selection["skipped_dismissed"],
+                        budget=watch_degraded,
+                        now=stamp,
+                        detail=degrade_detail,
+                    )
+                    return {
+                        "status": status,
+                        "sent": 0,
+                        "reason": reason,
+                        "budget": watch_degraded,
+                        "pipeline": pipeline_report,
+                        "watch_pipeline": watch_pipeline_report,
+                    }
+                if watch_pipeline_report.get("status") == "failed":
+                    logger.warning(
+                        "机会邮件关注股票规则核查失败：%s",
+                        watch_pipeline_reason
+                        or watch_pipeline_report.get("reason")
+                        or "流水线失败",
+                    )
+        for item in watch_rule_composed:
+            used_stock_keys.add(
+                (str(item.get("market") or "A").upper(), str(item.get("code") or ""))
+            )
+
+        deterministic_items: list[dict[str, Any]] = []
+        remaining = (
+            MAX_ITEMS_PER_EMAIL - len(opportunity_composed) - len(watch_rule_composed)
+        )
+        for update in watch_updates:
+            if remaining <= 0:
+                break
+            member = update["member"]
+            key = (
+                str(member.get("market") or "A").upper(),
+                str(member.get("code") or ""),
+            )
+            if key in used_stock_keys:
+                continue
+            deterministic_items.append(
+                _watch_deterministic_item(update, settings, stamp)
+            )
+            used_stock_keys.add(key)
+            remaining -= 1
+
+        combined_watch = watch_rule_composed + deterministic_items
+        composed = (opportunity_composed + combined_watch)[:MAX_ITEMS_PER_EMAIL]
+        watch_section_detail = {
+            "baseline_mode": bool(watch_eval.get("baseline_mode")),
+            "rule_candidates": len(rule_triggers),
+            "rule_selected": len(selected_triggers),
+            "rule_composed": len(watch_rule_composed),
+            "update_candidates": len(watch_updates),
+            "updates_composed": len(deterministic_items),
+            "suppressed": int(watch_eval.get("suppressed") or 0),
+        }
+        pipeline_detail = {}
+        if pipeline_report:
+            pipeline_detail["pipeline"] = pipeline_report
+        if watch_pipeline_report:
+            pipeline_detail["watch_pipeline"] = watch_pipeline_report
+        pipeline_detail["watch"] = watch_section_detail
+
+        if not composed:
+            watch_failed = watch_pipeline_report.get("status") == "failed"
+            if pipeline_report.get("status") == "failed" or watch_failed:
+                status = "degraded_pipeline_failed"
+                reason = (
+                    pipeline_reason
+                    or watch_pipeline_reason
+                    or pipeline_report.get("reason")
+                    or watch_pipeline_report.get("reason")
+                    or "模型流水线失败，已降级不发信"
+                )
+                logger.warning("机会邮件降级：%s", reason)
             else:
                 status = "no_opportunity"
                 reason = pipeline_reason or "候选经核查后没有可发送条目"
+            try:
+                opportunity_watch.update_baselines(db, watch_eval, set(), now=stamp)
+            except Exception:  # noqa: BLE001 - 基线失败不掩盖本轮结果
+                db.rollback()
+                logger.warning("更新关注股票基线失败", exc_info=True)
             _record_run(
                 db,
                 status=status,
                 reason=reason,
-                candidate_count=len(items),
+                candidate_count=total_considered,
                 skipped_dedup=selection["skipped_dedup"],
                 skipped_dismissed=selection["skipped_dismissed"],
                 budget=decision.as_dict(),
@@ -820,8 +1165,7 @@ def run_opportunity_check(
             reason = f"邮件发送失败：{detail or '未知错误'}"
             logger.warning("机会邮件发送失败：%s", detail or reason)
             failed_detail: dict[str, Any] = {"subject": subject}
-            if pipeline_report:
-                failed_detail["pipeline"] = pipeline_report
+            failed_detail.update(pipeline_detail)
             _record_run(
                 db,
                 status="failed",
@@ -853,25 +1197,66 @@ def run_opportunity_check(
                     sent_at=stamp,
                 )
             )
+        sent_watch_items = [
+            item for item in rendered if str(item.get("section") or "") == "watch"
+        ]
+        watch_sent = len(sent_watch_items)
+        opportunity_sent = len(rendered) - watch_sent
+        if sent_watch_items:
+            opportunity_watch.notify_events(
+                db, sent_watch_items, now=stamp, subject=subject
+            )
+        sent_event_keys = {
+            str(key)
+            for item in sent_watch_items
+            for key in (item.get("watch_event_keys") or [])
+        }
+        opportunity_watch.update_baselines(
+            db, watch_eval, sent_event_keys, now=stamp, commit=False
+        )
         db.commit()
+        watch_section_detail.update(
+            {
+                "rule_sent": sum(
+                    1
+                    for item in sent_watch_items
+                    if "rule_hit" in (item.get("watch_event_types") or [])
+                ),
+                "updates_sent": sum(
+                    1
+                    for item in sent_watch_items
+                    if "rule_hit" not in (item.get("watch_event_types") or [])
+                ),
+                "sent": watch_sent,
+            }
+        )
         sent_detail: dict[str, Any] = {
             "subject": subject,
             "receipt": receipt,
+            "opportunity_sent": opportunity_sent,
+            "watch_sent": watch_sent,
             "items": [
                 {
                     "market": item.get("market"),
                     "code": item.get("code"),
                     "rule": item.get("rule"),
+                    "section": str(item.get("section") or "opportunity"),
                 }
                 for item in rendered
             ],
+            "watch": watch_section_detail,
         }
         if pipeline_report:
             sent_detail["pipeline"] = pipeline_report
+        if watch_pipeline_report:
+            sent_detail["watch_pipeline"] = watch_pipeline_report
         _record_run(
             db,
             status="sent",
-            reason=f"已发送 {len(rendered)} 条",
+            reason=(
+                f"已发送 {len(rendered)} 条"
+                f"（新机会 {opportunity_sent} · 关注更新 {watch_sent}）"
+            ),
             candidate_count=len(rendered),
             sent_count=len(rendered),
             skipped_dedup=selection["skipped_dedup"],
@@ -883,6 +1268,8 @@ def run_opportunity_check(
         return {
             "status": "sent",
             "sent": len(rendered),
+            "opportunity_sent": opportunity_sent,
+            "watch_sent": watch_sent,
             "subject": subject,
             "receipt": receipt,
             "budget": post.as_dict(),
@@ -990,7 +1377,7 @@ def status_payload(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """设置页「机会邮件」状态：开关、通道（脱敏）、预算、最近检查 / 降级留痕。"""
+    """设置页「机会邮件」状态：开关、调度、关注池、通道（脱敏）、预算、最近检查 / 留痕。"""
     settings = settings or get_settings()
     stamp = _aware(now)
     runs = db.scalars(
@@ -1006,6 +1393,8 @@ def status_payload(
         "enabled": is_enabled(db),
         "default_enabled": False,
         "switch_key": ENABLED_KEY,
+        "schedule": schedule_payload(settings, stamp),
+        "watch": opportunity_watch.status(db, settings, now=stamp),
         "mail_channel": mail_channel.configured_status(settings),
         "budget": range_usage.budget_status(db, settings, now=stamp),
         "pipeline_ready": True,
@@ -1022,7 +1411,7 @@ def status_payload(
 def run_scheduled_opportunity_mail(
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """调度器每小时 :25 的入口；失败只记日志，不影响其它定时任务。"""
+    """调度器每天 08:00 / 17:00 的入口；失败只记日志，不影响其它定时任务。"""
     settings = settings or get_settings()
     db = owner_session()
     try:
@@ -1032,7 +1421,7 @@ def run_scheduled_opportunity_mail(
             db, settings, composer=opportunity_pipeline.run_opportunity_pipeline
         )
     except Exception as exc:  # noqa: BLE001
-        logger.exception("每小时机会检查失败")
+        logger.exception("每天 08:00 / 17:00 机会检查失败")
         return {"status": "failed", "sent": 0, "reason": str(exc)[:300]}
     finally:
         db.close()

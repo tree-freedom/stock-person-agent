@@ -1264,8 +1264,52 @@ class OpportunityMailItem(UserOwned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class OpportunityWatchEvent(UserOwned, Base):
+    """关注股票更新事件与基线（每天 08:00/17:00 机会邮件第二板块）。
+
+    同一账号同一标的同一事件键（如 rule:dividend / announcement / range:<hash> /
+    valuation_move / price_move / pool_added / baseline）一行；event_type=baseline 的行
+    存上次检查的价格 / 估值分位 / 最新公告 id 快照，用于识别「新变化」且首次建池不群发。
+    已发送事件写 status=notified 与 notified_at，作为 7 天冷却 / 同股同规则 30 天去重依据；
+    按 user_id 隔离，重启不丢。
+    """
+
+    __tablename__ = "opportunity_watch_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "market",
+            "code",
+            "event_key",
+            name="uq_opportunity_watch_user_market_code_event",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    market: Mapped[str] = mapped_column(String(8), index=True)
+    code: Mapped[str] = mapped_column(String(16), index=True)
+    name: Mapped[str] = mapped_column(String(128), default="")
+    # baseline / rule:<rule> / range:<hash> / range:default / announcement /
+    # valuation_move / price_move / pool_added
+    event_key: Mapped[str] = mapped_column(String(64), index=True)
+    # baseline / rule_hit / watch_range / announcement / valuation_move /
+    # price_move / pool_added
+    event_type: Mapped[str] = mapped_column(String(24), index=True)
+    # baseline / notified
+    status: Mapped[str] = mapped_column(String(16), default="notified", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    sources_json: Mapped[str] = mapped_column(Text, default="[]")
+    detail_json: Mapped[str] = mapped_column(Text, default="{}")
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_subject: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class OpportunityMailRun(UserOwned, Base):
-    """每小时机会检查的运行 / 降级留痕：页面状态展示与排查用。"""
+    """机会邮件（每天 08:00/17:00）检查的运行 / 降级留痕：页面状态展示与排查用。"""
 
     __tablename__ = "opportunity_mail_runs"
 

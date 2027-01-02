@@ -119,6 +119,17 @@ class Settings:
     opportunity_live_announcement_excerpts: bool = _bool(
         "OPPORTUNITY_LIVE_ANNOUNCEMENT_EXCERPTS", True
     )
+    # 股票分析员关注清单（只读 JSON）：默认放在数据卷 /data 下（与 DOCUMENT_DIR=/data/documents
+    # 同级），可用 OPPORTUNITY_WATCHLIST_FILE 覆盖；文件缺失或格式错只降级为空清单，不影响发信。
+    opportunity_watchlist_file: Path = Path(
+        os.getenv(
+            "OPPORTUNITY_WATCHLIST_FILE",
+            str(
+                Path(os.getenv("DOCUMENT_DIR", "./data/documents")).parent
+                / "opportunity_watchlist.json"
+            ),
+        )
+    )
     price_poll_minutes: int = int(os.getenv("PRICE_POLL_MINUTES", "5"))
     notification_dispatch_seconds: int = int(os.getenv("NOTIFICATION_DISPATCH_SECONDS", "30"))
     # 自选股"明显低估"的线：现价低于目标价区间中值多少个百分点才算机会。

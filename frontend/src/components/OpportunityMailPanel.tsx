@@ -3,7 +3,11 @@ import { Button, Popconfirm, Spin, Switch, message } from 'antd'
 import { api } from '../api'
 import { dateTime } from '../format'
 import { StateTag, type Tone } from './StateTag'
-import type { OpportunityMailRun, OpportunityMailStatus } from '../types'
+import type {
+  OpportunityMailRun,
+  OpportunityMailStatus,
+  OpportunityWatchStatus,
+} from '../types'
 
 const RUN_META: Record<string, { label: string; tone: Tone }> = {
   degraded_budget_unconfigured: { label: '预算未配置，已降级', tone: 'warn' },
@@ -29,6 +33,49 @@ function runMeta(status: string) {
 
 function budgetMeta(status: string) {
   return BUDGET_META[status] ?? { label: status || '未知', tone: 'neutral' as Tone }
+}
+
+function WatchSummary({ watch }: { watch: OpportunityWatchStatus }) {
+  const sources = Object.entries(watch.sources ?? {})
+  const file = watch.analyst_file
+  const analystText = file.loaded
+    ? `分析员关注清单：${file.count} 条${file.skipped ? `（跳过 ${file.skipped} 条）` : ''}`
+    : `分析员关注清单：${file.error || '未加载'}`
+  return (
+    <div className="opp-mail-row">
+      <div className="opp-mail-row-main">
+        <span className="opp-mail-label">关注股票池（只读，自选 / 最新持仓 / 分析员清单）</span>
+        <span className="opp-mail-value">
+          {watch.total} 只（自选 {watch.from_watchlist} · 持仓 {watch.from_positions} · 分析员{' '}
+          {watch.from_analyst}）
+        </span>
+        <div className="opp-mail-layers">
+          {sources.map(([label, count]) => (
+            <span className="opp-mail-layer" key={label}>
+              {label} {count}
+            </span>
+          ))}
+        </div>
+        <span className="opp-mail-sub opp-mail-sub--left">
+          {analystText}
+          {' · '}
+          {file.path || '未配置路径'}
+        </span>
+        <span className="opp-mail-sub opp-mail-sub--left">
+          {`首次基线：${watch.baseline_at ? dateTime(watch.baseline_at) : '待建立'}`}
+          {' · '}
+          {`上次关注更新：${watch.last_notified_at ? dateTime(watch.last_notified_at) : '暂无'}`}
+          {' · '}
+          {`同事件冷却 ${watch.cooldown_days} 天 · 规则去重 ${watch.rule_dedup_days} 天`}
+        </span>
+      </div>
+      <div className="opp-mail-row-side">
+        <StateTag tone={watch.total > 0 ? 'ok' : 'neutral'}>
+          {watch.total > 0 ? `${watch.total} 只` : '空'}
+        </StateTag>
+      </div>
+    </div>
+  )
 }
 
 function RunLine({ run }: { run: OpportunityMailRun }) {
@@ -138,16 +185,17 @@ export default function OpportunityMailPanel() {
   const pipeline = data.pipeline
   const cache = pipeline?.cache
   const layers = pipeline?.usage_today ?? []
+  const schedule = data.schedule
 
   return (
     <div className="opp-mail-panel">
       <div className="opp-mail-switch-row">
         <div className="opp-mail-switch-copy">
-          <span className="opp-mail-switch-title">每小时机会检查</span>
+          <span className="opp-mail-switch-title">机会邮件（每天 08:00、17:00）</span>
           <span className="status-sub">
             {data.enabled
-              ? '已开启：每小时 :25 检查；按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信'
-              : '未开启（默认最安全档）：每小时检查直接跳过，不发任何邮件'}
+              ? `已开启：${schedule?.label || '每天 08:00、17:00（Asia/Shanghai）'} 检查；新机会优先、剩余位置给关注股票更新，按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信`
+              : '未开启（默认最安全档）：每天 08:00 / 17:00 检查直接跳过，不发任何邮件'}
           </span>
         </div>
         <span className="opp-mail-switch-wrap">
@@ -160,6 +208,23 @@ export default function OpportunityMailPanel() {
           />
         </span>
       </div>
+
+      {schedule ? (
+        <div className="opp-mail-row">
+          <div className="opp-mail-row-main">
+            <span className="opp-mail-label">调度</span>
+            <span className="opp-mail-value">{schedule.label}</span>
+            <span className="opp-mail-sub opp-mail-sub--left">
+              下一轮：{schedule.next_run_label}（每天两次）
+            </span>
+          </div>
+          <div className="opp-mail-row-side">
+            <StateTag tone={data.enabled ? 'ok' : 'neutral'}>
+              {data.enabled ? '每日两次' : '未开启'}
+            </StateTag>
+          </div>
+        </div>
+      ) : null}
 
       <div className="opp-mail-row">
         <div className="opp-mail-row-main">
@@ -179,6 +244,8 @@ export default function OpportunityMailPanel() {
           )}
         </div>
       </div>
+
+      {data.watch ? <WatchSummary watch={data.watch} /> : null}
 
       {pipeline ? (
         <>
