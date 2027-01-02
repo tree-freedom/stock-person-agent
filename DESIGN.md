@@ -477,11 +477,13 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - **数据**：接口是第 2 批 `stock_agent/reit_valuation_api.py`（`/api/reit-valuations/*`），算法是第 1 批内核 `stock_agent/reit_valuation.py`；前端不重算，只显示接口返回的数。
 - **助手对话接入与权限（2026-12-30 批 4）**：`assistant_tools.py` 新增只读工具 `list_reit_valuation_profiles` / `list_reit_valuation_runs`（当前账号自己的方案与最近计算快照，不需要授权）与 `calculate_reit_valuation`（直接调用 `reit_valuation_api.calculate`，`source=assistant`，不保存方案但留计算快照，不需要授权）；写工具 `save_reit_valuation_profile`（新建 / 传 `profile_id` 修改并让版本号加一）与 `delete_reit_valuation_profile`（删除后历史快照保留、`profile_id` 置空）需要长期权限 `manage_reit_valuation`（标签「管理估值假设」），未授权返回 `permission_required` 并由 `request_permission` 出卡。提示词与工具返回统一口径：结果叫「按假设算的现值区间」并带「按你填的假设算出来的数，不构成投资建议」，不给目标价 / 买卖建议，缺项只列 missing 不出数，非 REIT（股票、ETF）不支持，未登记的 REIT 提示去个股页手工登记（助手无登记工具）。手工登记接口 `POST /api/reit-valuations/securities` 仅主人（`auth.require_owner`）可调用，其他账号 403。
 
-### 6.18 设置页「机会邮件」（第 3 批底座 + 第 4 批模型流水线与缓存，2027-01-01）
+### 6.18 设置页「机会邮件」（第 3 批底座 + 第 4 批模型流水线与缓存 + 每天两次 / 关注股票更新，2027-01-02）
 
 - **位置与可见性**：设置页左列「研究模型」下方「机会邮件」区（`section.settings-opportunity-section` + `Card.settings-model-card`，复用设置页卡片样式），内嵌 `OpportunityMailPanel.tsx`；只主人渲染，非主人整段不渲染、`/api/opportunity-mail*` 返回 403。
-- **开关行**：标题「每小时机会检查」+ 两行状态文案（开启：已开启，每小时 :25 检查；按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信；关闭：未开启（默认最安全档），每小时检查直接跳过，不发任何邮件）+ 右侧 antd `Switch`（`aria-label="机会邮件开关"`，`.opp-mail-switch-wrap` 最小高度 `--touch-min`、`.ant-switch` `overflow: hidden` 防止开关内部元素把 360 面板撑出横向溢出）；切换即 `PATCH /api/opportunity-mail`，保存成功 toast「机会邮件已开启 / 已关闭」，失败回滚重拉。
+- **开关行**：标题「机会邮件（每天 08:00、17:00）」+ 两行状态文案（开启：已开启：每天 08:00、17:00（Asia/Shanghai）检查；新机会优先、剩余位置给关注股票更新，按 L2 粗看 → L3 独立核查 → 估值员 → L4 成稿，预算内且通过核查才发信；关闭：未开启（默认最安全档）：每天 08:00 / 17:00 检查直接跳过，不发任何邮件）+ 右侧 antd `Switch`（`aria-label="机会邮件开关"`，`.opp-mail-switch-wrap` 最小高度 `--touch-min`、`.ant-switch` `overflow: hidden` 防止开关内部元素把 360 面板撑出横向溢出）；切换即 `PATCH /api/opportunity-mail`，保存成功 toast「机会邮件已开启 / 已关闭」，失败回滚重拉。
 - **状态行**：按行 `.opp-mail-row`（标签 + 值 + 右侧 `StateTag` 与脱敏说明，窄屏自动换行）：
+  - 调度：标签「调度」，值 `每天 08:00、17:00（Asia/Shanghai）`，下方 `下一轮：YYYY-MM-DD HH:mm（每天两次）`，右侧「每日两次 / 未开启」标签；
+  - 关注股票池（只读，自选 / 最新持仓 / 分析员清单）：值 `${total} 只（自选 ${from_watchlist} · 持仓 ${from_positions} · 分析员 ${from_analyst}）`，`.opp-mail-layers` 小胶囊列出来源标签数量，下方显示分析员清单加载状态与路径、`首次基线：… · 上次关注更新：… · 同事件冷却 7 天 · 规则去重 30 天`，右侧「N 只 / 空」标签；不展示股数 / 成本 / 金额；
   - 发信通道：`alert-mail QQ SMTP`；已配置显示 `host:port · 收件 x***@domain` 与 ok 标签，未配置显示接口返回的脱敏原因与 bad 标签；
   - 模型流水线（第 4 批）：值「L2 粗看 → L3 独立核查 → 估值员 → L4 成稿」，下方列出每层模型名（`pipeline.stages[].label：model`）；右侧「已接入」/「未接入」标签与 `版本 opportunity-pipeline-v2`；
   - 缓存（第 4 批）：标签「缓存（输入不变复用，不重复调模型）」，值 `${entries} 条 · 命中 ${hits} 次`（关闭时「已关闭」），下方 `TTL ${ttl_hours}h · 失败缓存 ${failure_ttl_minutes}min · 与 30 天发送去重独立`；右侧「已开启 / 已关闭」标签与 `有效 ${active} · 过期 ${expired}`；
@@ -489,7 +491,7 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
   - 每日预算（`Agent 燃料值`，不是 token）：标签「每日预算（Agent 燃料值）」，已配置显示 `已用 / 每日预算 Agent 燃料值/天（YYYY-MM-DD）`（默认 14285 = 200 档 Medium 100,000/月 ÷7 取整），未配置（0）显示「未配置（默认只出规则筛结果）」，标签按 status `ok` / `unconfigured` / `exceeded` 分别为「预算内」/「未配置」/「超限降级」，下方显示 `budget.message`（写明单位是 Agent 燃料值、不是 token）；
   - 上次检查：最近运行时间（无则「还没有检查记录」），下方最多 4 条 `.opp-mail-run` 留痕；状态标签按 `degraded_budget_unconfigured` / `degraded_budget_exceeded` / `awaiting_pipeline` / `no_opportunity` / `degraded_pipeline_failed`（模型流水线失败，已降级）/ `sent` / `failed` / `test_sent` / `test_failed` 映射，带时间与原因；`RunLine` 若 `detail.pipeline.failures` 非空再显示「失败 N 条：stage market code reason」，`detail.pipeline.warnings` 非空显示「提示：warning」。
 - **底部**：左侧 `.opp-mail-notes` 两段说明——`pipeline_note`（第 4 批流水线 / 缓存 / 降级说明）与 `燃料值换算：${pipeline.fuel_conversion.note}`（官方未公开换算、当前按可配置系数估算、需主人确认）；右侧「发送测试邮件」按钮（`Popconfirm` 二次确认「发送一封明确标注【测试】的验证邮件？…不占机会去重与预算」，通道未配置时禁用），成功 / 失败 toast 并重拉状态。
-- **窄屏（< 1080px）**：行内左右布局改为可换行 / 状态文字左对齐（`.opp-mail-sub--left` / `.opp-mail-row-side` 左对齐）；底部说明与按钮纵向排列；按钮最小高度 `--touch-min`；360 宽实测 `scrollWidth === innerWidth === 360`、面板 `scrollWidth === clientWidth === 298`、开关容器高 44px（见 `docs/VERIFY.md` 第 14 节）。样式只追加在 `styles.css` 末尾，颜色 / 字号全部走 `:root` token，无裸色值。
+- **窄屏（< 1080px）**：行内左右布局改为可换行 / 状态文字左对齐（`.opp-mail-sub--left` / `.opp-mail-row-side` 左对齐）；底部说明与按钮纵向排列；按钮最小高度 `--touch-min`；360 宽实测 `scrollWidth === innerWidth === 360`、面板 `scrollWidth === clientWidth === 298`、开关容器高 44px（见 `docs/VERIFY.md` 第 14、15 节）。样式只追加在 `styles.css` 末尾，颜色 / 字号全部走 `:root` token，无裸色值；关注池来源胶囊复用 `.opp-mail-layers` / `.opp-mail-layer`，不新增横向溢出。
 
 ## 7. 文案与格式
 
@@ -543,3 +545,4 @@ TSX 里不再出现色值，需要语义色就引用变量或用共享的 `State
 - 2026-12-31：公募 REIT 接进标的池（沪 508xxx、深 180xxx / 181xxx 可搜可开可加自选），REIT 类型对照表只在页头 / 搜索命中 / 估值测算区块做文字提示，不参与算法。
 - 2027-01-01：机会邮件第 3 批底座：设置页新增「机会邮件」开关与通道 / 预算 / 留痕状态卡（§6.18），只主人可见；小时机会检查只收集候选、不发送未经核查的结论邮件。
 - 2027-01-01：机会邮件第 4 批模型流水线与缓存：设置页「机会邮件」卡补充模型流水线（L2/L3/估值员/L4 与模型名）、缓存（条数 / 命中 / TTL）、今日各层用量、最近流水线失败 / 降级原因与燃料值换算说明，窄屏开关溢出修复（§6.18）。
+- 2027-01-02：机会邮件改为每天 08:00、17:00 两次；邮件新增「二、关注中的股票更新」板块（自选 / 持仓 / 分析员清单的新命中规则、关注区间、新公告 / 估值价格变动 / 新增关注）；设置页调度文案与关注股票池摘要更新，仍只主人可见（§6.18）。

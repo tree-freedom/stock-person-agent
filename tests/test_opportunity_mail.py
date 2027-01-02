@@ -81,6 +81,7 @@ def _settings(tmp_path, **overrides) -> Settings:
         alert_mail_env_file=base_dir / "alert-mail.env",
         opportunity_daily_fuel_budget=14285,
         app_base_url="https://example.test/stock-agent",
+        opportunity_watchlist_file=base_dir / "opportunity_watchlist.json",
     )
     return replace(base, **overrides)
 
@@ -165,6 +166,7 @@ def test_new_personal_tables_are_registered_and_scoped():
         "opportunity_mail_items",
         "opportunity_mail_runs",
         "opportunity_model_cache",
+        "opportunity_watch_events",
     }
     assert expected <= personal_table_names()
     for name in expected:
@@ -1097,7 +1099,7 @@ def test_status_payload_reports_channel_and_budget_without_secrets(tmp_path):
 # ---------------------------------------------------------------- 调度器
 
 
-def test_scheduler_registers_hourly_opportunity_check_in_shanghai():
+def test_scheduler_registers_twice_daily_opportunity_check_in_shanghai():
     from stock_agent.config import get_settings
     from stock_agent.scheduler import build_scheduler
 
@@ -1105,8 +1107,11 @@ def test_scheduler_registers_hourly_opportunity_check_in_shanghai():
     job = next(job for job in scheduler.get_jobs() if job.id == "opportunity_mail")
     assert job.trigger.__class__.__name__ == "CronTrigger"
     assert job.trigger.timezone.key == "Asia/Shanghai"
-    fire_at = job.trigger.get_next_fire_time(None, datetime(2026, 12, 4, 0, 0, tzinfo=UTC))
-    assert fire_at.strftime("%H:%M") == "08:25"
+    start = datetime(2026, 12, 4, 0, 0, tzinfo=UTC)
+    first = job.trigger.get_next_fire_time(None, start)
+    second = job.trigger.get_next_fire_time(None, first + timedelta(seconds=1))
+    assert first.strftime("%H:%M") == "08:00"
+    assert second.strftime("%H:%M") == "17:00"
     assert job.coalesce is True
     assert job.max_instances == 1
     assert job.func is opportunity_mail.run_scheduled_opportunity_mail

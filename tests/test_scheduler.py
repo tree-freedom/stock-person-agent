@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from stock_agent import hk_fundamentals as hkf
@@ -90,6 +90,38 @@ def test_plans_and_today_feed_run_after_memory_maintenance():
     feed_fire = jobs["today_feed"].trigger.get_next_fire_time(None, start)
     assert plan_fire.astimezone(SHANGHAI).strftime("%H:%M") == "08:10"
     assert feed_fire.astimezone(SHANGHAI).strftime("%H:%M") == "08:20"
+
+
+def test_opportunity_mail_runs_only_at_0800_and_1700_shanghai():
+    """机会邮件只在每天 08:00、17:00 跑；旧每小时 :25 不再注册 / 触发。"""
+    scheduler = build_scheduler(get_settings())
+    job = next(job for job in scheduler.get_jobs() if job.id == "opportunity_mail")
+    assert job.trigger.__class__.__name__ == "CronTrigger"
+    assert job.trigger.timezone == SHANGHAI
+    assert job.coalesce is True
+    assert job.max_instances == 1
+    start = datetime(2026, 12, 4, 0, 0, tzinfo=UTC)
+    fires = []
+    cursor = start
+    for _ in range(4):
+        fire_at = job.trigger.get_next_fire_time(None, cursor)
+        assert fire_at is not None
+        fires.append(fire_at.astimezone(SHANGHAI))
+        cursor = fire_at + timedelta(seconds=1)
+    assert [fire.strftime("%H:%M") for fire in fires] == [
+        "08:00",
+        "17:00",
+        "08:00",
+        "17:00",
+    ]
+    # 旧每小时 :25（如 13:25）不再触发
+    old_slot = datetime(2027, 1, 2, 5, 25, tzinfo=UTC)  # 北京 13:25
+    next_after_old_slot = job.trigger.get_next_fire_time(None, old_slot)
+    assert next_after_old_slot is not None
+    assert next_after_old_slot.astimezone(SHANGHAI).strftime("%H:%M") == "17:00"
+    # 其他定时任务不受影响
+    ids = {item.id for item in scheduler.get_jobs()}
+    assert {"daily_screen", "agent_plan", "memory_maintenance", "valuation_refresh"} <= ids
 
 
 def test_no_auto_research_job_left():

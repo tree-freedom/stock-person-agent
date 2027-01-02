@@ -3001,7 +3001,7 @@ def read_opportunity_mail(db: DbSession) -> dict:
 
 @app.patch("/api/opportunity-mail", dependencies=[Depends(auth.require_owner)])
 def update_opportunity_mail(payload: OpportunityMailUpdate, db: DbSession) -> dict:
-    """持久化机会邮件开关（默认关闭；关闭后每小时检查自动跳过）。"""
+    """持久化机会邮件开关（默认关闭；关闭后每天 08:00 / 17:00 检查自动跳过）。"""
     opportunity_mail.set_enabled(db, payload.enabled)
     return {"ok": True, **opportunity_mail.status_payload(db, settings)}
 

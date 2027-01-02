@@ -70,12 +70,13 @@ def build_scheduler(settings: Settings) -> BackgroundScheduler:
         max_instances=1,
         misfire_grace_time=3 * 3600,
     )
-    # 机会邮件：每小时固定 :25 看一次（错开 :05/:10/:20/:35/:40/:50 等任务）。
-    # 开关默认关闭；关闭 / 预算未配置或超限 / 无新命中时安静不动作；本批只收集候选并留痕，
-    # 不绕过第 4 批核查流程发未经核查的选股结论邮件。
+    # 机会邮件：每天 08:00、17:00（Asia/Shanghai）各发一次，不再每小时 :25 跑。
+    # 错开 17:00 的估值刷新等任务由各自独立调度处理；开关默认关闭；关闭 / 预算未配置或
+    # 超限 / 没有新机会也没有关注更新时安静不动作；新机会优先，剩余位置给关注股票更新，
+    # 每封合计 ≤10 条；新命中规则的关注更新同样走第 4 批模型流水线与预算闸门。
     scheduler.add_job(
         run_scheduled_opportunity_mail,
-        CronTrigger(minute=25, timezone=tz),
+        CronTrigger(hour="8,17", minute=0, timezone=tz),
         args=[settings],
         id="opportunity_mail",
         replace_existing=True,

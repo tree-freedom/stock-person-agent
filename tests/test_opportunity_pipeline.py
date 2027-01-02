@@ -84,6 +84,7 @@ def _settings(tmp_path, **overrides) -> Settings:
         opportunity_fuel_per_1k_tokens=1.0,
         opportunity_live_announcements=False,
         opportunity_announcement_lookback_days=120,
+        opportunity_watchlist_file=base_dir / "opportunity_watchlist.json",
     )
     return replace(base, **overrides)
 

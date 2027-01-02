@@ -130,6 +130,8 @@ LATER_PERSONAL_TABLES = {
     "opportunity_mail_runs",
     # 机会邮件第 4 批：模型结果缓存（输入 / 模型 / prompt 版本不变时复用，按账号隔离）
     "opportunity_model_cache",
+    # 每天 08:00/17:00 机会邮件：关注股票更新事件与首次基线（7 天冷却 / 规则 30 天去重）
+    "opportunity_watch_events",
 }
 EXPECTED_PERSONAL_TABLES = (
     LEGACY_PERSONAL_TABLES | LATER_PERSONAL_TABLES | {"user_settings"}
